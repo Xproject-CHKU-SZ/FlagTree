@@ -1,14 +1,14 @@
 {
-  "updated": "2026-11-28",
-  "scope": "保留原始 101 项编号，补充 10 项 FlagGems 诊断、8 项整模型接入与 122 项全清单测试记录和 8 项 P800 SDK 接口记录，共 249 条查询记录；这不是 249 个独立且全部已修复的缺陷。",
-  "count": 249,
+  "updated": "2026-11-29",
+  "scope": "保留原始 101 项编号，补充 10 项 FlagGems 诊断、8 项整模型接入与 125 项全清单测试记录和 8 项 P800 SDK 接口记录，共 252 条查询记录；这不是 252 个独立且全部已修复的缺陷。",
+  "count": 252,
   "group_counts": {
-    "本地 F06 与集成": 60,
-    "FlagTree 源码": 17,
+    "本地 F06 与集成": 61,
+    "FlagTree 源码": 18,
     "历史线索与未解决项": 24,
     "XPU 工具包与预编译链路": 15,
     "本次 FlagGems 诊断": 10,
-    "后续整模型集成": 9,
+    "后续整模型集成": 10,
     "全清单测试与环境兼容": 109,
     "整模型测试环境与协调": 5
   },
@@ -8037,6 +8037,38 @@
         {
           "label": "SigLIP-base-224 池化分步对照与设备追踪部署",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/continuation-20261125/historical-siglip224-pooling-trace-four-host-deployment.json"
+        },
+        {
+          "label": "SigLIP routes1 原始 FX、编译栈及远端 ELF",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/siglip-fp32/before-evidence.json"
+        },
+        {
+          "label": "SigLIP Q 投影 FunctionalTensor 对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/siglip-fp32/q-projection-meta.json"
+        },
+        {
+          "label": "SigLIP 修复前整模型现场",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/e39b8d95e53e7f61b6f1-float32-1795948171471941141/status.json"
+        },
+        {
+          "label": "投影及布局能力校验与复测源码指纹",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/siglip-fp32/retry.json"
+        },
+        {
+          "label": "SigLIP routes1 修后 FX、包装器、P800 ELF 与逐输出核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/siglip-fp32/after-evidence.json"
+        },
+        {
+          "label": "SigLIP routes1 真机整模终态",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/e39b8d95e53e7f61b6f1-float32-1795949795053700963/status.json"
+        },
+        {
+          "label": "Naver 原输入的首个 FakeTensor Q 投影",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/naver-norm-canonical/run.log"
+        },
+        {
+          "label": "Naver 三处修复后公开稀疏输出原配置核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/naver-vision-secondary/status.json"
         }
       ],
       "related": [
@@ -8092,7 +8124,11 @@
         "4 个固定版本的 SigLIP2 双塔使用官方 P800 环境完成 FP32 CPU 对照。384 分辨率用 32 对官方输入，其余 3 个模型各用原始运行器的 10 对输入。每个模型的 8 个完整输出均逐位一致，其余 3 个模型另经独立图像与文本特征对照，零超差。4 台个人容器已接收相同代码并登记单卡测试。",
         "SigLIP2-384 的同批 32 对图文已验证 FP16 CPU 整图，编译与原生的 8 个完整输出逐位一致。对原始 FP32 比较的图像与文本特征各 24576 个，均在精度门槛内。P800 FP32 在更早的图像嵌入相加时命中 M72。",
         "SigLIP-base-224 现有池化投影修复在设备上已重写 36 次调用。12 个候选的视觉末层无差异，但视觉池化仍有 1170 个值超差。详细的内部算子归因尚待验证。",
-        "SigLIP-base-224 官方 32 对输入按相同权重和 transformers 4.44.2 重放视觉池化头。CPU 上 54 节点的单图产生的 13 处中间值逐位通过，池化输出与原模型相同。按该修订启用的 P800 追踪已同步四台个人容器；逐阶段归因需先验证设备重放能复现整模的差异。"
+        "SigLIP-base-224 官方 32 对输入按相同权重和 transformers 4.44.2 重放视觉池化头。CPU 上 54 节点的单图产生的 13 处中间值逐位通过，池化输出与原模型相同。按该修订启用的 P800 追踪已同步四台个人容器；逐阶段归因需先验证设备重放能复现整模的差异。",
+        "2026-11-29，google/siglip-base-patch16-224、FP32、32 对官方图文，F06 0.3.82+v51e.inductor64.epilogue3.routes1。运行 e39b8d95e53e7f61b6f1-float32-1795948171471941141 再现 M01。原始 FX 第 681 行和精度变换后第 705 行均保留视觉池化头的 functional.multi_head_attention_forward。AOTAutograd 推导元数据时，_in_projection_packed 的第一条 Q 投影进入 HydraX _should_fallback，第 45 行对 FunctionalTensor 取 data_ptr。审计显示 147 个顶层 Linear 已暴露给 Inductor，池化内部的 Q 投影未被改写。11 个 CPU 子图先完成；远端缓存内 7 个 ELF 全为 x86-64 ET_DYN，失败的池化图未进入 P800 IR、汇编或设备 ELF 生成阶段。原有运行器按 wheel 完整版本名启用修复，漏掉 routes1。投影和布局修复现分别核对已审实现及原有模型、Torch 和图形条件。相同环境的独立 Q 投影元数据对照中，原路径复现相同栈，修后返回 FP32 [1,32,768]、步幅 [24576,768,1]。",
+        "同一份 routes1 wheel、同一 checkpoint 和官方 32 对图文，在 43.138.5.189 物理 7 号卡完成修后复测 e39b8d95e53e7f61b6f1-float32-1795949795053700963。视觉池化注意力改写 1 次，AOT 与 Inductor 编译成功，模型实际执行。生成包装器第 2842 行调用原生 Q Linear，第 2848 行调用合并的 K/V Linear，第 3686 行调用输出投影。Q 输出为 FP32 [1,32,768]，步幅 [24576,768,1]。远端缓存有 153 份 TTIR、153 份 TTXIR、166 份 LLIR、153 份汇编和 153 个 e_machine=254 的 ET_REL，另有 153 份 xpubin。Q 投影通过运行时调用既有厂商库；这些设备对象属于本次整图生成的内核。原 data_ptr 编译故障已在 P800 验证消除，整模型进入 M06 数值验收。",
+        "Naver v-SPLADE-quality 修正索引写及归一化布局后，视觉池化的 768 维、12 头交叉注意力在 _in_projection_packed 的 Q 投影进入 hydrax linear._should_fallback，执行 data_ptr() 失败。",
+        "Naver 的原检查点、16 张图、16 条文本和原 FP32 配置已在 P800 完成修复回放。视觉池化 Q 投影改写实际命中 1 次，绕过了此前的 data_ptr 访问。完整前向返回后，在与 eager 核对最终 COO 结构时失败。当前断言合并比较布局、类型、形状、合并状态及坐标，回执未记录具体差异字段。"
       ],
       "group": "后续整模型集成",
       "date": "2026-11-19",
@@ -8393,6 +8429,18 @@
         {
           "label": "Bekko 官方十条文本、独立参考与四机复测来源",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/5016e9fd1b2fd0a30224-float32-1795834720331164561/failure-followup-20261128-official10-reference.json"
+        },
+        {
+          "label": "2026-11-29 原输入补测证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/naver-index-writes/indexed-writes-and-view.json"
+        },
+        {
+          "label": "失败用例回归与访存定位",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/F06-失败用例补测与访存定位-20261129.md"
+        },
+        {
+          "label": "原生布局与 Meta 对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/naver-layout-trace/norm-output-layout-control.json"
         }
       ],
       "related": [
@@ -8421,7 +8469,9 @@
         "IBM Granite small English R2 的 FP16 请求中，六条编译候选均在越界检查的设备链接阶段失败。逐条匹配了包装代码第 31 行、TTIR、目标 IR 和 5 个去重 ET_REL，均引用未定义符号 __assert_fail。原始候选另因 0.22119140625 低于 FP32 容差下界 0.2213134765625 被拒。已产生可重定位设备对象；出错的这些对象未链接为可执行内核，原始候选的数值偏差保留为独立观测。",
         "RuBERT-tiny2 的旧版 FP16 运行中，六个编译候选都为同一索引上界 54 生成了设备断言。按每条链接报错中的生成文件和行号核对 LLVM 调试信息、TTIR、汇编与 P800 可重定位目标：六个候选均调用未定义的 __assert_fail；同名内核按源码位置区分。原生候选另被 FP32 精度校验拒绝。 保留 gather/isin/argmax 原生边界后，相同检查点、输入、物理卡和旧 wheel 已通过，eager 5.512 ms、F06 3.821 ms。",
         "Bekko-embedding-v1-a8m FP32 首次 P800 运行按原适配器加载固定修订、取得 10 条文本。在构建独立 FP32 参考时，ModernBERT 自带的编译嵌入与 LayerNorm 内核发出索引断言，链接器无法解析 __assert_fail。尚未进入本地 eager 的正式计时或 F06 候选选型。已核验 11 份产物。包装器的两个词表索引检查（上限 256000）对应 TTIR 的两条 tt.assert，两份 LLVM IR 均调用 __assert_fail，设备汇编有 jal __assert_fail。唯一的 P800 可重定位对象保留未定义符号，设备链接退出 1，未生成最终可加载的 xpubin。",
-        "Bekko FP32 的原生参考链接错误已用相同十条输入做 CPU 对照。切换 ModernBERT 参考配置后的最大绝对误差为 8.35×10⁻⁷；完整 341 节点图与切换后的原生输出逐位相等。四台个人容器已校验相同候选包，仍需 P800 整模型复测。"
+        "Bekko FP32 的原生参考链接错误已用相同十条输入做 CPU 对照。切换 ModernBERT 参考配置后的最大绝对误差为 8.35×10⁻⁷；完整 341 节点图与切换后的原生输出逐位相等。四台个人容器已校验相同候选包，仍需 P800 整模型复测。",
+        "独立补测：仅回退 index_put.default 仍在设备链接时报 __assert_fail。补上实际触发的索引写重载后，Naver 原输入生成了原生索引写包装器。随后视觉连接器的 FakeTensor view 因布局不兼容而失败。",
+        "Naver 原索引写重载回退后进入视觉连接器。后续归一化元数据与 view 的失败另见 M130。"
       ],
       "group": "后续整模型集成",
       "date": "2026-11-19",
@@ -9364,6 +9414,14 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/9007699313e93c3d31b2-float16-1795163935498755755/failure-diagnosis.json"
         },
         {
+          "label": "SigLIP routes1 修后 FX、包装器、P800 ELF 与逐输出核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/siglip-fp32/after-evidence.json"
+        },
+        {
+          "label": "SigLIP routes1 真机整模终态",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/e39b8d95e53e7f61b6f1-float32-1795949795053700963/status.json"
+        },
+        {
           "label": "P800 eager 逐模型修复对照",
           "path": "/home/f/Documents/FlagTree/reports/issue-fixes/P800-eager-修复对照-20261126.md"
         }
@@ -9437,6 +9495,7 @@
         "OpenAI CLIP-336 的 FP16 整图候选完成了局部检查，整模型验证器对实际 CLIPOutput 调用 tree_flatten_with_path；Transformers 4.44.2 只为这种输出注册普通 PyTree 遍历，导致在比较数值前拒绝候选。两个同版本 wheel 已从原机各自的安装目录比对，除清单外只有 _model_precision.py 不同。原次取回并核对 137 个 P800 ET_REL 的符号及 137 份目标 IR，另有 94 份 Inductor Python。拒绝出现在 Python 输出结构遍历，前序设备对象不归为致错指令。同主机同物理 0 号卡、同修订和同输入复测，普通 PyTree 遍历恢复了合法候选，受控错误隐藏字段仍被拒绝。8 项完整输出通过，所选路径 native_fp32_final_cast，十轮 eager 117.544 ms、所选路径 124.447 ms。此记录归入旧协议的精度复测。",
         "BioLORD 的原生及四条 FP16 候选分别超过独立 FP32 参考容差，实际输出、允许范围及参考值均已保留。两条 FP32 计算候选另有已复现的 M31；数值误差根源仍待完整单卡复测。",
         "Instructor-large 原生 FP16 输出超过固定参考容差，具体值已保留。四条编译候选在独立的 M31 处退出。",
+        "2026-11-29，SigLIP-base-224 FP32、routes1 固定 inductor_fp32_compute_regions 路径，运行 e39b8d95e53e7f61b6f1-float32-1795949795053700963。M01 修复后模型实际执行，8 个公开输出逐元素验收，atol=rtol=0.0003。两个 logits、两个 embeds 与文本 pooler_output 通过。文本 last_hidden_state 有 6733/1572864 个值超差（最大绝对误差 0.00226581）；视觉 last_hidden_state 有 1527155/4816896 个值超差（0.08192444）；视觉 pooler_output 有 1499/24576 个值超差（0.001101315）。本轮视觉池化头输入已经超差，历史保留原算子路线的 1170 个池化输出超差来自视觉末层逐位一致的另一控制，两个观察不构成同一数值根因的证据。当前记录定位到公开张量边界，文本及视觉塔内首个产生误差的算子仍未证实。本轮无通过精度验收的整模型耗时或加速比。",
         "M2-BERT 三个上下文版本的原生 eager 已定位到复数除以实标量的类型转换。具体算子输入、第二个 FFT 阻断点和调用方规避见 SDK05。"
       ],
       "group": "后续整模型集成",
@@ -10647,6 +10706,10 @@
         {
           "label": "GTE-ModernColBERT FP16 四台个人容器代码及 P800 复测队列",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/continuation-20261125/gte-moderncolbert-official64-fp16-four-host-deployment.json"
+        },
+        {
+          "label": "关闭发布者 FlashAttention 的 FP32 整模型对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/colbert-native-attention/status.json"
         }
       ],
       "related": [
@@ -10697,7 +10760,8 @@
         "mixedbread-ai/mxbai-edge-colbert-v0-17m 的 float16 请求在原生 FP32 参考触发已知 M11。未填充旋转位置编码进入厂商 Flash Attention，读取 cu_seqlens 时报告异步设备错误 700。相同修订使用显式 eager attention 并关闭 reference_compile，CPU 与 P800 的 30,720 个输出元素全部通过 3e-4 容差。四个运行缓存均已核验为空，F06 图和设备机器码尚未生成。同步报错点已确认，最早触发设备异常的指令仍待定位。",
         "mixedbread-ai/mxbai-edge-colbert-v0-17m 的 float32 请求在原生 FP32 参考触发已知 M11。未填充旋转位置编码进入厂商 Flash Attention，读取 cu_seqlens 时报告异步设备错误 700。相同修订使用显式 eager attention 并关闭 reference_compile，CPU 与 P800 的 30,720 个输出元素全部通过 3e-4 容差。四个运行缓存均已核验为空，F06 图和设备机器码尚未生成。同步报错点已确认，最早触发设备异常的指令仍待定位。",
         "GTE-ModernColBERT-v1 原先在 P800 的 FP32 原生参考中报告设备错误 700。现已使用 11 月 27 日基准的全部 64 条文本核对：3597 节点整图与同配置原生输出逐位一致，565248 个元素与发布者默认原生输出的最大绝对误差为 9.95×10⁻⁷。重复和重排输入也通过；相同源码已暂存到四台个人容器，P800 复测独立验收。",
-        "同一固定版本的 GTE-ModernColBERT-v1 已用官方 64 条文本补测 FP16。CPU 整图包含 3597 个节点，原生与整图对照通过。四机源码已切换，单卡 P800 复测已排队。"
+        "同一固定版本的 GTE-ModernColBERT-v1 已用官方 64 条文本补测 FP16。CPU 整图包含 3597 个节点，原生与整图对照通过。四机源码已切换，单卡 P800 复测已排队。",
+        "Jina-ColBERT-v2 的原配置在发布者 FlashAttention 的 FP32 参考前向中触发 dtype 断言。只切换发布者支持的 use_flash_attn=False 并核对 24 个注意力模块，设备上完整输出 [64,196,128] 共 1,605,632 个值通过，最大绝对差 2.92436e-5。该对照使用同一模型修订及归档工作负载。"
       ],
       "group": "全清单测试与环境兼容",
       "date": "2026-11-19",
@@ -11112,14 +11176,6 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/parallel_state.py"
         },
         {
-          "label": "google/tipsv2-b14 旧版单卡运行终态与设备代码",
-          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/7910ae16dbdaa1e7ac40-checkpoint-1795867173813245596/failure-diagnosis.json"
-        },
-        {
-          "label": "BAAI/bge-small-zh 旧版单卡运行终态与设备代码",
-          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/a6de577c8c4de83cfe1b-float32-1795870286442724600/failure-diagnosis.json"
-        },
-        {
           "label": "flax-sentence-embeddings/all_datasets_v4_MiniLM-L6 graphprune1 首次补测终态与捕获依据",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/7fac0f25b43ce32db9ca-float32-1795871333164948601/failure-diagnosis.json"
         },
@@ -11156,8 +11212,6 @@
         "连续部署时，队列已自然停止，但加载器部署仍要求更新的stopped时间戳；自己的停止标记又阻止监督器启动队列，造成55秒保护退出且代码未变。现在对已停止队列取得真实benchmark独占锁并确认在途注册表为空后允许部署；活跃队列仍使用原让出分支。4项隔离CPU实脚本回放覆盖原失败、已停止成功、锁占用拒绝、非空注册表拒绝，原模型与子进程均不受影响。测试夹具初次遗漏生产父目录导致断言，补齐目录并加入子进程stderr后全部通过；此为测试准备修正。",
         "新增两台sudo认证失败后，四个监控进程退出但远端模型继续执行。按不可变label只读回收原目录，确认三轮124、一轮0并核验全部产物；先写计时排除记录再恢复状态，四轮均不进入速度汇总。全部原运行明确终止后才清空注册表。用户要求仅用原两台后，调度器读取policy总上限并将默认7槽收紧到3槽；24项真实CPU子进程检查通过，包括即使新两台已准备好也不向其发射、三槽限制和中断后原label恢复。设备模型仍须通过空闲与健康检查。",
         "2026-11-20本机重启后旧监督、协调与下载PID均不存在；四个远端原模型仍有原退出记录或在途进程。恢复连接后按原label收齐四项终态，所有缺失占用监控区间标记excluded并重新排队；排空原登记后才解除本次新发射暂停。没有向其他任务发信号、重复发射原模型或将缺监控的成功状态算作有效计时。两个断开的本地配套下载经/proc和下载/暂存锁检查后沿用resume-stopped-key续传。",
-        "google/tipsv2-b14 的模型进程返回 1，末次状态仍为 running。日志中的候选分配溢出后仍生成了设备对象，最后一份距退出 9.2 秒。共核对 834 个可重定位对象与目标 IR。M13 覆盖终态识别，导致进程退出的具体操作待证。",
-        "BAAI/bge-small-zh 的模型进程返回 1，末次状态仍为 running。日志中的候选分配溢出后仍生成了设备对象，最后一份距退出 31.9 秒。共核对 310 个可重定位对象与目标 IR。M13 覆盖终态识别，导致进程退出的具体操作待证。",
         "flax-sentence-embeddings/all_datasets_v4_MiniLM-L6。候选阶段以退出码 1 结束，末次状态仍为 running。最后采样停在 Triton 代码生成，程序没有写出导致退出的异常。M13 仅解释终态识别。核对 134 个 P800 ET_REL 设备对象及配对的目标 IR。没有证据把退出指向其中某个内核。",
         "flax-sentence-embeddings/all_datasets_v4_MiniLM-L6 FP32 的退出码记录已对照 M34 冷搜索采样路径更新归因。"
       ],
@@ -14997,7 +15051,11 @@
         "四台个人容器均已核对修正后的稀疏加载器源码包，OpenSearch 多语模型已重新排队单卡复测。",
         "OpenSearch multilingual-v1 修复了加载入口，原始 SparseEncoder 现已加载 203 个 FP32 参数，官方 64 条文本完成十次 P800 eager，平均 150.760 ms。整图分发只涵盖四个固定稀疏检查点，遗漏当前多语言修订，随后通用 SentenceTransformer 入口拒绝 SparseEncoder。发布者 Router 默认走 document 的 MLM 和 SpladePooling；query 另走静态稀疏嵌入。在发现整图入口时退出，尚未调用 F06 编译器。四处运行缓存均已检查，机器码目录和二进制清单均为空。",
         "OpenSearch 多语言默认 document 路由在正式运行所用稀疏捕获配置下通过 CPU 整图。两批共 64 条文本，输出 64×105,879；17,844 个非零值及其坐标、顺序和 COO 状态全都与原生一致。四台个人容器入口已同步，单卡 P800 复测入队。",
-        "补齐四个固定修订的稀疏模型入口。Splade_PP_en_v1、v2、IBM Granite 30m sparse 和 OpenSearch doc-v3-gte 分别对官方 64 条文本校验了 4,630、5,933、16,596 和 11,811 个非零值，坐标、顺序、稀疏结构和值与原生输出逐位一致；单条、逆序和重复输入亦通过。相同入口已同步四台个人容器，进入各模型首次 FP32 单卡测试。"
+        "补齐四个固定修订的稀疏模型入口。Splade_PP_en_v1、v2、IBM Granite 30m sparse 和 OpenSearch doc-v3-gte 分别对官方 64 条文本校验了 4,630、5,933、16,596 和 11,811 个非零值，坐标、顺序、稀疏结构和值与原生输出逐位一致；单条、逆序和重复输入亦通过。相同入口已同步四台个人容器，进入各模型首次 FP32 单卡测试。",
+        "Granite 原输入 64 条文本在设备前向后转 CPU 稠密化，COO 结构检查通过，融合候选仅 [27,10278] 超差。仅替换实际运行的 12 次残差归一化后对应批次最大差 1.19e-7；保留原算子的完整输出 3,216,960 项全部通过。",
+        "OpenSearch 原融合路径在 ReLU 前出现符号翻转，公开稀疏结果新增 [42,15282]。保留原算子后，两个 COO 的 17,835 个索引相同，6,776,256 个对应稠密值全部通过。",
+        "Naver 的原检查点、16 张图、16 条文本和原 FP32 配置已在 P800 完成修复回放。视觉池化 Q 投影改写实际命中 1 次，绕过了此前的 data_ptr 访问。完整前向返回后，在与 eager 核对最终 COO 结构时失败。当前断言合并比较布局、类型、形状、合并状态及坐标，回执未记录具体差异字段。",
+        "Granite 的残差 LayerNorm 仿射尾部舍入在融合路径中可单独控制。保持原工作负载与融合配置，仅以诊断包改动宽度 384 仿射乘加，两批公开输出与 eager 的 COO 坐标及 3,216,960 个稠密数值均通过，最大绝对差 1.19210e-7。原批次正式包仍有一项超差。"
       ],
       "refs": [
         {
@@ -15343,6 +15401,26 @@
         {
           "label": "四个固定修订的官方稀疏输入对照和四机部署",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/continuation-20261125/remaining-sparse-four-host-deployment.json"
+        },
+        {
+          "label": "2026-11-29 原输入补测证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/granite-trace/root-cause.jsonl"
+        },
+        {
+          "label": "失败用例回归与访存定位",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/F06-失败用例补测与访存定位-20261129.md"
+        },
+        {
+          "label": "OpenSearch 非零坐标及完整输出",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/opensearch-preserve/root-cause.jsonl"
+        },
+        {
+          "label": "Naver 三处修复后公开稀疏输出原配置核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/naver-vision-secondary/status.json"
+        },
+        {
+          "label": "Granite 仿射舍入诊断包整模型对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/granite-isa-affine-control/status.json"
         }
       ]
     },
@@ -16207,7 +16285,9 @@
         "jinaai/jina-colbert-v2 float32：固定检查点的 linear.weight 在文件中为 BF16，发布者工厂在 CPU 中加载后仍为 BF16。适配器在转换前就断言 loaded dtype 必须为 FP32，独立权重检查在模型前向与 F06 编译前停止。",
         "answerdotai/answerai-colbert-small-v1。固定修订已执行发布者的文档编码器，200 个 FP32 参数和 eager 已就绪。整图入口识别 colbert_adapter 的编码器，遗漏 answerai_adapter.AnswerAIDocumentEncoder，自定义 encode 在图捕获前被拒绝。检查四个缓存及运行目录，本次无目标 IR、设备对象或 F06 计时。",
         "answerdotai/answerai-colbert-small-v1 FP32。已补全固定修订 AnswerAIDocumentEncoder 的 ColBERT 逐词元整图入口，复用发布者的分词、标点与填充掩码、投影和归一化。CPU 全图与发布者在原始十条文本的 52,800 个元素逐位一致，倒序、标点填充与 300 词元截断均通过。",
-        "answerdotai/answerai-colbert-small-v1 FP32 同修订、同输入单卡 P800 复测通过。eager 十次同步前向平均 14.381 ms，F06 7.083 ms，完整输出精度通过。"
+        "answerdotai/answerai-colbert-small-v1 FP32 同修订、同输入单卡 P800 复测通过。eager 十次同步前向平均 14.381 ms，F06 7.083 ms，完整输出精度通过。",
+        "Jina-ColBERT 对发布者工厂返回的参数先在 CPU 显式转为 FP32，295 个权重核对通过，两个文档的公开结果与独立公式逐值一致。原配置设备补测越过加载后，发布者 FlashAttention 在 FP32 参考前向断言 QKV 仅接受 FP16/BF16。",
+        "Jina-ColBERT-v2 的原配置在发布者 FlashAttention 的 FP32 参考前向中触发 dtype 断言。只切换发布者支持的 use_flash_attn=False 并核对 24 个注意力模块，设备上完整输出 [64,196,128] 共 1,605,632 个值通过，最大绝对差 2.92436e-5。该对照使用同一模型修订及归档工作负载。"
       ],
       "refs": [
         {
@@ -16593,6 +16673,18 @@
         {
           "label": "answerdotai/answerai-colbert-small-v1 同输入单卡 P800 复测",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/ffd4760dd3b7f78eaf40-float32-1795871504361218614/failure-p800-retest.json"
+        },
+        {
+          "label": "2026-11-29 原输入补测证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/jina-colbert/run.log"
+        },
+        {
+          "label": "失败用例回归与访存定位",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/F06-失败用例补测与访存定位-20261129.md"
+        },
+        {
+          "label": "关闭发布者 FlashAttention 的 FP32 整模型对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/colbert-native-attention/status.json"
         }
       ]
     },
@@ -443611,6 +443703,7 @@
         "GME 的分段视觉参考在同一张 P800 上复现。前 3 次 SDPA（段长 1380、1932、1564）均已返回。第 4 次调用进入后，厂商编译器报 BMM 五参与六参不匹配。已实测 Q/K/V 为 FP32 [16,1064,80]，布尔掩码 [1,1064,1064]，调用栈落在分段视觉注意力第 551 行。 分头二维矩阵乘的完整 CPU 参考已对比 57,344 个值，最大绝对误差 3.90×10⁻⁷ 以内。该模板实例化在生成设备代码前失败。日志记录了实例名、定义和实例化行号。该次临时 .xpu 源在结束后已释放，归档仅有一个 Python 辅助文件；旧对照保留同一具名特化的源码。",
         "GME 原生 FP32 参考的分头二维矩阵乘在官方 16 对图文上完成 57,344 项独立 CPU 对照，最大绝对误差为 3.893×10⁻⁷。四台个人容器已校验相同测试源码，原检查点已排队单卡复测。",
         "GME-Qwen2-VL-7B 单卡 P800 复测中，逐头视觉参考覆盖 32 层，29 次跟踪调用全部返回；16 图和 16 条文本的 57,344 个 FP32 输出与独立 CPU 参考最大绝对差 0.000263756，已通过原容差并进入 eager 计时。主机内存压力连续三次超过阈值，任务让出；整模 F06 和正式性能待复测。",
+        "SigLIP2 patch32-256 原输入、原配置再次在 xpujitc 中复现，bmm_one_loop 的调用缺少末尾 OneLoop 参数。设备代码编译退出，无法核验完整输出。",
         "正式清单四个模型的 eager 在官方及本地 FlagTree 上生成相同的昆仑芯原生 BMM 模板诊断。逐头二维 mm 的模型级复测和后续阻断点见修复对照。"
       ],
       "refs": [
@@ -443693,6 +443786,10 @@
         {
           "label": "Alibaba-NLP/gme-Qwen2-VL-7B-Instruct 单卡复测及证据",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/a4fbed5840eda4c5633c-checkpoint-1795815433445313786/failure-followup-20261128-gme-fp32-reference-p800.json"
+        },
+        {
+          "label": "原配置 SDK 编译诊断",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/siglip2-p32-original/run.log"
         },
         {
           "label": "P800 eager 逐模型修复对照",
@@ -444105,9 +444202,7 @@
         "TaylorAI/bge-micro float32。相同的 10 条文本完成 eager 与 21 项候选精度检查，600 秒到期时仍在候选搜索阶段。最后一份包装器距退出 25.2 秒，截止前日志仍在反复计时。最终 F06 十次计时尚未完成。逐一校验 117 个 P800 ET_REL 的内核符号和配对的目标 IR。最后一份设备 ELF 距退出 67.6 秒。",
         "MongoDB/mdbr-leaf-ir float32。相同的 10 条文本完成 eager 与 21 项候选精度检查，600 秒到期时仍在候选搜索阶段。最后一份包装器距退出 1.9 秒，采样栈仍在 Dynamo 跟踪。最终 F06 十次计时尚未完成。逐一校验 147 个 P800 ET_REL 的内核符号和配对的目标 IR。最后一份设备 ELF 距退出 23.5 秒。",
         "SigLIP-base-224 复测已在 P800 上越过原 M72 步幅断言。600 秒到期时仍在冷编译。30 个完整输出候选均未通过；其中 12 个保留原算子的候选只有视觉池化输出超差（1170/24576，最大绝对误差 0.00110722），输入池化头的视觉末层逐位一致。池化头内部首次分歧待逐算子验证。核验 1531 件缓存产物、130 个带同名符号的 P800 ET_REL。最后一件设备对象距退出 3.00 秒，另一个内核的 LLVM IR 距退出 0.48 秒，该缓存键尚未生成设备对象。",
-        "TaylorAI/bge-micro float32 同一权重修复后整模型通过设备精度及十次正式计时。同一工作负载在延长时限后完成 153 项候选精度检查，搜索共用 615.394 秒，超过原时限 600 秒。 Eager 均值 5.471 ms，F06 均值 3.489 ms。",
-        "moka-ai/m3e-small 在 600 秒时退出 124；当时仍在候选整图构建或验证，最后一个设备对象距退出 1.2 秒。已存档 334 个可重定位对象及配对的目标 IR。复测时限延长为 1800 秒，精度与计时标准保持一致。",
-        "BAAI/bge-small-en-v1.5 在 600 秒时退出 124；当时仍在候选整图构建或验证，最后一个设备对象距退出 47.7 秒。已存档 86 个可重定位对象及配对的目标 IR。复测时限延长为 1800 秒，精度与计时标准保持一致。"
+        "TaylorAI/bge-micro float32 同一权重修复后整模型通过设备精度及十次正式计时。同一工作负载在延长时限后完成 153 项候选精度检查，搜索共用 615.394 秒，超过原时限 600 秒。 Eager 均值 5.471 ms，F06 均值 3.489 ms。"
       ],
       "refs": [
         {
@@ -444841,14 +444936,6 @@
         {
           "label": "TaylorAI/bge-micro P800 整模型补测通过与十次正式计时",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/e1d0e9088d2b510ce84c-float32-1795860745657538670/historical-retest-full-p800-pass.json"
-        },
-        {
-          "label": "moka-ai/m3e-small 旧版单卡运行终态与设备代码",
-          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/2da6bce79838fbde2f81-float32-1795869582899490477/failure-diagnosis.json"
-        },
-        {
-          "label": "BAAI/bge-small-en-v1.5 旧版单卡运行终态与设备代码",
-          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/fd820408beaf414e9a96-float32-1795870759749014633/failure-diagnosis.json"
         }
       ]
     },
@@ -448201,7 +448288,7 @@
       "id": "M124",
       "title": "Jina tiny 144×12 FP32 注意力 softmax 的 128 行分块在首次启动后触发 NoC 超时",
       "component": "P800 持久行归约选型及设备执行",
-      "status": "单卡现场已锁定变体，待排除该变体后复测整模型。",
+      "status": "原坏变体已由版本过滤覆盖。Jina tiny 原输入、原配置在 P800 通过 FP32 整模型核验。",
       "historical_status": "",
       "group": "全清单测试与环境兼容",
       "date": "2026-11-28",
@@ -448221,7 +448308,9 @@
         "Jina tiny 的前两份故障机器码已实际排除。本次选型进入第三种 144×12 FP32 softmax，包装器在单一 in_out_ptr0 上原地读写。行分块 1、8、32 完成校准；分块 128、8 warps、1 stage 首次启动返回后，立即同步时报 NoC 超时。最后变体的编译键、编译哈希和实际调优器登记的 ELF 逐项吻合。TTIR、目标 IR、汇编和 .text.triton_unk__2 可执行段已归档。与先前双输入及多输入包装器的设备代码不同。",
         "第三份故障 ELF 的编译和指令指纹已加入该修订的定向过滤，前三个实际完成预热的配置继续参加选型。三类实物 ELF 各通过 5 项 CPU 对照，四台个人容器部署哈希一致，整模型 P800 复测结果待取。",
         "两台机器六张物理卡上，末次原生健康检查通过后均运行过 Jina tiny FP32，之后首次原生健康检查均在 GEMM 通过后的完整数值操作超时。五个模型标签已经落实 M124，另一个早期标签只记录到异步提交后的 NoC 同步失败。六组模型及健康探针的占用回执均未发现其他使用者，间隔期缺少连续驱动状态，现阶段仅记录先后关系。",
-        "Jina tiny 最早一次 FP32 故障与另一台 P800 的逐启动同步记录匹配：输入、固定权重、F06/XRE、144×12 的包装器调用、四个编译键与四段可执行指令的 SHA-256 均相同。后续真卡复现中，分块 1、8、32 均完成预热，分块 128、8 warps 在首次启动后的同步超时。"
+        "Jina tiny 最早一次 FP32 故障与另一台 P800 的逐启动同步记录匹配：输入、固定权重、F06/XRE、144×12 的包装器调用、四个编译键与四段可执行指令的 SHA-256 均相同。后续真卡复现中，分块 1、8、32 均完成预热，分块 128、8 warps 在首次启动后的同步超时。",
+        "原故障 XBLOCK=128 变体的 LLVM IR 在 128 B 本地特征缓存中按 4i+{0,64,128,192} 读取。以相同 TTIR 和原配置独立复编后，改用本地槽 [2i,2i+1,16+2i,17+2i]。代码段指纹与原驱动选中镜像已核验。",
+        "固定修订、原 FP32 输入和归档执行配置在 P800 重跑。过滤器命中原 5,888 B 的已知坏变体，保留另外三个变体；最终分数最大绝对差 2.68e-7，整模型通过。"
       ],
       "refs": [
         {
@@ -448275,6 +448364,18 @@
         {
           "label": "首个 P800 故障与异机逐启动复现的四组机器码核对",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/4d878f30dd28723fd736-float32-1795773414387180180/failure-diagnosis-confirmed.json"
+        },
+        {
+          "label": "2026-11-29 原输入补测证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/device-instructions.json"
+        },
+        {
+          "label": "失败用例回归与访存定位",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/F06-失败用例补测与访存定位-20261129.md"
+        },
+        {
+          "label": "Jina tiny 原配置 P800 整模型",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/jina-reranker/status.json"
         },
         {
           "label": "本地源码 review-local/f06-all-models-20261119/continuation-20261125/jina-row-variant-precision_diagnostics.py",
@@ -448410,6 +448511,514 @@
         {
           "label": "TechWolf/JobBERT-v3 float16 单卡归因",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/6d05ab53a6165927d48c-float16-1795848560836558397/failure-diagnosis.json"
+        }
+      ]
+    },
+    {
+      "id": "M128",
+      "title": "第 23 行 masked pooling + L2 开启候选裁剪时触发 KeyError: 'cluster'",
+      "group": "后续整模型集成",
+      "component": "F06 图融合 / P800 资源候选与精度校验",
+      "date": "2026-11-29",
+      "status": "原池化尾批、带孔掩码与 JobBERT-v2 FP32 原配置已在 P800 通过。局部模板的加速收益仍未证实",
+      "baseline": "原验收包 0.3.81+v51e.inductor64 加五处文件补丁，另测当前工作区图融合源码。两次成功运行使用同一张 P800 OAM 物理 5 号卡、独立编译缓存及相同的部署编译器。各自的 F06 源码 SHA256 随结果归档。",
+      "historical_status": "11 月 27 日原验收在读取 parent._f06_resource_variants()['cluster'] 时中断。关闭裁剪可通过该样例",
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_model_inductor.py:inductor_backend",
+        "python/triton/experimental/graph_fusion/_model_pipeline.py:compile_pipeline",
+        "python/triton/experimental/graph_fusion/_model_pruning.py:add_survivor",
+        "python/triton/experimental/graph_fusion/_captured_candidates.py:captured_model_candidate_routes",
+        "python/triton/experimental/graph_fusion/_model_candidates.py:model_candidate_routes",
+        "python/test/unit/runtime/test_graph_fusion_model_pruning.py:test_recovery_skips_missing_variant_and_validates_next_survivor",
+        "packaging/f06/src/f06/manifest.json",
+        "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp:stampSliceGeometry",
+        "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp:XPULoadOpConversion",
+        "third_party/xpu/test/test_indexed_row_slice.py:test_masked_sum_indexed_row_slice",
+        "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp",
+        "third_party/xpu/python/test/unit/language/test_dma_strided_dense_view.py:test_masked_strided_reduction"
+      ],
+      "solution": "MaskPool 的张量全部来自调用参数。旧资源枚举只查模型参数和缓冲区，得到空映射，恢复候选时又直接读取 cluster 键。修复后按编译图的实际输入识别 P800，推迟空结果的缓存。两条候选构造入口共用同一恢复逻辑，逐项校验可用资源变体，把确实缺失的变体记为 unavailable 后继续搜索。 对池化分子内核，在 UnrollControl 为普通多行标量读取记录每个切片的列数和原始行距。XPULoadOpConversion 在读取紧凑布局的标量局部缓冲区时，与 TLE 共用按行定位切片的地址公式。 对带布尔谓词的 GM2LM，Legalize 在向量化和展开之前为搬运结果及直接读取者设置连续本地步幅，GM 地址仍按来源指针计算。将该通用实现与 M128 既有多行切片修复链接到同一编译库。",
+      "evidence": "早期候选裁剪修复验收。输入为种子 20261127 的 FP32 张量 [3,17,32]，三行有效 token 数分别为 17、6、0，L2 归一化 eps=1e-6。与 CPU PyTorch FP32 在 atol=rtol=3e-4 下逐元素对照，两版最终输出均为 96/96 通过，三行最大绝对误差分别为 2.9802322387695312e-08、0、0，全 mask 行输出范数为 0。 本次补充验收覆盖原池化尾批与 JobBERT-v2 原配置整模型，最终输出分别 64/64、7680/7680 通过。",
+      "notes": [
+        "当前工作区（0.3.81+v51e.inductor64.routecache1.1）：开启 calibrated 裁剪，auto、Cluster、SDNN 共 12 个恢复组均找到通过校验的候选。26 条候选中 14 条通过、12 条因完整输出超差被拒。经 4 轮整模型计时选中 captured_fuse_fp32_internals_native_native，资源策略为 auto。胜出路径另测 12 次同步调用，中位数为 158.111 µs。",
+        "原验收快照加补丁（0.3.81+v51e.inductor64）：Cluster、SDNN 共 8 个恢复组均通过。30 条候选中 18 条通过、12 条因完整输出超差被拒。经 4 轮计时选中 captured_fuse_fp32_internals_native_native_mul，资源策略为 auto。胜出路径 12 次同步调用的中位数为 162.882 µs。",
+        "原来抛错的 Cluster 分支在两版均实际执行。captured_preserve_operator_native_generated__cluster 有 63/96 个元素超差，最大绝对误差 0.4222196936607361，被精度门槛淘汰。后续 captured_preserve_operator_native_native__cluster 通过。两条胜出路径均调用 aten.mul.Tensor，两次记录的 4 次设备发射均为 3 个 Triton 内核和 1 个厂商原生乘法内核。",
+        "原验收主机 152.136.33.169 的物理 5 号卡复跑时在候选校验前的设备同步阶段达到 180 秒超时。两次通过均来自 43.179.154.78 物理 5 号卡。两份源码各通过同一套 18 项裁剪单元测试，上述数值与发射结论限于第 23 行的这个固定样例。",
+        "第 23 行 generated 精度追查（11 月 29 日，P800 物理 5 号卡）。以相同输入和原 xpubin 逐核对照 CPU FP32。第一个超差量为池化分子 sum(x * mask, dim=1)，64/96 个元素超差，分三行是 32、32、0，最大绝对误差 9.38301849。分母计数精确等于 [17,6,0]。最终 L2 输出超差数为 31、32、0，总计 63/96，最大绝对误差 0.42221969。第 0 行特征 8 归一化后落入原容差。单独替换 CPU 分子再运行原 P800 归一化内核，最大误差降至 2.98e-8，96/96 通过。",
+        "池化分子内核的局部内存切片寻址错误。每个核处理两个特征，各占 32 个 token 槽。第 i 个双 token 切片应从 2*i 开始，四个元素相对偏移为 [0,1,32,33]。原 LLVM 在后续切片从 i 开始，偏移为 [0,32,64,96]（以元素计），读错了 x 和 mask，错误发生在 FP32 乘法与求和之前。仅将输入 x 置为全 1 并保留原 mask，第二行每个特征应得 6，原分子却交替为 12 和 2。",
+        "因果对照仅在独立编译进程内更正分子内核的局部读取地址。计数与 L2 内核的 xpubin 哈希相同。更正后分子 96/96 通过（最大绝对误差 9.54e-7），最终输出 96/96 通过（5.96e-8），17 个 token 在原 mask 与全有效 mask 下的 34 组逐 token 对照均与 CPU 完全一致。该轮为 LLVM 诊断对照，后续源码构建结果如下。",
+        "源码集成复测。以故障现场实际部署的 libtriton.so（SHA256 78ec7a11511fc69d…）为基线，只重新编译 UnrollControl.cpp 和 LoadStoreOpToLLVM.cpp 并重新链接。在 P800 独立运行目录加载新二进制（f1b08714e2d01733…），开启 calibrated 裁剪，从空缓存正常生成机器码。",
+        "此前超差的 12 条 generated 候选此次全部通过原 CPU FP32 门槛。本次有 30 条候选通过，0 条被拒，经过 4 轮整模型计时选中 captured_fuse_fp32_internals_inductor_generated。最终输出 96/96 通过，最大绝对误差 5.9604645e-08，全 mask 行范数为 0。复跑按校准结果保留候选，两轮候选总数可以不同。",
+        "分子单独对照为 96/96 通过（最大绝对误差 9.5367432e-07），有效 token 计数为 [17,6,0]，34 组逐 token 探针与 CPU 完全一致。新加的 P800 回归在原编译器上单行/核通过、双行/核失败，在新编译器上两项均通过。另跑 F24 原有 4 种 BF16 分块回归，全部通过。适用范围为普通、非离散、紧凑标量局部读取；本次部署范围为独立验证目录。最终选路与上述有效回归均在 P800 物理 5 号卡完成，另一次物理 0 号卡中间值探针运行在 180 秒超时。",
+        "第 23 行尾批与规则负例验收（2026-11-29）。在 P800 OAM 上复用 F06 0.3.81+v51e.inductor64.routecache1.1 和已修复的 libtriton.so（SHA256 f1b08714e2d01733…）。原故障复测主机与本次验证主机的二进制、XPU 编译器 Python 文件、F06 包入口、源码清单和发射跟踪库已逐一核对。三种图均开启 calibrated 候选裁剪，以独立 CPU FP32 逐元素校验所有公开输出，atol=rtol=3e-4。池化正例的全 mask 行输出为零。",
+        "尾批正例。5 条输入按 3＋2 依次进入同一胜出入口，S=17、D=32，有效 token 数依次为 [17,6,0] 和 [1,13]。两种批形状均命中连续的 mul→sum(1) 局部规则。标准批 96/96、尾批 64/64 通过，按原顺序拼接后与单批 CPU 参考比较为 160/160，最大绝对误差 5.96e-08。首轮 4 轮双批选路选中 captured_fuse_fp32_internals_inductor_generated，标准批和尾批分别实发 3 和 3 核。两批联合校验有 16 个候选通过、21 个因数值被拒（尾批超差元素数为 1 条 32/64、1 条 63/64、19 条 64/64）。完整选路结果与标准批单独复测的 30/30 分别归档。",
+        "尾批独立冷启动复测。在同一 P800 和同一修复版上，captured_preserve_operator_inductor_native_mul 通过标准批、尾批两份校准输入并在 4 轮计时后胜出。选中入口重放时标准批和尾批各实发 4 核。对同一尾批再核对，64/64 个主输出超差，最大绝对误差 0.5312148。本轮未产生 A/B 时间；按尾批选路稳健性未通过记录。该轮选型过程中还观测到额外设备 PID，当时未采集中间张量，后续独占复现见下文。第三次从空缓存运行同一批序列时，校验阶段报告 No complete model route passed the output contract，无胜出路线及计时。三轮均计入本条结论。",
+        "额外消费者负例。在 masked 乘法与 token 求和之间读取同一乘积并执行 amax(1)，将结果作为公开旁路。局部 mul_sum 守卫给出 intervening_computation_or_side_effect，跳过该连续区域。完整搜索 16 个候选通过，12 个 generated 候选超差被拒（3 条 63/96、9 条 64/96）。最终选中 captured_preserve_operator_inductor_native_mul，实发 4 核，主输出和旁路各 96/96 通过，最大绝对误差分别为 5.96e-08 和 0。新增图上的候选精度问题保留待查。 胜出路径在四轮选型中的 24 次同步热调用中位数为 159.372 µs。",
+        "无目标模式负例。主输出为首、末 token 特征之差，旁路单独统计有效 token。图中没有乘积后接归约的链，发现器记录 no_supported_regions，regions 和 rejected 均为空。36 个候选通过，0 个被拒；自动选中 captured_preserve_operator_inductor_native，实发 2 核。主输出 96/96、旁路 3/3 与 CPU FP32 逐元素相同。 胜出路径在四轮选型中的 24 次同步热调用中位数为 94.873 µs。",
+        "正例局部 A/B。在 P800 物理 7 号卡同进程复用同一输入、FX 捕获入口和 512B 配置。A 的启用模板集合为空，B 只开 local_templates_mul_sum_lm512，区域外仍执行同一组 FX 算子。每种批形状 8 轮交替 AB/BA，每轮每路 25 次热调用，逐次同步；局部时间取 200 次调用的中位数，实际发射另行跟踪，计时前后各 8 组标准批→尾批均逐输出通过；覆盖计时区间的 4 个设备占用采样点均只见本次探针。标准批 10→9 次发射、179.737→210.786 µs，B 较快 0/8 轮；尾批 10→9 次发射、179.777→211.007 µs，B 较快 0/8 轮。这条局部规则在两个尺寸上均减少一次发射，均未取得耗时收益。",
+        "首轮成功选到 generated 时，另开配对块，用同一 A 对照完整候选搜索胜出路径 captured_fuse_fp32_internals_inductor_generated。标准批 10→3 次发射、180.837→106.393 µs，B 较快 8/8 轮；尾批 10→3 次发射、180.747→107.243 µs，B 较快 8/8 轮。两组配对各有独立的 A 样本。此对照衡量自动选路后整个目标子图的调用耗时。这一轮未对全部计时窗口连续采样进程占用，收尾快照仍有设备 PID，数值只作该轮实测记录。",
+        "尾批归约逐步定位（2026-11-29）。原故障主机 P800 OAM 物理 7 号卡，复用同一 F06 与 libtriton.so，固定 seed=20261127、标准批→尾批、尾批形状 [2,17,32]、有效 token 数 [1,13] 和 captured_preserve_operator_inductor_native_mul。恢复第二轮归档 wrapper 和调优配置，尾批归约 xpubin SHA256 为 d1ec529f010a…，与故障现场实发记录一致。12 组重放中标准批全部通过。尾批输入、浮点 mask、计数及 1,088 个原生乘积元素逐次与 CPU FP32 完全相等。第一个出错的张量是沿 token 维的 sum(1) 池化分子，12 次各有 62 或 64/64 超差，最大绝对误差在 12.56325 至 15.65693 之间；L2 后每次均为 64/64 超差，最大绝对误差在 0.446308 至 0.614754 之间。独立传入 CPU 正确乘积，原归约仍错；传入 CPU 正确分子及计数，原除法与 L2 内核 64/64 通过，最大绝对误差 2.98e-08。原核重放的 104 个占用采样只出现该探针或空卡。",
+        "校准与重放。历史第二轮留下两份校准样例均通过的计数，随后同一尾批重放 64/64 超差、最大绝对误差 0.5312148。该轮没有保存成功校准的中间张量或实发指纹。恢复该轮调优记录后，原生乘法路线在完整选路的尾批校准就已超差，随后四次尾批重放也全部超差。 新的空缓存实机试验在同一进程固定输入及 native_mul 路线，用同一逐核采样捕获到校准通过、重放失败。校准时归约 XBLOCK=1（720c0467a563…），分子 0/64 超差且逐位相等，最终输出 0/64 超差、最大绝对误差 2.98e-08。4 次重放使用归约 XBLOCK=8（d1ec529f010a…，与第二次历史故障实发一致），分子超差依次为 56、64、54、58/64，各次分子最大绝对误差均为 9.28114。最终输出每次 64/64 超差，最大绝对误差依次为 0.482338、0.443378、0.462705、0.493941。相同 wrapper 每次实发 4 核，仅第 3 个求和核指纹改变；两边浮点 mask、计数和原生乘积均与 CPU 完全相等。该轮整图计时胜出的是 generated，诊断重放显式调用已经过校准的同一 native_mul 候选。680 个设备占用采样均为空闲或本探针及其子进程。 现有证据能定位原故障核的首错和第三轮全拒的共同原因；历史第二轮校准通过当刻的机器码及局部缓冲区内容无法从旧记录反推。",
+        "尾批归约的地址证据。该 XBLOCK=8 特化从全局内存按 32 个 FP32 元素的跨度取 token，DMA 将四个数紧凑写入同一局部缓冲区的 0、4、8、12 字节，后续读取却用了 0、128、256、384 字节，后三处在本次搬运中未写。仅在诊断进程把三个读偏移改为 4、8、12，沿用原输入、调优配置、计数、native_mul 和 L2 内核，归约指纹变为 b781f9a52de2…。12 次尾批分子及最终输出均 0/64 超差，最大绝对误差分别为 9.54e-07 和 2.98e-08；17 个逐 token 单点输入也均为 0/64 超差，原核在这 17 个探针上均有超差。编译器源码和部署包仍待修复。",
+        "第三轮全拒归因。恢复第三次冷启动的调优记录，重新通过原完整输出校验，38 个候选均被拒。24 条 native/native_mul 首先在尾批独立 sum 分子出错，最终输出有 22 条为 64/64 超差、2 条为 63/64 超差。12 条 generated 的尾批融合分子及最终输出均 32/64 超差，计数正确。两个局部模板的区域输出就是分子，lm512 在尾批 32/64 超差，lm1024 在标准批 64/96 超差、随即被拒。上述四种故障机器码都可核对到相同的紧凑写入与跨步读取。按原 38 个候选名冻结资源变体，在各故障特化上仅改同组三个局部读偏移后，38/38 的标准批及尾批均通过，76 次完整输出与 CPU FP32 的最大绝对误差为 5.96e-08。另一次按自然裁剪流程选出 30 个进入整图校验的候选，30/30 通过。",
+        "JobBERT-v2 FP32 覆盖复核（2026-11-29）。原批测的相对位置偏置沿键维的全局步幅为 12 个 FP32，掩码搬运将 8 个值写入本地 0、4、…、28 B，softmax 归约却读 0、48、…、336 B。原卡回放的首层 softmax 有 8,094 个 NaN。M128 已集成的多行切片修复要求本地 stride == 1。用原始 TTIR 和调优配置分别经批测基线 78ec7a11511f、M128 源码修复版 f1b08714e2d0 和 Chinese-CLIP 周期偏置版 65bc4fbe8087 离线重编译，三者的 LLVM IR、汇编和 ELF 均与故障现场逐字节一致，可执行代码段 SHA-256 前缀为 927c292ad8d4。此固定步幅的掩码搬运仍属 M128 已知的本地读写布局覆盖缺口。",
+        "原卡编译器集成回归。新 libtriton.so 为 060ebea13d6d，原批测及先前 M128 独立构建都链接了旧 Legalize 对象。按原池化尾批配置 XBLOCK=8、num_warps=2 连续重放 12 轮，标准批每轮 96/96、尾批每轮 64/64 通过，最大绝对误差 2.98e-8。带孔掩码最大误差 5.96e-8，全无效输出全零，17 个逐 token 分子与 CPU 逐位相等。FP32 步幅 12 和 32 均覆盖全有效、带孔、全无效三类掩码，6 组行和及行最大值与 CPU 逐位相等。本轮池化复用了原故障内核配置，此前的 38 候选普查属于单改读偏移的因果对照。",
+        "JobBERT-v2 原卡完整验证。原 10 条输入与检查点一致，复用 4 组原矩阵乘方案，3 个归约内核的最终配置均与原记录一致。末端池化的自动命名由 __11 变为 __10，归一化函数名后的语法树完全一致，8/4/1 实发映像与对应的调优缓存一致。原 softmax 配置 XBLOCK=8、num_warps=4、num_stages=1 的全局键步幅为 48 B，本地 DMA 写及归约读现均为 0、4、…、28 B。12 层发射的代码段和设备映像 SHA-256 均与原 TTIR 的独立复编一致。与同层实际输入的 CPU FP32 softmax 比较，每层 389,880 个值均有限且通过，12 层最大绝对误差 4.17e-07。最终 [10,768] 的 7,680 个 FP32 元素在 atol=rtol=3e-4 下全部通过，相对原卡 eager 与原 FP32 参考的最大绝对误差分别为 3.84e-07、3.84e-07。",
+        "mixedbread 德语模型沿用原输入与权重，固定 XBLOCK=128、8 warps、1 stage。在 P800 上发射的池化镜像逐字节匹配独立复编，SHA-256 为 6748d75dcf52…。池化分子、分母各 32,768 个值与 CPU 对照通过；完整 embedding 65,536/65,536 通过，最大绝对差 0.000168323。"
+      ],
+      "related": [],
+      "refs": [
+        {
+          "label": "修复前的 P800 异常栈",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-27/f06-p800-acceptance/evidence/23_pool_l2-f06/run.log"
+        },
+        {
+          "label": "P800 复测摘要、候选与内核指纹",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/summary.json"
+        },
+        {
+          "label": "实机使用的复现脚本",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/probe.py"
+        },
+        {
+          "label": "当前工作区完整候选和数值结果",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/worktree-1795895777953254802/result.json"
+        },
+        {
+          "label": "当前工作区实发日志",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/worktree-1795895777953254802/run.log"
+        },
+        {
+          "label": "原验收快照加补丁后的完整结果",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-1795895679455405083/result.json"
+        },
+        {
+          "label": "原部署包五处源码补丁",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/historical-package.patch"
+        },
+        {
+          "label": "原主机同步超时栈",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-1795895558137575947/run.log"
+        },
+        {
+          "label": "当前工作区裁剪回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/pruning-tests-worktree.log"
+        },
+        {
+          "label": "原验收快照裁剪回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/pruning-tests.log"
+        },
+        {
+          "label": "generated 与 native 的逐阶段原始数值",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/generated-diagnosis/compare-1795896508358606121/result.json"
+        },
+        {
+          "label": "单改局部索引的 P800 结果与实际 LLVM 差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/generated-diagnosis/index_control-1795896652746724755/result.json"
+        },
+        {
+          "label": "失败分子内核原始 LLVM",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/generated-diagnosis/kernel-b10ad2d3/triton_unk_fused__to_copy_mul_sum_unsqueeze_0.dma.llir"
+        },
+        {
+          "label": "双 token 切片的后端 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/generated-diagnosis/kernel-b10ad2d3/triton_unk_fused__to_copy_mul_sum_unsqueeze_0.ttxir"
+        },
+        {
+          "label": "逐阶段重放和 token 探针",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/generated-diagnosis/compare.py"
+        },
+        {
+          "label": "仅更正分子寻址的诊断脚本",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/generated-diagnosis/index_control.py"
+        },
+        {
+          "label": "正式源码修复与 P800 复测摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/summary.json"
+        },
+        {
+          "label": "胜出分子内核的后端 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/selected-numerator.ttxir"
+        },
+        {
+          "label": "工作区源码改动",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/source.patch"
+        },
+        {
+          "label": "对故障部署基线的源码差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/deployment-source.patch"
+        },
+        {
+          "label": "故障基线和新编译器指纹",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/build.json"
+        },
+        {
+          "label": "源码修复后完整选路",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/selection-1795897488174540682/result.json"
+        },
+        {
+          "label": "胜出路径设备发射",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/selection-1795897488174540682/run.log"
+        },
+        {
+          "label": "源码修复后分子与逐 token 校验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/intermediates-1795897756322734279/result.json"
+        },
+        {
+          "label": "多行切片回归修复前",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/regression-before-1795897450261008696/run.log"
+        },
+        {
+          "label": "多行切片回归修复后",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/regression-1795897682572890024/run.log"
+        },
+        {
+          "label": "F24 原有四项 BF16 回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/source-fix/f24-1795897747195693488/run.log"
+        },
+        {
+          "label": "第 23 行三个用例、逐输出误差与配对摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/summary.json"
+        },
+        {
+          "label": "同版编译器与包指纹对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/build-comparison.json"
+        },
+        {
+          "label": "第 23 行验收探针",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/probe.py"
+        },
+        {
+          "label": "尾批完整选路与 A/B 原始时间",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/tail-1795898891771422735/result.json"
+        },
+        {
+          "label": "尾批与正例 A/B 实发日志",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/tail-1795898891771422735/run.log"
+        },
+        {
+          "label": "尾批独立重放的已选路径与校准记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/tail-1795899056944132421/result.json"
+        },
+        {
+          "label": "尾批独立重放 64/64 超差",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/tail-1795899056944132421/error.txt"
+        },
+        {
+          "label": "尾批第三次冷启动未选出有效路线",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/tail-1795899214353100744/error.txt"
+        },
+        {
+          "label": "配对时间窗口的设备占用核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/clean-timing.json"
+        },
+        {
+          "label": "独立复核的规则开关原始样本与重放校验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/rule-only-tail-1795899275033947954/result.json"
+        },
+        {
+          "label": "独立复核的规则开关实际发射",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/rule-only-tail-1795899275033947954/run.log"
+        },
+        {
+          "label": "带重放校验与计时窗口的探针",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/rule-only-tail-1795899275033947954/probe.py"
+        },
+        {
+          "label": "额外消费者的守卫及双输出原值",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/extra_consumer-1795898848635939611/result.json"
+        },
+        {
+          "label": "额外消费者实发日志",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/extra_consumer-1795898848635939611/run.log"
+        },
+        {
+          "label": "无目标模式的空匹配及双输出原值",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/no_pattern-1795898874829017405/result.json"
+        },
+        {
+          "label": "无目标模式实发日志",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/no_pattern-1795898874829017405/run.log"
+        },
+        {
+          "label": "超差尾批胜出路径的实际发射",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/row23-acceptance/tail-1795899056944132421/run.log"
+        },
+        {
+          "label": "尾批逐阶段误差、运行指纹与设备占用汇总",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/summary.json"
+        },
+        {
+          "label": "第二次现场机器码与 CPU 逐步对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/exact2-1795899806463410337/result.json"
+        },
+        {
+          "label": "第二次归档配置的完整校准与重放",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/exactsearch2-1795900257699207072/result.json"
+        },
+        {
+          "label": "两种实际归约分块及对应指纹",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/native-sum-tiles.json"
+        },
+        {
+          "label": "池化分子原核的 DMA 与局部读地址",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/kernel-d1ec529f01/triton_unk_fused_sum_1.dma.llir"
+        },
+        {
+          "label": "只改三个读偏移的差异、逐 token 和替换对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/control2-1795900020956321155/result.json"
+        },
+        {
+          "label": "第三次全拒的逐候选校验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/round3verify-1795900316874114669/result.json"
+        },
+        {
+          "label": "第三次全拒的候选实发指纹",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/round3verify-1795900316874114669/run.log"
+        },
+        {
+          "label": "原 38 个候选改偏移后的 76 次校验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/control3roster-1795900142922798399/result.json"
+        },
+        {
+          "label": "对照组各候选的实发指纹",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/control3roster-1795900142922798399/run.log"
+        },
+        {
+          "label": "同一路线校准通过与重放失败的逐核实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/exactfreshtrace-1795900528596979025/result.json"
+        },
+        {
+          "label": "同轮校准与重放的真实机器码发射记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/tail-diagnosis/exactfreshtrace-1795900528596979025/run.log"
+        },
+        {
+          "label": "JobBERT 固定步幅的三版编译器与设备代码对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failures-1950/job-stride-history.json"
+        },
+        {
+          "label": "JobBERT 原卡逐层诊断与 M128 适用边界",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/F06-四个FP32失败的逐层归因-20261129.md"
+        },
+        {
+          "label": "M128 合并构建指纹",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/packed-load-fix/build.json"
+        },
+        {
+          "label": "JobBERT 本地读写地址与机器码",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/packed-load-fix/local-offsets.json"
+        },
+        {
+          "label": "池化尾批与带孔掩码逐次回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/packed-load-fix/pool-device/m128-checks.jsonl"
+        },
+        {
+          "label": "原配置 12 层实发内核与最终输出",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/packed-load-fix/original-config-run/m128-checks.jsonl"
+        },
+        {
+          "label": "M128 原卡验收汇总",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-masked-pool-l2/packed-load-fix/verification.json"
+        },
+        {
+          "label": "11 月 21 日通用谓词 DMA 本地布局修复",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-20/issue-root-cause-audit/round34-dense-layout-proof.json"
+        },
+        {
+          "label": "2026-11-29 原输入补测证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/mixedbread/root-cause.jsonl"
+        },
+        {
+          "label": "失败用例回归与访存定位",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/F06-失败用例补测与访存定位-20261129.md"
+        },
+        {
+          "label": "本地源码 python/triton/experimental/graph_fusion/_model_inductor.py",
+          "path": "/home/f/Documents/FlagTree/python/triton/experimental/graph_fusion/_model_inductor.py"
+        },
+        {
+          "label": "本地源码 python/triton/experimental/graph_fusion/_model_pipeline.py",
+          "path": "/home/f/Documents/FlagTree/python/triton/experimental/graph_fusion/_model_pipeline.py"
+        },
+        {
+          "label": "本地源码 python/triton/experimental/graph_fusion/_model_pruning.py",
+          "path": "/home/f/Documents/FlagTree/python/triton/experimental/graph_fusion/_model_pruning.py"
+        },
+        {
+          "label": "本地源码 python/triton/experimental/graph_fusion/_captured_candidates.py",
+          "path": "/home/f/Documents/FlagTree/python/triton/experimental/graph_fusion/_captured_candidates.py"
+        },
+        {
+          "label": "本地源码 python/triton/experimental/graph_fusion/_model_candidates.py",
+          "path": "/home/f/Documents/FlagTree/python/triton/experimental/graph_fusion/_model_candidates.py"
+        },
+        {
+          "label": "本地源码 python/test/unit/runtime/test_graph_fusion_model_pruning.py",
+          "path": "/home/f/Documents/FlagTree/python/test/unit/runtime/test_graph_fusion_model_pruning.py"
+        },
+        {
+          "label": "本地源码 packaging/f06/src/f06/manifest.json",
+          "path": "/home/f/Documents/FlagTree/packaging/f06/src/f06/manifest.json"
+        },
+        {
+          "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+          "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
+        },
+        {
+          "label": "本地源码 third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+          "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
+        },
+        {
+          "label": "本地源码 third_party/xpu/test/test_indexed_row_slice.py",
+          "path": "/home/f/Documents/FlagTree/third_party/xpu/test/test_indexed_row_slice.py"
+        },
+        {
+          "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp",
+          "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp"
+        },
+        {
+          "label": "本地源码 third_party/xpu/python/test/unit/language/test_dma_strided_dense_view.py",
+          "path": "/home/f/Documents/FlagTree/third_party/xpu/python/test/unit/language/test_dma_strided_dense_view.py"
+        }
+      ]
+    },
+    {
+      "id": "M129",
+      "title": "未掩码投影与带行间填充的输入被合并为错误的连续 DMA",
+      "group": "FlagTree 源码",
+      "component": "P800 GM2LM 地址分析及 LLVM 降层",
+      "date": "2026-11-29",
+      "status": "通用修正已通过两组设备回归、原 RMS/RoPE 的 23,986,176 个中间值，以及 Eximius FP32 整模型的 65,536 个最终值。",
+      "baseline": "routes1 批次 Eximius FP32 首个驱动故障镜像 triton_unk__37，XBLOCK=32768，4 warps，1 stage。",
+      "historical_status": "入队时为设备访存错误。应用在后一内核 triton_red__38 校准同步时收到异常。",
+      "fix_paths": [
+        "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+        "third_party/xpu/python/test/unit/language/test_dma_strided_dense_view.py:test_unmasked_projected_row_addresses",
+        "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
+      ],
+      "solution": "将未掩码、带投影连续提示或未知行距的 GM2LM 连接到已有的实际地址验证路径。连续包只有在各 lane 的 GM 和 LM 地址满足连续条件时合并，否则从各 lane 的实际地址读取。",
+      "evidence": "逐一枚举原运行 374,784 个 64-lane 包。角度输入有 32 包越界，带填充的 RMS 平方和有 96 包越界。同 TTIR 的 M128 复编仍生成相同机器码。新编译库在两处 256 B DMA 前分别生成 63 项相邻地址比较，mixedbread 池化镜像仍与其已通过的配置一致。",
+      "notes": [
+        "原驱动记录未提供第一个异常的 PC。枚举基于正式包装器的形状、存储跨度与已匹配镜像的 LLVM IR。",
+        "带物理行间填充和重复投影的两个设备回归均已在 P800 上使用新编译库逐元素通过，每组 32,768 个值，要求精确相等。",
+        "对第一版修正实发的 37,336 B 镜像逐字节核对，其 SHA-256 与独立编译的 xpubin 完全相同。全局读写已正确，展开循环中 RoPE 角度的本地读取仍有 17,989,632 次越出 256 B 缓冲区。第二版通用修正沿用 DMA 写入的致密逻辑槽，原内核的 23,986,176 个本地读取偏移均在 0 至 252 B 且逐项匹配。",
+        "按修正后的 LLVM IR 逐一核对 6 路输入或输出数据传输，每路 23,986,176 项均符合原计算的全局地址。",
+        "原输入复测，第一版修正生成的机器码仍有同名设备任务出现 reason[4]，进程退出码 1。",
+        "第二版修正已在 P800 上实际发射原 XBLOCK=32768、4 warps、1 stage 的 RMS/RoPE 内核，实发镜像逐字节匹配独立编译。对原运行数据的 23,986,176 个中间值逐项重算，超差 0；最大绝对误差 5.73e-6 以内。",
+        "原 FP32 检查点、64 条原输入及原图运行参数在 P800 通过整模型输出核验，embedding [64,1024] 的 65,536 个值全部通过，最大绝对差 0.0002017552。4 种矩阵乘形状复用原归档赢家，RMS/RoPE 采用原故障配置。"
+      ],
+      "related": [
+        "M118",
+        "M128"
+      ],
+      "refs": [
+        {
+          "label": "原故障镜像及驱动",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/fault-ex/driver-match.json"
+        },
+        {
+          "label": "地址枚举",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/eximius-addresses.json"
+        },
+        {
+          "label": "设备指令编码",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/device-instructions.json"
+        },
+        {
+          "label": "独立复编",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/exact-ex/compile.json"
+        },
+        {
+          "label": "逐项定位与验收",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/F06-失败用例补测与访存定位-20261129.md"
+        },
+        {
+          "label": "两组设备地址回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/eximius-address-guard/root-cause.jsonl"
+        },
+        {
+          "label": "两版编译器的原内核本地读偏移",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/eximius-local-read-offsets.json"
+        },
+        {
+          "label": "全局 DMA 地址独立核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/exact-ex/checked-fixed-addresses.json"
+        },
+        {
+          "label": "修正全局地址后的实发机器码",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/eximius-address-guard/image-match.json"
+        },
+        {
+          "label": "原模型实际 RMS/RoPE 输入、镜像及 23,986,176 项输出",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/eximius-projected-local/root-cause.jsonl"
+        },
+        {
+          "label": "P800 修正后原配置整模型验收",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/eximius-projected-local/status.json"
+        },
+        {
+          "label": "本地源码 third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+          "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
+        },
+        {
+          "label": "本地源码 third_party/xpu/python/test/unit/language/test_dma_strided_dense_view.py",
+          "path": "/home/f/Documents/FlagTree/third_party/xpu/python/test/unit/language/test_dma_strided_dense_view.py"
+        },
+        {
+          "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+          "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
+        }
+      ]
+    },
+    {
+      "id": "M130",
+      "title": "融合 LayerNorm 对非连续输入返回了错误的假张量步幅，阻断视觉连接器 view",
+      "group": "本地 F06 与集成",
+      "component": "融合 LayerNorm 的 FakeTensor 输出契约",
+      "date": "2026-11-29",
+      "status": "原模型和独立布局回归均已验证视觉连接器得到正确步幅。整模型已进入公开 COO 验收，仍存在独立的稀疏输出差异。",
+      "baseline": "Naver v-SPLADE-quality，原 FP32 输入、固定检查点。M04 索引写回退生效后，视觉连接器在 FakeTensor 传播时失败。",
+      "historical_status": "融合归一化使用 empty_like(input) 继承转置步幅，真实 LayerNorm 及目标缓冲区均输出连续布局。",
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_model_layernorm.py",
+        "python/test/unit/runtime/test_p800_ordered_layernorm.py:test_model_layernorm_meta_matches_projected_input_outputs"
+      ],
+      "solution": "归一化结果及目标局部残差使用与下降路径一致的连续布局。原残差仍有用户且其布局不兼容时保留原操作。",
+      "evidence": "原图归一化输出形状 [224,1024,768]。旧 Meta 步幅 (786432,1,1024)，原生及修正 Meta 的步幅 (786432,768,1)。修正后的步幅可完成发布者 pixel_shuffle，得到 [224,64,12288]。",
+      "notes": [
+        "在双输出与单输出两种模式中逐一比较了非连续输入上 CPU 以及 Meta 的形状、步幅和真实归一化值。",
+        "原输入的 75 个祖先节点中，首个错误输出布局来自通用 model_layernorm 自定义算子。",
+        "使用归档配置与输入的 P800 FP32 再次越过 pixel_shuffle，并进入 ModernVBERT 视觉池化。下一处失败来自厂商 Linear 对 FakeTensor 读取 data_ptr，已关联 M01。",
+        "Naver 的原检查点、16 张图、16 条文本和原 FP32 配置已在 P800 完成修复回放。视觉池化 Q 投影改写实际命中 1 次，绕过了此前的 data_ptr 访问。完整前向返回后，在与 eager 核对最终 COO 结构时失败。当前断言合并比较布局、类型、形状、合并状态及坐标，回执未记录具体差异字段。"
+      ],
+      "related": [
+        "M04",
+        "M02"
+      ],
+      "refs": [
+        {
+          "label": "修正输出布局后的回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/naver-norm-layout/root-cause.jsonl"
+        },
+        {
+          "label": "原模型 FX 布局",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/naver-layout-trace/root-cause.jsonl"
+        },
+        {
+          "label": "原模型越过连接器后进入视觉池化",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/naver-norm-canonical/status.json"
+        },
+        {
+          "label": "Naver 三处修复后公开稀疏输出原配置核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-11-29/f06-749-routes1/failure-retests/naver-vision-secondary/status.json"
+        },
+        {
+          "label": "本地源码 python/triton/experimental/graph_fusion/_p800_model_layernorm.py",
+          "path": "/home/f/Documents/FlagTree/python/triton/experimental/graph_fusion/_p800_model_layernorm.py"
+        },
+        {
+          "label": "本地源码 python/test/unit/runtime/test_p800_ordered_layernorm.py",
+          "path": "/home/f/Documents/FlagTree/python/test/unit/runtime/test_p800_ordered_layernorm.py"
         }
       ]
     },
@@ -448873,7 +449482,7 @@
     },
     {
       "path": "/home/f/Documents/FlagTree/reports/issue-fixes/model-benchmark-updates-20261119.json",
-      "sha256": "fc959f3e072bbd37db4bcdb6c62e2d6dbf4aa5b1962890511096a80fe6c3e6f6"
+      "sha256": "7c849497af12a2e1a506afaad057b153f3db6cf7edc2135d9cb0a4bb26b448d6"
     },
     {
       "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/issue-handbook-lookups.json",
@@ -448977,7 +449586,7 @@
     },
     {
       "path": "/home/f/Documents/FlagTree/packaging/f06/README.md",
-      "sha256": "d7cbea170645080fc973cad9e9ece3a1000dfe87f282f6a790124dc95530a79b"
+      "sha256": "923748bc1935108b2743656123047f1fab8f24a958533fda18abd7a2c78786da"
     },
     {
       "path": "/home/f/Documents/FlagTree/work/2026-11-13/13项源码修复-官方Issue与PR核对.md",

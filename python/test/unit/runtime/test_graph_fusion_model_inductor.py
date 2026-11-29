@@ -23,6 +23,22 @@ def trace(model, args):
 
 
 class WholeGraphTests(unittest.TestCase):
+    def test_outer_selector_compiles_only_requested_graph(self):
+        from unittest.mock import patch
+        from triton.experimental.graph_fusion._model_inductor import inductor_backend
+
+        x = torch.randn(17)
+        gm = trace(lambda a: a + 1, (x,))
+        records = []
+        backend = inductor_backend(tolerance={'atol': 3e-4, 'rtol': 3e-4}, audit=records,
+                                   environment_key='unit-requested-routes', candidate_names=['inductor_sdk_norm'])
+        with patch('torch._inductor.compile_fx.compile_fx', side_effect=lambda graph, *args, **kw: graph.forward) as build:
+            result = backend(gm, [x])
+        self.assertEqual(build.call_count, 1)
+        self.assertEqual(set(result.candidates), {'inductor_sdk_norm'})
+        self.assertEqual(records[-1]['compiled_candidates'], ['inductor_sdk_norm'])
+        torch.testing.assert_close(result.candidates['inductor_sdk_norm'](x), x + 1)
+
     def test_native_row_bias_candidate_keeps_fp32_order_and_strided_weights(self):
         from triton.experimental.graph_fusion._p800_gemm_candidates import _native_row_bias_mm
         torch.manual_seed(53)
@@ -268,14 +284,23 @@ class WholeGraphTests(unittest.TestCase):
             return copy.deepcopy(graph), inputs, [], [dict(kind='packed_test')]
 
         with patch('torch._inductor.compile_fx.compile_fx', side_effect=lambda graph, *a, **kw: graph.forward), \
+             patch('triton.experimental.graph_fusion._p800_route_cache.route_file', return_value=None), \
              patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800', return_value=True), \
              patch('triton.experimental.graph_fusion._p800_model_layernorm._on_p800', return_value=True), \
              patch('triton.experimental.graph_fusion._p800_model_layernorm.toolchain_available', return_value=True), \
              patch('triton.experimental.graph_fusion._p800_model_gemm.packed_weight_candidate', side_effect=packed), \
              patch('triton.experimental.graph_fusion._model_inductor._SelectGraph',
-                   side_effect=lambda candidates, *args: candidates):
+                   side_effect=lambda candidates, *args, **kwargs: candidates):
             candidates = inductor_backend(tolerance=dict(atol=.0003, rtol=.0003),
                                           environment_key='prune-2k', audit=audit)(graph, (x,))
+            requested = 'inductor_p800_lm_sdk_norm_packed_gemm2048'
+            limited_audit = []
+            limited = inductor_backend(tolerance={'atol': .0003, 'rtol': .0003}, environment_key='test-subset',
+                                       audit=limited_audit, candidate_names=[requested])(graph, (x,))
+            self.assertEqual(set(limited), {requested})
+            self.assertEqual(limited_audit[0]['compiled_candidates'], [requested])
+            self.assertEqual(limited_audit[0]['candidate_regions'][requested][-1]['kind'], 'packed_test')
+
         for base in ('inductor_p800_lm', 'inductor_p800_lm_sdk_norm'):
             self.assertIn(base, candidates)
             self.assertNotIn(base + '2048', candidates)
@@ -355,12 +380,16 @@ def generated(in_ptr0,out_ptr0,xnumel,XBLOCK):
                         self.assertEqual(inputs, (value,))
                         return prepared
                     with patch('torch._inductor.compile_fx.compile_fx', compile_candidate), \
-                            patch('torch._inductor.lowering.make_fallback'), \
+                            patch('torch._inductor.lowering.make_fallback') as fallback, \
                             patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800',
                                   return_value=detected):
                         result = inductor_backend(tolerance=dict(atol=.003, rtol=.003),
                             environment_key='schedule-dispatch', audit=audit,
                             precision_policy=policy)(gm, (value,))
+                    indexed_writes = {torch.ops.aten.index_put.default, torch.ops.aten.index_put_.default}
+                    registered = {call.args[0] for call in fallback.call_args_list
+                                  if call.kwargs.get('override_decomp')}
+                    self.assertEqual(registered & indexed_writes, indexed_writes if expected else set())
                     self.assertEqual(observed, [expected])
                     self.assertIs(result, prepared)
                     self.assertIs(V.choices, before)
@@ -462,16 +491,13 @@ def generated(in_ptr0,out_ptr0,xnumel,XBLOCK):
         from torch._inductor.lowering import lowerings
         from torch._inductor.kernel import mm as _mm_registration
         from triton.experimental.graph_fusion._p800_model_schedule import _split_fp32_addmm
-        op=torch.ops.aten.addmm.default;mm=torch.ops.aten.mm.default;add=torch.ops.aten.add.Tensor
+        op=torch.ops.aten.addmm.default;mm=torch.ops.aten.mm.default
         fp32=SimpleNamespace(get_dtype=lambda:torch.float32)
         half=SimpleNamespace(get_dtype=lambda:torch.float16)
         original=lambda *a,**kw:('original',kw)
-        def native_add(target, **kwargs):
-            self.assertIs(target, add)
-            self.assertFalse(kwargs['add_to_fallback_set'])
-            return lambda a,b:('sum',a,b)
         with patch.dict(lowerings,{op:original,mm:lambda *a:'product'}), \
-                patch('torch._inductor.lowering.fallback_handler',side_effect=native_add):
+                patch('triton.experimental.graph_fusion._p800_model_schedule._add_bias_to_product',
+                      side_effect=lambda a,b:('sum',a,b)):
             with self.assertRaisesRegex(RuntimeError,'restore'):
                 with _split_fp32_addmm(True):
                     self.assertEqual(lowerings[op](fp32,fp32,fp32),('sum','product',fp32))

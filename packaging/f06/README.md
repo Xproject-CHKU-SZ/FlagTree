@@ -3,10 +3,15 @@
 This package contains the existing F06 fusion kernels, precision checks,
 resource selection and warm-call cache, plus opt-in whole-graph Inductor scheduling.
 It requires the matching P800 Torch/FlagTree/TLE environment; vendor drivers,
-LLVM binaries and the vendor SDK are not bundled.
+LLVM binaries and the vendor SDK are not bundled. The FP32 encoder path requires
+the FlagTree XPU predicate-DMA packed local-load fix for strided relative-position
+bias. The validated native library SHA-256 is
+`060ebea13d6da578657f113d817b386088cac0c13b6029895e7812bfc2718601`.
+DistilBERT and RoBERTa keep explicit FP32 attention. The RoBERTa feed-forward
+layer uses native GELU after the SDNN matrix kernel writes its biased result.
 
 ```bash
-python -m pip install --no-deps f06_p800-0.3.11+v51e.inductor12-py3-none-any.whl
+python -m pip install --no-deps f06_p800-0.3.84+v51e.inductor64.fp32accuracy2-py3-none-any.whl
 python -m f06
 ```
 
@@ -37,7 +42,9 @@ FP16/BF16 templates use the established FP32 internal arithmetic contract and
 retain the model output dtype. Timing comparisons use same-dtype native eager.
 This numerical contract must be evaluated against real model task metrics.
 
-For a whole inference model, use the whole-graph Inductor entry:
+For an inference model, pass the model to `f06.compile_model`. Dynamo captures
+across module boundaries and can resume after a graph break. Inductor selects
+a route for each captured FX graph. Set `fullgraph=True` to require one graph.
 
 ```python
 model = model.eval().requires_grad_(False)
@@ -62,6 +69,27 @@ optimized = f06.compile_pipeline(complete_tensor_model.eval(), prepare=prepare)
 with torch.no_grad():
     output = optimized(raw_inputs)
 ```
+
+The P800 benchmark normally compiles the public adapter forward with
+`fullgraph=False`. Dynamo determines graph boundaries during execution. For
+FP32 inference, each captured P800 graph uses the fusion passes, the 2048-byte
+Cluster pointwise buffer and Inductor autotuning for eligible kernels. Timing
+includes preprocessing and all graph breaks.
+
+For static, contiguous FP32 projections with a one-dimensional bias, F06
+checks the actual row count and feature dimensions on the selected P800.
+The first compilation batches unseen bias and exact GELU+bias signatures in
+an isolated worker. Each accepted xblasLt epilogue uses zero workspace, emits a
+single SDNN FC launch and matches a CPU FP32 reference within the configured
+probe tolerance (atol and rtol 0.0003). Results are cached in the compiling process.
+If probing is unavailable or rejects a shape, the original graph remains eligible.
+When only bias passes, a following GELU stays separate. The worker uses the host
+C compiler to build its launch observer. Static masked L2 normalization and
+mean-pooling kernels use 16 or 32 rows per Cluster program, respectively, with
+a 512-byte buffer limit.
+
+The benchmark checks the complete public output against the FP32 reference.
+Whole-model candidate comparison is available via the explicit benchmark option `--execution-mode whole`.
 
 The default `model_candidate_routes` search captures the supplied model with
 its original operator and tensor dtypes (`capture_source='original_dtype'`).
@@ -125,6 +153,15 @@ Final output conversions are graph nodes; P800 uses the vendor conversion
 when narrowing, so live FP32 intermediates remain available to other outputs.
 The old FP32-rooted automatic search is accessible only with
 `capture_source='legacy_fp32'`; it is not the default candidate source.
+
+The P800 FP32 automatic Inductor backend remembers each graph's validated winner
+in the `f06-routes` subdirectory of the TorchInductor cache. Keep this directory
+between processes, or set `F06_ROUTE_CACHE_DIR` to a persistent directory.
+A matching graph, input layout, device and compiler configuration reuses the
+route after a fresh FP32 output check. The graph audit reports
+`route_cache.state` as `hit`, `miss`, `reselected` or `ineligible`.
+A hit skips candidate timing. Retaining the Triton and TorchInductor caches
+also allows the winning route to reuse compiled artifacts.
 
 The P800 FP32 schedule candidate retains short last-axis softmax (2–128 values)
 and explicit noncontiguous copies as vendor graph nodes. Large pointwise work

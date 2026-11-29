@@ -416,7 +416,7 @@ def model_candidate_routes(model, *, prepare, output_template, validation_inputs
                     proposal_origin=profile['origin'], requires_complete_compiled_validation=True,
                     allowed_resource_variants=getattr(route, '_f06_resource_allowlist', None))
     if pruner is not None:
-        from ._model_pruning import validate_survivors
+        from ._model_pruning import add_survivor, validate_survivors
         record['state'] = 'pruned_survivor_validation'
         recovery_started = time.perf_counter()
         recovery = record['pruning']['precision_recovery'] = []
@@ -435,15 +435,10 @@ def model_candidate_routes(model, *, prepare, output_template, validation_inputs
                 for pointwise in kept:
                     name = f'auto_precision_{index}_{schedule}_{pointwise}'
                     parent = routes[name].call
-                    is_parent = kind == 'auto' or resource_policy != 'auto'
-                    if not is_parent and not parent._f06_audit:
-                        # Resource variants derive their arithmetic graph from
-                        # an executed parent. A cold parent has no such graph
-                        # yet, including when all its auto policies were kept.
-                        validate_survivors([(name, parent)], validation_inputs=validation_inputs,
-                                           validate=validate, record=parent_checks)
-                    call = parent if is_parent else parent._f06_resource_variants()[kind]
-                    candidates.append((name if is_parent else name+'__'+kind, call))
+                    add_survivor(candidates, name, parent,
+                                 resource=kind if kind != 'auto' and resource_policy == 'auto' else None,
+                                 validation_inputs=validation_inputs, validate=validate,
+                                 parent_checks=parent_checks, recovery=row)
                 if validate_survivors(candidates, validation_inputs=validation_inputs,
                                       validate=validate, record=row['checks']):
                     row['state'] = 'valid_survivor'

@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 import triton.experimental.tle as tle
 from torch._inductor import ir
-from torch._inductor.lowering import register_lowering, empty_strided, make_fallback
+from torch._inductor.lowering import register_lowering, empty_strided, fallback_handler, make_fallback
 from torch._inductor.select_algorithm import TritonTemplate, TritonTemplateKernel
 from torch._inductor.virtualized import V
 
@@ -184,7 +184,12 @@ def _vendor_norm_fake(x, shape, w, b, eps):
     return torch.empty_like(x, memory_format=torch.contiguous_format)
 
 
-make_fallback(torch.ops.flagtree_p800.vendor_layernorm.default, warn=False)
+@register_lowering(torch.ops.flagtree_p800.vendor_layernorm.default, type_promotion_kind=None)
+def _lower_vendor_norm(x, shape, w, b, eps):
+    # The graph marker preserves the SDK's reduction order through AOT.
+    # Its runtime implementation is the ordinary single-output ATen operation.
+    return fallback_handler(torch.ops.aten.layer_norm.default, add_to_fallback_set=False)(
+        x, shape, w, b, eps, torch.backends.cudnn.enabled)
 
 
 def preserve_unmatched_norms(gm):

@@ -189,11 +189,11 @@ def partition_backend(*, tolerance, environment_key, audit):
 
 
 def compile_model(model, *, tolerance=None, environment_key='f06-model-v1',
-                  audit=None, fullgraph=True, dynamic=False, vendor_capture=True,
+                  audit=None, fullgraph=False, dynamic=False, vendor_capture=True,
                   precision_policy='fp32_reference', precision_options=None,
                   resource_policy='auto', graph_choice=None,
                   _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None):
-    """Compile an inference model through Inductor and select its full-graph route."""
+    """Capture an inference model with Dynamo and select a route for each FX graph."""
     if model.training:
         raise ValueError('F06 whole-model compilation requires model.eval()')
     if dynamic is not False:

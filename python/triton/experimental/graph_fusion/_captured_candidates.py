@@ -12,7 +12,7 @@ def captured_model_candidate_routes(model, *, prepare, output_template, validati
                                     resource_policy='auto', pruning='none', source_tensors=None,
                                     source_prepare=None, precision_score=None, max_precision_trials=64):
     from ._model_pipeline import compile_pipeline
-    from ._model_pruning import ModelPruner, validate_survivors
+    from ._model_pruning import ModelPruner, add_survivor, validate_survivors
     from ._whole_model_selection import ModelRoute
     if model.training or torch.is_grad_enabled() or not validation_inputs:
         raise ValueError('Use frozen inference with complete validation examples')
@@ -179,12 +179,10 @@ def captured_model_candidate_routes(model, *, prepare, output_template, validati
             candidates = []
             for policy in policies:
                 name,parent = create(precision,linear,policy,prefix)
-                is_parent = resource=='auto' or resource_policy!='auto'
-                if not is_parent and not parent._f06_audit:
-                    validate_survivors([(name,parent)],validation_inputs=validation_inputs,
-                                       validate=validate,record=parent_checks)
-                call = parent if is_parent else parent._f06_resource_variants()[resource]
-                candidates.append((name if is_parent else name+'__'+resource,call))
+                add_survivor(candidates, name, parent,
+                             resource=resource if resource != 'auto' and resource_policy == 'auto' else None,
+                             validation_inputs=validation_inputs, validate=validate,
+                             parent_checks=parent_checks, recovery=row)
             if validate_survivors(candidates,validation_inputs=validation_inputs,
                                   validate=validate,record=row['checks']):
                 row['state']='valid_survivor'

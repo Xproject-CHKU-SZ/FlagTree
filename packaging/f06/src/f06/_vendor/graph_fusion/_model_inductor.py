@@ -193,6 +193,8 @@ def promote_whole_graph(gm, example_inputs=None):
         return torch.float32 if isinstance(v,torch.dtype) and v in (torch.float16,torch.bfloat16) else v
     for node in list(graph.nodes):
         node.args=tree_map(dtype32,node.args);node.kwargs=tree_map(dtype32,node.kwargs)
+        if node.op == 'call_method' and node.target in ('half', 'bfloat16'):
+            node.target = 'float'
     first=next(n for n in graph.nodes if n.op not in ('placeholder','get_attr'))
     for node in list(graph.nodes):
         if node.op in ('placeholder','get_attr') and dtypes.get(node) in (torch.float16,torch.bfloat16):
@@ -237,6 +239,8 @@ class _ParameterPack:
     def __call__(self, *args):
         with self.lock:
             values=list(args);changed=False;device=None
+            stream = None
+            first_use = False
             # A partial refresh on a new stream must also wait for the cached,
             # unchanged weights. The new ready event must cover both batches.
             if self.ready is not None and self.entries:
@@ -244,7 +248,7 @@ class _ParameterPack:
                 stream=torch.cuda.current_stream(previous.device)
                 if stream.cuda_stream not in self.streams:
                     stream.wait_event(self.ready)
-                    self.streams.add(stream.cuda_stream)
+                    first_use = True
             for i in self.indices:
                 x=args[i]
                 if not isinstance(x,torch.nn.Parameter) or x.requires_grad:
@@ -256,20 +260,26 @@ class _ParameterPack:
                 values[i]=entry[2]
                 if x.device.type=='cuda':device=x.device
             if device is not None:
-                stream=torch.cuda.current_stream(device)
+                if changed or stream is None or stream.device != device:
+                    stream=torch.cuda.current_stream(device)
                 if changed:
                     self.ready=torch.cuda.Event()
                     self.ready.record(stream)
-                    self.streams={stream.cuda_stream}
-                elif stream.cuda_stream not in self.streams:
+                    self.streams.clear()
+                elif not first_use and stream.cuda_stream not in self.streams:
                     stream.wait_event(self.ready)
+                # The allocator tracks a storage/stream pair until the storage
+                # is freed. Register once per stream for this cache generation.
+                if stream.cuda_stream not in self.streams:
+                    for i in self.indices:values[i].record_stream(stream)
                     self.streams.add(stream.cuda_stream)
-                for i in self.indices:values[i].record_stream(stream)
             return self.fn(*values)
 
 
 class _SelectGraph:
-    def __init__(self, candidates, reference, tolerance, record):
+    def __init__(self, candidates, reference, tolerance, record, deferred=None, cache_path=None, retry=None):
+        self.cache_path, self.retry = cache_path, retry
+        self.deferred = deferred
         self.candidates, self.reference = candidates, reference
         self.tolerance, self.record = tolerance, record
         self.selected = None
@@ -288,14 +298,45 @@ class _SelectGraph:
             raise RuntimeError('F06 whole-graph selection is inference-only')
         expected = self.reference(*args)
         valid = {}
-        for name, fn in self.candidates.items():
-            self.record['preparing'] = 'validate:' + name
-            try:
-                _compare(fn(*args), expected, self.tolerance)
-            except Exception as exc:
-                self.record['rejected'].append(dict(route=name, reason='FP32 validation', error=str(exc)))
-            else:
-                valid[name] = fn
+        def validate(functions):
+            for name, fn in functions.items():
+                self.record['preparing'] = 'validate:' + name
+                try:
+                    _compare(fn(*args), expected, self.tolerance)
+                except Exception as exc:
+                    self.record['rejected'].append(dict(route=name, reason='FP32 validation', error=str(exc)))
+                else:
+                    valid[name] = fn
+        validate(self.candidates)
+        if self.retry is not None:
+            retry, self.retry = self.retry, None
+            if valid:
+                name, self.selected = next(iter(valid.items()))
+                self.record.update(state='selected', route=name, calibration_us={}, median_us={},
+                                   validated_against='FP32 eager, no intermediate narrowing',
+                                   regions=self.record['candidate_regions'].get(name, []))
+                self.record['route_cache']['state'] = 'hit'
+                self.record.pop('preparing', None)
+                self.candidates = self.reference = None
+                return
+            failed = list(self.record['rejected'])
+            full = retry()
+            full.record['route_cache'].update(state='reselected', replay_rejections=failed)
+            full.prepare(args)
+            self.selected = full.selected
+            self.candidates = self.reference = None
+            return
+        if self.deferred and not any(name != 'original' for name in valid):
+            self.record['resource_cost_search']['fallback'] = True
+            for name, build in self.deferred.items():
+                self.record['preparing'] = 'compile:' + name
+                try:
+                    fn = build()
+                except Exception as exc:
+                    self.record['rejected'].append(dict(route=name, reason='compile', error=str(exc)))
+                else:
+                    validate({name: fn})
+        self.deferred = None
         if not valid:
             raise RuntimeError('No whole-graph candidate passed FP32 validation: ' + str(self.record['rejected']))
         canonical = {}
@@ -313,6 +354,9 @@ class _SelectGraph:
         self.selected = valid[route]
         self.record.update(state='selected', route=route, calibration_us=timing,
                            median_us=medians, validated_against='FP32 eager, no intermediate narrowing')
+        if self.cache_path is not None:
+            from ._p800_route_cache import write_route
+            self.record['route_cache']['written'] = write_route(self.cache_path, route)
         self.record['regions'] = self.record['candidate_regions'].get(route, [])
         self.record.pop('preparing', None)
         self.candidates = None
@@ -320,9 +364,9 @@ class _SelectGraph:
 
 
 def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp32_reference',
-                     precision_options=None, resource_policy='auto', graph_choice=None,
+                     precision_options=None, resource_policy='auto', graph_choice=None, candidate_names=None,
                      _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None):
-    """Compile complete graph candidates and select by synchronized host latency."""
+    """Compile whole-graph candidates, optionally restricted to an outer selector's routes."""
     if precision_policy not in ('fp32_reference', 'preserve_operator', 'fuse_fp32_internals', 'source_fp32_mixed'):
         raise ValueError('Unknown operator precision policy: ' + str(precision_policy))
     if precision_options and precision_policy not in ('source_fp32_mixed', 'preserve_operator', 'fuse_fp32_internals'):
@@ -334,7 +378,13 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         raise ValueError('Unknown whole-graph pointwise resource policy')
     if graph_choice is not None and (precision_policy != 'fp32_reference' or resource_policy == 'auto'):
         raise ValueError('An explicit resource candidate is required for a fixed graph choice')
-    def backend(gm, example_inputs):
+    requested = None if candidate_names is None else frozenset(candidate_names)
+    if requested is not None and (not requested or isinstance(candidate_names, str)
+            or not all(isinstance(name, str) for name in requested)
+            or precision_policy != 'fp32_reference' or graph_choice is not None):
+        raise ValueError('Expected a nonempty set of candidates for FP32 reference selection')
+
+    def backend(gm, example_inputs, *, retry_record=None):
         from torch._inductor.compile_fx import compile_fx
         from torch._inductor.lowering import make_fallback
         # XPU's embedding bounds assertion currently has no __assert_fail device
@@ -395,7 +445,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 _cost_graph_observer(mixed, examples)
             pointwise = preserve_pointwise(mixed, pointwise_policy)
             cleanup = prune_graph(mixed)
-            record = dict(backend='inductor_whole_graph', environment_key=environment_key,
+            record = dict(backend='inductor_whole_graph', environment_key=environment_key, p800_inputs=on_p800,
                 precision_policy=precision_policy, precision_options=precision_options,
                 precision_contracts=contracts, source_precision_scopes=scopes,
                 fp32_compute_regions=regions, cached_half_parameter_indices=list(indices),
@@ -440,6 +490,10 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             options = dict(precision_options or {})
             pointwise_policy = options.pop('pointwise_policy', 'generated')
             require_compiled = options.pop('require_compiled', False)
+            fp32_arithmetic_only = options.pop('fp32_arithmetic_only', False)
+            arithmetic_boundaries = options.pop('arithmetic_boundaries', None)
+            if type(fp32_arithmetic_only) is not bool:
+                raise ValueError('fp32_arithmetic_only must be a bool')
             linear_schedule = options.pop('linear_schedule', 'native')
             matmul_policy = options.pop('matmul_policy', 'native')
             if matmul_policy not in ('native', 'tuned', 'full_k'):
@@ -454,10 +508,35 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             if options:
                 raise ValueError('Unknown captured-precision options: ' + str(sorted(options)))
             protected = copy.deepcopy(gm)
+            arithmetic_boundary_audit = None
+            if arithmetic_boundaries is not None:
+                from ._arithmetic_boundaries import check_arithmetic_boundaries
+                arithmetic_boundaries = dict(arithmetic_boundaries)
+                if on_p800 and arithmetic_boundaries['reviewed_sdk']:
+                    from ._p800_arithmetic_runtime import reviewed_runtime
+                    arithmetic_boundaries['reviewed_sdk'] = reviewed_runtime()['matched']
+                arithmetic_boundary_audit = check_arithmetic_boundaries(
+                    protected, **arithmetic_boundaries)
+            if fp32_arithmetic_only:
+                if any(isinstance(x, torch.Tensor) and x.is_floating_point() and x.dtype != torch.float32
+                       for x in example_inputs):
+                    raise ValueError('FP32-only graph requires original FP32 inputs and state')
+                # Dynamo can produce a new graph for a new shape/branch. The
+                # initial preflight does not authorize unknown future compute.
+                from ._arithmetic_search import graph_arithmetic
+                rows = graph_arithmetic(protected, reviewed_sdk=True)
+                unresolved = [r['node'] for r in rows if r['arithmetic'] not in ('none', 'conversion', 'fp32')
+                              and r['operator'] != 'flagtree_p800.final_cast.default']
+                if unresolved:
+                    raise ValueError('FP32-only graph gained unreviewed arithmetic: ' + ', '.join(unresolved))
+                promote_whole_graph(protected, example_inputs)
             fp32_regions = []
+            if on_p800:
+                from ._p800_model_schedule import preserve_short_softmax
+                fp32_regions += preserve_short_softmax(protected, encoder_attention_only=True)
             if precision_policy == 'fuse_fp32_internals':
                 from ._fp32_compute_regions import fuse_fp32_compute_regions
-                fp32_regions = fuse_fp32_compute_regions(protected, example_inputs)
+                fp32_regions += fuse_fp32_compute_regions(protected, example_inputs)
                 from ._p800_model_layernorm import rewrite as rewrite_layernorm
                 fp32_regions += rewrite_layernorm(protected, fp32_only=True)
                 refresh_graph_metadata(protected, example_inputs)
@@ -466,6 +545,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             preserve_unmatched_norms(protected)
             preserve_vendor_gelu(protected)
             preserve_vendor_tanh(protected)
+            if on_p800 and linear_schedule == 'inductor' and precision_policy == 'fuse_fp32_internals':
+                from ._p800_model_schedule import expose_embedding_mask_floor
+                fp32_regions += expose_embedding_mask_floor(protected)
             precision = preserve_native_compute(protected)
             exposed = []
             if linear_schedule in ('inductor', 'grouped'):
@@ -486,6 +568,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                         node.target = torch.ops.aten.linear.default
                 protected.recompile()
             packs, groups, layout_regions = [], [], []
+            if on_p800 and linear_schedule == 'inductor' and precision_policy == 'fuse_fp32_internals':
+                from ._p800_linear_epilogue import rewrite as fuse_linear_epilogues
+                layout_regions += fuse_linear_epilogues(protected)
             if linear_schedule == 'grouped':
                 from ._p800_model_gemm import packed_weight_candidate, grouped_projection_candidate
                 packed = packed_weight_candidate(protected, example_inputs)
@@ -504,7 +589,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             cleanup = prune_graph(protected)
             candidate_name = ('inductor_fp32_compute_regions' if precision_policy == 'fuse_fp32_internals'
                               else 'inductor_preserve_precision')
-            record = dict(backend='inductor_whole_graph', environment_key=environment_key,
+            record = dict(backend='inductor_whole_graph', environment_key=environment_key, p800_inputs=on_p800,
                           precision_policy=precision_policy, precision_contracts=precision,
                           fp32_compute_regions=fp32_regions,
                           compute_nodes=sum(n.op.startswith('call_') for n in gm.graph.nodes),
@@ -521,6 +606,11 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                           linear_schedule=linear_schedule, exposed_linears=exposed,
                           matmul_policy=matmul_policy, matrix_candidates=[],
                           layout_regions=layout_regions)
+            if arithmetic_boundary_audit is not None:
+                record['arithmetic_boundaries'] = arithmetic_boundary_audit
+            if fp32_arithmetic_only:
+                record.update(execution_precision='fp32_arithmetic_only',
+                    capture_source='verified_fp32_arithmetic', forced_fp32_inputs=True)
             record['graph_cleanup'] = cleanup
             audit.append(record)
             prepared = original.forward
@@ -588,6 +678,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         reference = _fp32_reference(original)
         native = copy.deepcopy(gm)
         linear = expose_linear(native)
+        if on_p800:
+            from ._p800_model_schedule import preserve_short_softmax
+            linear += preserve_short_softmax(native, encoder_attention_only=True)
         optimized = copy.deepcopy(native)
         from ._p800_model_layernorm import rewrite as rewrite_layernorm, preserve_unmatched_norms, preserve_vendor_gelu, preserve_vendor_tanh
         preserve_vendor_tanh(native)
@@ -595,13 +688,18 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         patterns = rewrite_layernorm(optimized)
         patterns += expose_fp32_patterns(optimized)
         vendor_norms = preserve_unmatched_norms(optimized)
-        record = dict(backend='inductor_whole_graph', environment_key=environment_key,
+        record = dict(backend='inductor_whole_graph', environment_key=environment_key, p800_inputs=on_p800,
                       compute_nodes=sum(n.op.startswith('call_') for n in gm.graph.nodes),
                       regions=[], rejected=[], candidate_regions={
                           'original': [], 'inductor': linear, 'inductor_f06': linear + patterns},
                       graph_code=optimized.code, vendor_norm_fallbacks=vendor_norms)
         record['graph_cleanup'] = {}
-        audit.append(record)
+        if retry_record is None:
+            audit.append(record)
+        else:
+            retry_record.clear()
+            retry_record.update(record)
+            record = retry_record
         record.update(pointwise_resource_policy=resource_policy, pointwise_resource_candidates=[])
         candidates = {'original': original.forward}
         patches = {'triton.cudagraphs': False, 'graph_partition': False, 'compile_threads': 1,
@@ -628,13 +726,15 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         if preserve_vendor_gelu(sdk_math):
             graphs.append(('inductor_f06_sdk_math', sdk_math))
             record['candidate_regions']['inductor_f06_sdk_math'] = linear + patterns
-        from ._p800_inductor_gelu import _on_p800
         fp32_inputs = [x for x in example_inputs if isinstance(x, torch.Tensor) and x.is_floating_point()]
-        if fp32_inputs and all(x.dtype == torch.float32 for x in fp32_inputs) and _on_p800(fp32_inputs[0].device):
+        if on_p800 and fp32_inputs and all(x.dtype == torch.float32 for x in fp32_inputs):
             from ._p800_model_schedule import schedule_variants
             for name, scheduled, regions in schedule_variants([
                     ('inductor_p800_lm', sdk_math, linear + patterns),
                     ('inductor_p800_lm_sdk_norm', sdk_norm, linear)]):
+                if '_native_bias_mm' not in name:
+                    from ._p800_linear_epilogue import rewrite as fuse_linear_epilogues
+                    regions = regions + fuse_linear_epilogues(scheduled)
                 graphs.append((name, scheduled))
                 record['candidate_regions'][name] = regions
         if any(isinstance(x, torch.Tensor) and x.dtype in (torch.float16, torch.bfloat16) for x in example_inputs):
@@ -648,6 +748,30 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         plans = ExecutionPlans()
         plan_sources = {}
         record['execution_plan_aliases'] = {}
+
+        cost_pruning = on_p800 and resource_policy == 'auto' and graph_choice is None and bool(fp32_inputs) and all(
+            x.dtype == torch.float32 for x in fp32_inputs)
+        cache_path = replay = None
+        if requested is None and on_p800 and resource_policy == 'auto' and graph_choice is None and all(
+                x.dtype == torch.float32 for x in fp32_inputs):
+            from ._p800_route_cache import route_file, read_route
+            device = next(x.device for x in example_inputs if isinstance(x, torch.Tensor) and x.device.type == 'cuda')
+            cache_path = route_file(gm, example_inputs, device, tolerance, environment_key)
+            if retry_record is None:
+                replay = read_route(cache_path)
+            record['route_cache'] = dict(state='miss' if cache_path else 'ineligible',
+                                         key=cache_path.stem if cache_path else None)
+        chosen = graph_choice if replay is None else replay
+        deferred = {}
+        defer_bias = False
+        if cost_pruning:
+            from ._p800_search_cost import bias_traffic_estimate
+            estimate = bias_traffic_estimate(native)
+            # The SDK-normalization split-bias route remains available. Spend
+            # the second split-bias compilation only on graphs with high bias traffic.
+            defer_bias = (estimate is not None and estimate['estimated_bias_share'] < 0.35
+                          and any(n == 'inductor_p800_lm_sdk_norm_native_bias_mm2048' for n, _ in graphs))
+            record['resource_cost_search'] = dict(projection_cost=estimate, deferred=[], fallback=False)
 
         def compile_base(name, graph):
             record['graph_cleanup'][name] = prune_graph(graph)
@@ -664,7 +788,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                     from ._p800_model_schedule import p800_lm_schedule
                     scope = p800_lm_schedule(buffer_bytes=buffer_bytes, split_addmm=split_addmm,
                                              resource_kind=resource_policy,
-                                             resource_audit=facts['pointwise_resource_candidates'])
+                                             resource_audit=facts['pointwise_resource_candidates'], cost_pruning=cost_pruning)
                 with scope:
                     return compile_fx(graph, example_inputs, config_patches=patches)
 
@@ -678,20 +802,38 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 record['pointwise_resource_candidates'].extend(facts['pointwise_resource_candidates'])
             return body
 
+        if requested is not None:
+            record['requested_candidates'] = sorted(requested)
+            if 'original' not in requested:
+                candidates.pop('original', None)
+        wanted = requested if chosen is None else {chosen}
         for name, graph in graphs:
-            if graph_choice is not None:
+            if wanted is not None:
                 related = {name}
                 if name.startswith('inductor_p800_lm') and name.endswith('2048'):
                     related.add(name[:-4]+'_packed_gemm2048')
                     if '_native_bias_mm' in name:
                         related.add(name[:-4]+'_grouped_proj2048')
-                if graph_choice not in related:
+                if requested is not None and name == 'inductor_f06_fp32':
+                    related.add('inductor_f06_fp32_packed')
+                if wanted.isdisjoint(related):
                     continue
             # Keep the 2 KiB graphs available as inputs for packed GEMM variants.
             # Their standalone schedules participate only when explicitly requested.
-            prune_base = name in ('inductor_p800_lm2048', 'inductor_p800_lm_sdk_norm2048') and graph_choice != name
-            if prune_base:
-                parent_regions = record['candidate_regions'].pop(name)
+            prune_base = name in ('inductor_p800_lm2048', 'inductor_p800_lm_sdk_norm2048') and chosen != name
+            if requested is not None:
+                prune_base = name not in requested
+            defer_base = requested is None and replay is None and defer_bias and name == 'inductor_p800_lm_native_bias_mm2048'
+            if defer_base:
+                deferred[name] = lambda name=name, graph=graph: compile_base(name, graph)
+                record['resource_cost_search']['deferred'].append(name)
+                prune_graph(graph)
+            elif prune_base:
+                parent_regions = record['candidate_regions'][name]
+                if requested is None:
+                    del record['candidate_regions'][name]
+                prune_graph(graph)
+            elif replay is not None and name != replay:
                 prune_graph(graph)
             else:
                 record['preparing'] = 'compile:' + name
@@ -699,26 +841,30 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                     candidates[name] = compile_base(name, graph)
                 except Exception as exc:
                     record['rejected'].append(dict(route=name, reason='compile', error=str(exc)))
-            if name.startswith('inductor_p800_lm') and name.endswith('2048'):
+            if name.startswith('inductor_p800_lm') and name.endswith('2048') and name != replay:
                 if not prune_base:
                     parent_regions = record['candidate_regions'][name]
                 packed_name = name[:-4] + '_packed_gemm2048'
                 try:
                     from ._p800_model_gemm import packed_weight_candidate, pack_column_major
-                    packed = packed_weight_candidate(graph, example_inputs)
+                    wants_packed = requested is None or packed_name in requested
+                    packed = None
+                    if wants_packed and replay in (None, packed_name):
+                        packed = packed_weight_candidate(graph, example_inputs)
                     if packed is not None:
                         packed_graph, examples, indices, regions = packed
                         record['preparing'] = 'compile:' + packed_name
                         from ._p800_model_schedule import p800_lm_schedule
                         with p800_lm_schedule(buffer_bytes=2048, split_addmm='_native_bias_mm' in name,
-                                resource_kind=resource_policy, resource_audit=record['pointwise_resource_candidates']):
+                                resource_kind=resource_policy, resource_audit=record['pointwise_resource_candidates'], cost_pruning=cost_pruning):
                             body = compile_fx(packed_graph, examples, config_patches=patches)
                         candidates[packed_name] = _ParameterPack(body, indices, transform=pack_column_major)
                         record['candidate_regions'][packed_name] = parent_regions + regions
                 except Exception as exc:
                     record['rejected'].append(dict(route=packed_name, reason='compile', error=str(exc)))
-                if '_native_bias_mm' in name:
-                    grouped_name = name[:-4] + '_grouped_proj2048'
+                grouped_name = name[:-4] + '_grouped_proj2048'
+                if '_native_bias_mm' in name and replay != packed_name and (requested is None or grouped_name in requested):
+                    from ._p800_model_schedule import p800_lm_schedule
                     try:
                         from ._p800_model_gemm import grouped_projection_candidate, GroupedProjectionPack
                         # Reuse the validated contraction layout where eligible.
@@ -742,7 +888,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                             record['candidate_regions'][grouped_name] = base_regions + regions
                     except Exception as exc:
                         record['rejected'].append(dict(route=grouped_name, reason='compile', error=str(exc)))
-            if name == 'inductor_f06_fp32':
+            if name == 'inductor_f06_fp32' and (requested is None or 'inductor_f06_fp32_packed' in requested):
                 # Hoist only parameter casts. Dynamo still guards the original
                 # model dtypes; this private callable receives guarded FP32 packs.
                 indices=[i for i,x in enumerate(example_inputs) if isinstance(x,torch.nn.Parameter)
@@ -772,6 +918,10 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                         record['packed_parameters']=len(indices)
                     except Exception as exc:
                         record['rejected'].append(dict(route='inductor_f06_fp32_packed',reason='compile',error=str(exc)))
+        if requested is not None:
+            record['candidate_regions'] = {name: regions for name, regions in record['candidate_regions'].items()
+                                           if name in requested}
+            record['compiled_candidates'] = sorted(candidates)
         if graph_choice is not None:
             if graph_choice not in candidates:
                 raise RuntimeError('Requested whole-graph resource candidate did not compile: '+str(record['rejected']))
@@ -779,5 +929,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                           requires_original_fp32_model_validation=True)
             record.pop('preparing', None)
             return candidates[graph_choice]
-        return _SelectGraph(candidates, reference, tolerance, record)
+        if replay is not None:
+            replay_candidates = {replay: candidates[replay]} if replay in candidates else {}
+            return _SelectGraph(replay_candidates, reference, tolerance, record, cache_path=cache_path,
+                                retry=lambda: backend(gm, example_inputs, retry_record=record))
+        return _SelectGraph(candidates, reference, tolerance, record, deferred, cache_path=cache_path)
     return backend

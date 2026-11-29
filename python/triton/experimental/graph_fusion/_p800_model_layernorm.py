@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 import triton.experimental.tle as tle
 from torch._inductor import ir
-from torch._inductor.lowering import register_lowering, empty_strided, make_fallback
+from torch._inductor.lowering import register_lowering, empty_strided, fallback_handler, make_fallback
 from torch._inductor.select_algorithm import TritonTemplate, TritonTemplateKernel
 from torch._inductor.virtualized import V
 
@@ -28,12 +28,14 @@ def _op(a: torch.Tensor, b: torch.Tensor, w: torch.Tensor | None, s: torch.Tenso
     z = a.float() + b.float()
     norm = F.layer_norm(z, (a.shape[-1],), None if w is None else w.float(),
                         None if s is None else s.float(), eps).to(a.dtype)
-    return norm, z.to(a.dtype) if dual else torch.empty_like(a)
+    residual = z.to(a.dtype).contiguous() if dual else torch.empty_like(a, memory_format=torch.contiguous_format)
+    return norm, residual
 
 
 @_op.register_fake
 def _fake(a, b, w, s, eps, dual, revision):
-    return torch.empty_like(a), torch.empty_like(a)
+    return (torch.empty_like(a, memory_format=torch.contiguous_format),
+            torch.empty_like(a, memory_format=torch.contiguous_format))
 
 
 class _Kernel(TritonTemplateKernel):
@@ -159,6 +161,11 @@ def rewrite(gm, *, fp32_only=False):
             continue
         if not _on_p800(av.device) or not toolchain_available():continue
         users=[u for u in add.users if u is not norm];dual=bool(users)
+        # The template writes its second output in dense row-major order.
+        if dual:
+            residual = _value(add)
+            if not isinstance(residual, torch.Tensor) or not residual.is_contiguous():
+                continue
         with graph.inserting_before(norm):
             call=graph.call_function(torch.ops.flagtree_p800.model_layernorm.default,
                                     (a,b,w,s,float(args.get('eps',1e-5)),dual,_revision))
@@ -184,7 +191,12 @@ def _vendor_norm_fake(x, shape, w, b, eps):
     return torch.empty_like(x, memory_format=torch.contiguous_format)
 
 
-make_fallback(torch.ops.flagtree_p800.vendor_layernorm.default, warn=False)
+@register_lowering(torch.ops.flagtree_p800.vendor_layernorm.default, type_promotion_kind=None)
+def _lower_vendor_norm(x, shape, w, b, eps):
+    # The graph marker preserves the SDK's reduction order through AOT.
+    # Its runtime implementation is the ordinary single-output ATen operation.
+    return fallback_handler(torch.ops.aten.layer_norm.default, add_to_fallback_set=False)(
+        x, shape, w, b, eps, torch.backends.cudnn.enabled)
 
 
 def preserve_unmatched_norms(gm):
