@@ -17,6 +17,9 @@ from ._p800_layernorm import toolchain_available
 from ._model_inductor import _value, _is_call
 
 
+MODEL_WIDTHS = range(64, 769, 64)
+
+
 @tle.raw.dialect('xpu3', file='_p800_layernorm.xpu')
 def kl3_model_layernorm(a, b, w, s, out, residual, first, rows, n, brows, eps, affine, dual, dtype):
     """FP32 SDK-order moments with optional residual writeback."""
@@ -28,12 +31,14 @@ def _op(a: torch.Tensor, b: torch.Tensor, w: torch.Tensor | None, s: torch.Tenso
     z = a.float() + b.float()
     norm = F.layer_norm(z, (a.shape[-1],), None if w is None else w.float(),
                         None if s is None else s.float(), eps).to(a.dtype)
-    return norm, z.to(a.dtype) if dual else torch.empty_like(a)
+    residual = z.to(a.dtype).contiguous() if dual else torch.empty_like(a, memory_format=torch.contiguous_format)
+    return norm, residual
 
 
 @_op.register_fake
 def _fake(a, b, w, s, eps, dual, revision):
-    return torch.empty_like(a), torch.empty_like(a)
+    return (torch.empty_like(a, memory_format=torch.contiguous_format),
+            torch.empty_like(a, memory_format=torch.contiguous_format))
 
 
 class _Kernel(TritonTemplateKernel):
@@ -145,7 +150,7 @@ def rewrite(gm, *, fp32_only=False):
         if av.ndim<2 or av.dtype!=bv.dtype or av.device!=bv.device or bv.ndim>av.ndim:
             continue
         n=av.shape[-1];bs=(1,)*(av.ndim-bv.ndim)+tuple(bv.shape)
-        if n<=0 or n>768 or n%64 or bs[-1]!=n or not av.numel() or not bv.numel() or math.prod(av.shape)>2**31-1:
+        if n not in MODEL_WIDTHS or bs[-1]!=n or not av.numel() or not bv.numel() or math.prod(av.shape)>2**31-1:
             continue
         # Modulo-row addressing admits broadcast leading dimensions only.
         active=False;valid=True
@@ -159,6 +164,11 @@ def rewrite(gm, *, fp32_only=False):
             continue
         if not _on_p800(av.device) or not toolchain_available():continue
         users=[u for u in add.users if u is not norm];dual=bool(users)
+        # The template writes its second output in dense row-major order.
+        if dual:
+            residual = _value(add)
+            if not isinstance(residual, torch.Tensor) or not residual.is_contiguous():
+                continue
         with graph.inserting_before(norm):
             call=graph.call_function(torch.ops.flagtree_p800.model_layernorm.default,
                                     (a,b,w,s,float(args.get('eps',1e-5)),dual,_revision))

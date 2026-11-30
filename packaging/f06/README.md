@@ -336,12 +336,19 @@ Whole-model input shapes are static: Dynamo recompiles when their guards
 change. Training, autograd, arbitrary dynamic shapes, and full downstream
 task-quality evaluation are outside this inference entry's validated scope.
 
-Build from the source checkout:
+Build and check a release on a P800 with the supported Torch SDK.
 
 ```bash
-python packaging/f06/prepare.py
-python -m build --no-isolation packaging/f06
+make -C packaging/f06 release
 ```
+
+For a split build and device job, use `make -C packaging/f06 candidate` on the
+build host and `make -C packaging/f06 release-check WHEEL=/path/to/candidate.whl`
+on the P800. Promote the same wheel digest recorded in its `.p800.json` receipt.
+The device check loads the wheel in a fresh process with empty compilation caches.
+It executes the model residual LayerNorm matcher and compiled kernel for every
+admitted FP32 affine width, compares FP32 bit patterns against the vendor
+operator and checks the residual when both outputs are requested.
 
 `manifest.json` records every bundled source hash. `f06-doctor` verifies these
 files without running an accelerator workload. Passing that check does not

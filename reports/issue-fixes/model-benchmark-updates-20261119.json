@@ -2527,7 +2527,11 @@
         "2026-11-29，google/siglip-base-patch16-224、FP32、32 对官方图文，F06 0.3.82+v51e.inductor64.epilogue3.routes1。运行 e39b8d95e53e7f61b6f1-float32-1795948171471941141 再现 M01。原始 FX 第 681 行和精度变换后第 705 行均保留视觉池化头的 functional.multi_head_attention_forward。AOTAutograd 推导元数据时，_in_projection_packed 的第一条 Q 投影进入 HydraX _should_fallback，第 45 行对 FunctionalTensor 取 data_ptr。审计显示 147 个顶层 Linear 已暴露给 Inductor，池化内部的 Q 投影未被改写。11 个 CPU 子图先完成；远端缓存内 7 个 ELF 全为 x86-64 ET_DYN，失败的池化图未进入 P800 IR、汇编或设备 ELF 生成阶段。原有运行器按 wheel 完整版本名启用修复，漏掉 routes1。投影和布局修复现分别核对已审实现及原有模型、Torch 和图形条件。相同环境的独立 Q 投影元数据对照中，原路径复现相同栈，修后返回 FP32 [1,32,768]、步幅 [24576,768,1]。",
         "同一份 routes1 wheel、同一 checkpoint 和官方 32 对图文，在 43.138.5.189 物理 7 号卡完成修后复测 e39b8d95e53e7f61b6f1-float32-1795949795053700963。视觉池化注意力改写 1 次，AOT 与 Inductor 编译成功，模型实际执行。生成包装器第 2842 行调用原生 Q Linear，第 2848 行调用合并的 K/V Linear，第 3686 行调用输出投影。Q 输出为 FP32 [1,32,768]，步幅 [24576,768,1]。远端缓存有 153 份 TTIR、153 份 TTXIR、166 份 LLIR、153 份汇编和 153 个 e_machine=254 的 ET_REL，另有 153 份 xpubin。Q 投影通过运行时调用既有厂商库；这些设备对象属于本次整图生成的内核。原 data_ptr 编译故障已在 P800 验证消除，整模型进入 M06 数值验收。",
         "Naver v-SPLADE-quality 修正索引写及归一化布局后，视觉池化的 768 维、12 头交叉注意力在 _in_projection_packed 的 Q 投影进入 hydrax linear._should_fallback，执行 data_ptr() 失败。",
-        "Naver 的原检查点、16 张图、16 条文本和原 FP32 配置已在 P800 完成修复回放。视觉池化 Q 投影改写实际命中 1 次，绕过了此前的 data_ptr 访问。完整前向返回后，在与 eager 核对最终 COO 结构时失败。当前断言合并比较布局、类型、形状、合并状态及坐标，回执未记录具体差异字段。"
+        "Naver 的原检查点、16 张图、16 条文本和原 FP32 配置已在 P800 完成修复回放。视觉池化 Q 投影改写实际命中 1 次，绕过了此前的 data_ptr 访问。完整前向返回后，在与 eager 核对最终 COO 结构时失败。当前断言合并比较布局、类型、形状、合并状态及坐标，回执未记录具体差异字段。",
+        "SigLIP2 patch16-224 在原输入上先恢复投影、归一化后两塔末层逐值一致，但视觉池化仍有 1,696 项超差。视觉池化的发布者 MHA 要求 need_weights=True，原包装器却发出 scale=1 的 FlashAttention，Q 在上游已缩放。只再恢复此处 1 次 bmm、softmax、bmm 后，全部 8 个公开张量通过。",
+        "2026-11-30 路由批次中 9 项原始异常均经功能式 MHA 的打包投影进入 hydra_linear。完整 adapter 的 FP32 图入口现按算子接入已有原生 Linear 边界，逐模型独立 FP32 回执见补测明细。",
+        "LAION ConvNeXt 原配置编译日志记录 16 处功能式 MHA 改写。产生的包装器调用 precision_linear 后通过其返回形状和步幅检查，后续停止在 efficient attention 的 M51 步幅断言。",
+        "M01 的 9 个原始指针错误中，8 个已用原输入和配置上 P800 复测，均确认命中功能式注意力投影改写。LAION ConvNeXt 和 FG-CLIP2-base 的全部输出通过，5 个 SigLIP 或 SigLIP2 用例取得输出后仍有数值超差，另 1 个达到原时限。MedSigLIP 的原模型尚待可用设备。LAION 的回执含带掩码 M51 布局修复。"
       ],
       "refs": [
         {
@@ -2881,6 +2885,14 @@
         {
           "label": "Naver 三处修复后公开稀疏输出原配置核验",
           "path": "work/2026-11-29/f06-749-routes1/failure-retests/naver-vision-secondary/status.json"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/siglip2-head/root-cause.jsonl",
+          "label": "SigLIP2 视觉池化同输入单变量对照及全部 8 个输出"
+        },
+        {
+          "path": "reports/issue-fixes/F06-P800-34个Dynamo捕获错误覆盖与原配置补测-20261130.md",
+          "label": "34 个图捕获用例的原日志、通用入口与整模型补测"
         }
       ]
     },
@@ -11006,7 +11018,13 @@
         "Granite 原输入 64 条文本在设备前向后转 CPU 稠密化，COO 结构检查通过，融合候选仅 [27,10278] 超差。仅替换实际运行的 12 次残差归一化后对应批次最大差 1.19e-7；保留原算子的完整输出 3,216,960 项全部通过。",
         "OpenSearch 原融合路径在 ReLU 前出现符号翻转，公开稀疏结果新增 [42,15282]。保留原算子后，两个 COO 的 17,835 个索引相同，6,776,256 个对应稠密值全部通过。",
         "Naver 的原检查点、16 张图、16 条文本和原 FP32 配置已在 P800 完成修复回放。视觉池化 Q 投影改写实际命中 1 次，绕过了此前的 data_ptr 访问。完整前向返回后，在与 eager 核对最终 COO 结构时失败。当前断言合并比较布局、类型、形状、合并状态及坐标，回执未记录具体差异字段。",
-        "Granite 的残差 LayerNorm 仿射尾部舍入在融合路径中可单独控制。保持原工作负载与融合配置，仅以诊断包改动宽度 384 仿射乘加，两批公开输出与 eager 的 COO 坐标及 3,216,960 个稠密数值均通过，最大绝对差 1.19210e-7。原批次正式包仍有一项超差。"
+        "Granite 的残差 LayerNorm 仿射尾部舍入在融合路径中可单独控制。保持原工作负载与融合配置，仅以诊断包改动宽度 384 仿射乘加，两批公开输出通过 COO 结构核对，3,216,960 个数值均通过独立 FP32 参考校验，最大绝对误差为 1.19209e-7。原批次正式包仍有一项超差。",
+        "OpenSearch doc-v3-gte 的原模型公开 COO 漏掉 [38,9017]、[48,2832]，新增 [37,29991]。独立 CPU 池化逐批匹配各自 logits 的符号。在同一编译包装器中改回 76 次原生线性投影和 48 次残差 LayerNorm 后，11,792 个 COO 坐标一致，1,953,408 个稠密值全部通过，最大差 1.6764e-7。只改其中一类仍有坐标不同。",
+        "naver/v-splade-quality 修复原索引写、布局和视觉池化构图后，原批次 805,888 个数值对独立 FP32 参考逐项比较，2,705 项超差，最大绝对误差 0.0074740052。相对 FP32 参考，非零坐标缺 6 个、多 7 个。同卡逐算子回放确认首个分歧在视觉第 0 层 Q 投影，来自 768 项点积的跨 K 块累加舍入。整批恢复独立 FP32 视觉连接器输出后，原编译下游的 805,888 个数值全部通过。",
+        "naver/v-splade-quality 修复旧索引写、布局与视觉池化构图后，实际公开 COO 的形状、类型、布局及合并状态相同。编译结果缺 5 个坐标、多 7 个坐标，2,767 个稠密值超差，最大绝对差 0.00760961。上游首个数值分歧仍待确认。",
+        "PIXIE-Splade-Preview 本批 FP32 生成 313 份 LLVM、268 个设备镜像，通过原生参考和 COO 结构检查后在 _model_precision.py 第 118 行的设备端 value.to_dense() 失败。该错误发生在校验器比较数值之前。",
+        "PIXIE-Splade-Preview 的 FP32 原前向和 COO 结构检查均已返回，旧校验器在 P800 上执行 value.to_dense() 报 invalid device function。使用 M40 校验修复后，同一输入的 [64,50000] 输出与 eager、独立 FP32 的 16,326 个 COO 坐标逐个相同，3,200,000 个稠密值全部通过，最大绝对差 1.89617e-5。",
+        "PIXIE-Splade-Preview 的原前向与 COO 结构校验均返回，旧校验器在 P800 上调用 value.to_dense() 报 invalid device function。换用含 M40 修复的 wheel，按原记录恢复实际命中的归约 R0_BLOCK=32 后，两份参考的 16,326 个坐标逐个相同，[64,50000] 的 3,200,000 个稠密值全部通过，最大绝对差 1.46702e-5。"
       ],
       "refs": [
         {
@@ -11372,6 +11390,34 @@
         {
           "label": "Granite 仿射舍入诊断包整模型对照",
           "path": "work/2026-11-29/f06-749-routes1/failure-retests/granite-isa-affine-control/status.json"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/doc-gte/root-cause.jsonl",
+          "label": "OpenSearch doc-v3-gte 完整非零坐标对照"
+        },
+        {
+          "path": "work/2026-11-29/f06-749-routes1/failure-retests/naver-coo-fields/root-cause.jsonl",
+          "label": "Naver 原输入公开 COO 的字段、坐标和值对照"
+        },
+        {
+          "path": "work/2026-11-29/f06-749-routes1/failure-retests/naver-coo-fp32-reference-152-6/root-cause.jsonl",
+          "label": "Naver 原批次独立 FP32 输出误差复测"
+        },
+        {
+          "path": "reports/issue-fixes/F06-Naver-坐标10692与视觉投影精度-20261130.md",
+          "label": "Naver 最大误差坐标的同卡机器码与 K 分段验证"
+        },
+        {
+          "path": "review-local/f06-all-models-20261119/results/ab2e2d3ffefb2baa9d78-float32-1795975514640662577/status.json",
+          "label": "PIXIE 本批 COO 比较调用栈"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/pixie-all-shapes/root-cause.jsonl",
+          "label": "pixie-all-shapes 原输入 P800 逐项对照"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/pixie-tiles/root-cause.jsonl",
+          "label": "pixie-tiles 原输入 P800 逐项对照"
         }
       ]
     },
@@ -12975,12 +13021,12 @@
     },
     {
       "group": "全清单测试与环境兼容",
-      "date": "2026-11-21",
+      "date": "2026-11-30",
       "historical_status": "",
       "id": "M51",
       "title": "厂商高效注意力实际输出布局与Torch Meta不一致，Inductor触发stride断言",
       "component": "固定P800厂商Torch注意力运行库与FakeTensor输出契约；尚未证明是FlagTree官方源码问题",
-      "status": "50项算子布局修复与两种整模型断言消除已验证；未部署正式队列，独立精度问题仍在",
+      "status": "原 50 组算子回归通过，routes1 七个 FP32 入口已补测",
       "solution": "仅对固定Torch源码指纹、XPU3目标、FP16/FP32四维无梯度推理、Q/K/V全部连续且dropout=0、不返回logsumexp时，进程内FakeTensor描述返回连续[B,H,L,D]。任一Q/K/V转置时保留原Meta布局。实际算子及二进制不变，退出恢复原注册；不是对真实张量增加拷贝，也不修改wheel或主机。",
       "evidence": "第二台P800卡3实测50项覆盖8种QKV布局、无掩码/因果/加性掩码、两种dtype和非方形输入；全部fake布局匹配实际输出，编译结果与原生逐位相同，恢复原注册检查通过。FP16的25项CPU-double参考通过；FP32的25项原生参考失败独立保留。Qwen3-Embedding-0.6B两种dtype整模型的stride断言均消失，FP16仍全部候选超差，FP32最终original，49.366→48.044ms不视为融合收益。",
       "baseline": "Torch2.9.0+cu129固定镜像；Meta SHA256 f08ec0133a45d6b7a6b1daea338c4d16774ac3aa2771b4bac2562e12d139c535；F06 wheel0.3.0+v51e.inductor1未改；Qwen固定revision97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3。",
@@ -13035,7 +13081,12 @@
         "Tipsv2-B14 原权重精度的 323 个模型参数为 FP32。官方 32 对图文上 eager 十次均值 317.401 ms。延长冷编译时间后，到达文本塔首次高效注意力：原生返回成功，随后生成包装器在输出步幅检查中退出。核对 67 个 P800 ET_REL 及同组目标 IR，选择器的生成包装器含 12 次高效注意力。第一次调用的 QKV 步幅为 (768,64,24576,1)，稠密掩码为 (49152,4096,64,1)。生成包装器要求输出 (49152,64,768,1)，原生输出的第 0、2 维实测分别为 768、24576。断点在主机包装器；前一掩码内核已生成机器码。现有 M51 的 BioCLIP 签名未覆盖该固定版本的尺寸与稠密掩码。",
         "Tipsv2-B14 的固定修订已在四台个人容器同步。P800 复测会先在该模型的卡上用两种稠密掩码测量原生输出和三个辅助张量的布局，并对照 FP32 计算。CPU FakeTensor 已通过匹配和不匹配的检查，也验证 BioCLIP 保留原有行为。等待板卡与整模型数据。",
         "Tipsv2-B14 在单张 P800 上完成两种稠密掩码的原生注意力对照，FP32 最大绝对差分别为 0.000210 和 0.0000344。两次均测得输出步幅 (768,64,24576,1)，两个 RNG 标量位于 CPU。该结果已用于后续 FakeTensor 布局校准，整模型成绩待单独核验。",
-        "Tipsv2-B14 在单卡 P800 的官方 32 对图文上越过 M51 注意力断言。文本塔的原生 FP32 残差加法返回后，包装器对 64×32×768 的输出作步幅断言。第 0、1 维实测 24576、768，包装器要求 768、49152。"
+        "Tipsv2-B14 在单卡 P800 的官方 32 对图文上越过 M51 注意力断言。文本塔的原生 FP32 残差加法返回后，包装器对 64×32×768 的输出作步幅断言。第 0、1 维实测 24576、768，包装器要求 768、49152。",
+        "2026-11-30 检查 routes1 原运行，7 个 FP32 模型在原生高效注意力返回后触发步幅断言。0.3.82 没有进入此前的版本和模型限定入口。独立补测改为核验 P800 和三份 Torch 源文件指纹后安装既有连续 Q/K/V 规则。Qwen3-Reranker-0.6B 已到最终精度校验，32 个分数中 30 个超差，最大绝对差 14.0787。",
+        "11 月 30 日 routes1 七例原配置首轮补测。tomaarsen 的 seq-cls 与 KaLM 整模型通过。Qwen3-Reranker、mxbai-rerank-base-v2 和 F2LLM 均到最终输出，分别有 30/32、32/32、2,929/3,200 个值超差。Qwen3-Embedding 出现掩码归约的设备错误。Stella 首次达到原 600 秒上限，第二次同配置定位到掩码池化。后两例的实发镜像均重现 M128 本地读越界，编译器对照在 M128 记录。",
+        "11 月 30 日，LAION ConvNeXt 文本塔越过 M01 投影后，带掩码 efficient attention 的返回步幅不符。输入形状 [10,12,77,64]，Q/K/V 步幅 (768,64,7680,1)。同卡 3 种几何与 2 种掩码的 6 组对照均已核对四个原生返回槽。原 FakeTensor 在 6 组均有布局差异，按本次真实调用记录的布局在 6 组均一致。",
+        "LAION 的原生 Q/K/V 切片从同一存储的 0、591360、1182720 元素起读，图中的三个独立缓冲区起点均为 0。使用相同数据和输入步幅对两种存储方式实测后，6/6 组 P800 算子回归的四个输出均匹配，含 3 种几何、2 种掩码。",
+        "LAION ConvNeXt 的第三次原配置整模通过。16 个功能式 MHA 节点应用 M01，M51 分别命中打包签名及独立缓冲区签名。图像和文本输出各 0/7,680 项超差，最大绝对误差分别为 1.49012e-7 和 9.67085e-6。热态 eager 108.18 ms、F06 221.95 ms。"
       ],
       "refs": [
         {
@@ -13265,6 +13316,18 @@
         {
           "label": "google/tipsv2-b14 单卡复测及证据",
           "path": "review-local/f06-all-models-20261119/results/7910ae16dbdaa1e7ac40-checkpoint-1795803283679345258/failure-followup-20261128-attention-passed-residual-add.json"
+        },
+        {
+          "label": "routes1 原包装器与 9 个 FP32 模型补测",
+          "path": "reports/issue-fixes/F06-P800-M51-M102步幅覆盖与九个模型补测-20261130.md"
+        },
+        {
+          "label": "带掩码 efficient attention 六组设备布局对照",
+          "path": "work/2026-11-30/f06-capture-34/masked-efficient-device.json"
+        },
+        {
+          "label": "LAION 原输入两项完整输出验收",
+          "path": "review-local/f06-all-models-20261119/results/ab69478c2a3e0611097f-float32-1796025458145676414/status.json"
         }
       ]
     },
@@ -439330,7 +439393,9 @@
         "GME 的分段视觉参考在同一张 P800 上复现。前 3 次 SDPA（段长 1380、1932、1564）均已返回。第 4 次调用进入后，厂商编译器报 BMM 五参与六参不匹配。已实测 Q/K/V 为 FP32 [16,1064,80]，布尔掩码 [1,1064,1064]，调用栈落在分段视觉注意力第 551 行。 分头二维矩阵乘的完整 CPU 参考已对比 57,344 个值，最大绝对误差 3.90×10⁻⁷ 以内。该模板实例化在生成设备代码前失败。日志记录了实例名、定义和实例化行号。该次临时 .xpu 源在结束后已释放，归档仅有一个 Python 辅助文件；旧对照保留同一具名特化的源码。",
         "GME 原生 FP32 参考的分头二维矩阵乘在官方 16 对图文上完成 57,344 项独立 CPU 对照，最大绝对误差为 3.893×10⁻⁷。四台个人容器已校验相同测试源码，原检查点已排队单卡复测。",
         "GME-Qwen2-VL-7B 单卡 P800 复测中，逐头视觉参考覆盖 32 层，29 次跟踪调用全部返回；16 图和 16 条文本的 57,344 个 FP32 输出与独立 CPU 参考最大绝对差 0.000263756，已通过原容差并进入 eager 计时。主机内存压力连续三次超过阈值，任务让出；整模 F06 和正式性能待复测。",
-        "SigLIP2 patch32-256 原输入、原配置再次在 xpujitc 中复现，bmm_one_loop 的调用缺少末尾 OneLoop 参数。设备代码编译退出，无法核验完整输出。"
+        "SigLIP2 patch32-256 原输入、原配置再次在 xpujitc 中复现，bmm_one_loop 的调用缺少末尾 OneLoop 参数。设备代码编译退出，无法核验完整输出。",
+        "granite-embedding-small-english-r2 在独立 FP32 参考阶段同样触发 xpujitc 的 bmm_one_loop 签名错误，实例化 5 个函数参数而候选需要第 6 个 OneLoop；原运行有 0 份 FlagTree LLVM 和 0 个设备镜像。",
+        "Granite small English r2 在 ModernBERT 的 eager_attention_forward 第 336 行计算 Q×Kᵀ 时失败。FP32 输入形状 [32,12,307,32] 和 [32,12,32,307]，步幅分别为 [117888,9824,32,1] 和 [117888,9824,1,32]。该 aten.matmul 没有返回。两台 P800 的 xpujitc 均报 bmm_one_loop 实例化仅 5 个函数参数，声明要求第 6 个 OneLoop；未进入 F06 编译，未生成整模型输出。"
       ],
       "refs": [
         {
@@ -439416,6 +439481,14 @@
         {
           "label": "原配置 SDK 编译诊断",
           "path": "work/2026-11-29/f06-749-routes1/failure-retests/siglip2-p32-original/run.log"
+        },
+        {
+          "path": "review-local/f06-all-models-20261119/results/6347a9b80e432d2f34e8-float32-1795975497310105091/run.log",
+          "label": "Granite small English r2 的原 SDK 诊断"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/granite-operators-alt/root-cause.jsonl",
+          "label": "granite-operators-alt 原输入 P800 逐项对照"
         }
       ]
     },
@@ -439509,7 +439582,11 @@
         "MobileCLIP-S2 的完整 CPU 双塔图有 2680 个节点、12 次原生多头注意力调用；官方输入及反序输入的两个输出均与对应的原生结果逐位一致。固定版本的实机布局校准已部署并排队复测。",
         "MobileCLIP-S2 的原生多头注意力在 P800 执行 12 次，FakeTensor 校准无遗漏，原生双塔输出逐位匹配。完整模型随后在视觉塔广播乘法处失败，已归入 M79。",
         "MobileCLIP-S2 复测再次记录 12 次原生多头注意力调用，已校准布局均命中，输出逐位一致。随后发生的 JIT 错误见 M75。",
-        "BioCLIP FP16 已通过原生与整图张量边界对照，视觉塔在 10×197×768 输入、12 个头的原生多头注意力调用处重现 FakeTensor 维度越界。当前 M77 的固定目标修正规则未覆盖此 FP16 视觉分支。四处运行缓存均无文件。FakeTensor 在 Dynamo 形成目标图前退出，没有为此运行生成目标 IR、汇编或 P800 机器码。"
+        "BioCLIP FP16 已通过原生与整图张量边界对照，视觉塔在 10×197×768 输入、12 个头的原生多头注意力调用处重现 FakeTensor 维度越界。当前 M77 的固定目标修正规则未覆盖此 FP16 视觉分支。四处运行缓存均无文件。FakeTensor 在 Dynamo 形成目标图前退出，没有为此运行生成目标 IR、汇编或 P800 机器码。",
+        "2026-11-30 路由批次中 12 项在完整 adapter 捕获原生 MHA 时发生 FakeTensor 维度越界。原生前向现可为该入口登记实际签名与输出布局，覆盖范围和逐项命中以补测明细为准。",
+        "timm/ViT-B-16-SigLIP 的原输入在 P800 记录 12 次原生 MHA，FakeTensor 命中实测签名后遇到独立的 SDK BMM 问题 M75。此次没有最终输出。",
+        "FP32 完整 adapter 的原配置整模在两台 P800 上通过 BioCLIP、BioCLIP-2、LAION ViT-B/16、g/14、L/14、Marqo-fashionCLIP 和 QuiltNet-B-32。七个模型各有两个公开输出，共 148,480 个值全部通过独立 FP32 验收。它们各观测到 12 至 40 次原生 MHA，FakeTensor 均实际命中。Taiyi 的两项嵌入通过，两项相似度输出仍超差。",
+        "原生 MHA 组的 12 个原模型全部补测，均有 FakeTensor 布局命中证据。上述七款和 timm/ViT-L-16-SigLIP-384 共八款整模通过。Taiyi 分数超差，Apple MobileCLIP 达到原时限，timm/ViT-B-16-SigLIP 与 timm/ViT-SO400M-14-SigLIP-384 命中相同的 SDK M75 实例化错误。"
       ],
       "refs": [
         {
@@ -439619,6 +439696,10 @@
         {
           "label": "imageomics/bioclip float16 P800 归因与编译证据",
           "path": "review-local/f06-all-models-20261119/results/3a41283029b8e6c5bbbb-float16-1795775733057736511/failure-diagnosis.json"
+        },
+        {
+          "path": "reports/issue-fixes/F06-P800-34个Dynamo捕获错误覆盖与原配置补测-20261130.md",
+          "label": "34 个图捕获用例的原日志、通用入口与整模型补测"
         }
       ]
     },
@@ -439820,7 +439901,10 @@
         "TaylorAI/bge-micro float32。相同的 10 条文本完成 eager 与 21 项候选精度检查，600 秒到期时仍在候选搜索阶段。最后一份包装器距退出 25.2 秒，截止前日志仍在反复计时。最终 F06 十次计时尚未完成。逐一校验 117 个 P800 ET_REL 的内核符号和配对的目标 IR。最后一份设备 ELF 距退出 67.6 秒。",
         "MongoDB/mdbr-leaf-ir float32。相同的 10 条文本完成 eager 与 21 项候选精度检查，600 秒到期时仍在候选搜索阶段。最后一份包装器距退出 1.9 秒，采样栈仍在 Dynamo 跟踪。最终 F06 十次计时尚未完成。逐一校验 147 个 P800 ET_REL 的内核符号和配对的目标 IR。最后一份设备 ELF 距退出 23.5 秒。",
         "SigLIP-base-224 复测已在 P800 上越过原 M72 步幅断言。600 秒到期时仍在冷编译。30 个完整输出候选均未通过；其中 12 个保留原算子的候选只有视觉池化输出超差（1170/24576，最大绝对误差 0.00110722），输入池化头的视觉末层逐位一致。池化头内部首次分歧待逐算子验证。核验 1531 件缓存产物、130 个带同名符号的 P800 ET_REL。最后一件设备对象距退出 3.00 秒，另一个内核的 LLVM IR 距退出 0.48 秒，该缓存键尚未生成设备对象。",
-        "TaylorAI/bge-micro float32 同一权重修复后整模型通过设备精度及十次正式计时。同一工作负载在延长时限后完成 153 项候选精度检查，搜索共用 615.394 秒，超过原时限 600 秒。 Eager 均值 5.471 ms，F06 均值 3.489 ms。"
+        "TaylorAI/bge-micro float32 同一权重修复后整模型通过设备精度及十次正式计时。同一工作负载在延长时限后完成 153 项候选精度检查，搜索共用 615.394 秒，超过原时限 600 秒。 Eager 均值 5.471 ms，F06 均值 3.489 ms。",
+        "Blaxzter/LaBSE 在 P800 6 号卡 GEMM 选型 702 后，另一台 P800 卡 5 同输入同配置 80.5 秒完成，7,680 项全部通过。原等待上限 1,800 秒，原任务在上限前已报设备错。",
+        "Tooka 首轮达到 600 秒上限，以 124 退出。原机卡 4 同输入、固定编译库和 600 秒上限，127.6 秒结束，10,240 项全部通过。原先停顿的具体内核尚未确认。",
+        "S-BioBERT 在原卡的矩阵乘候选计时阶段首先报设备队列 702，随后清零和恢复 RNG 报 −714。原进程在 1,800 秒上限内运行约 1,248 秒后退出，已生成 78 个候选镜像，未生成整图包装器。换到另一台 P800，原输入、原配置和原编译器用 87.1 秒完成，7,680 项全部通过，最大绝对差 2.08855e-4。M78 下记录本次设备超时和复测；原卡未留下能唯一指认故障候选或硬件原因的证据。"
       ],
       "refs": [
         {
@@ -440554,6 +440638,18 @@
         {
           "label": "TaylorAI/bge-micro P800 整模型补测通过与十次正式计时",
           "path": "review-local/f06-all-models-20261119/results/e1d0e9088d2b510ce84c-float32-1795860745657538670/historical-retest-full-p800-pass.json"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/labse-control/status.json",
+          "label": "原配置冷启动与整模型回放"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/tooka-control/status.json",
+          "label": "原配置冷启动与整模型回放"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/sbiobert/status.json",
+          "label": "S-BioBERT 原配置换机整模型实测"
         }
       ]
     },
@@ -442610,15 +442706,18 @@
       "title": "AltCLIP 的 P800 原生 FlashAttention 输出步幅与 Torch Meta 不一致",
       "group": "全清单测试与环境兼容",
       "component": "P800 aten._scaled_dot_product_flash_attention / Torch FakeTensor / Inductor",
-      "date": "2026-11-26",
-      "status": "设备包装器与 CPU Meta 已核对，独立 P800 数值及步幅对照待复测",
+      "date": "2026-11-30",
+      "status": "P800 上 26 组返回步幅通过，Japanese CLIP 整模型通过，LanguageBind 仍有四个公开输出超差",
       "baseline": "BAAI/AltCLIP FP32，XRE 5.41.0.0，F06 0.3.81+v51e.inductor64。",
       "historical_status": "",
       "fix_paths": [],
       "notes": [
         "AltCLIP FP32 的连续 Q/K/V 形状均为 [1,160,257,64]。第 4004 行调用 aten._scaled_dot_product_flash_attention，返回第一个张量后，第 4008 行的校验读到头维及序列维步幅为 64 和 10240，而包装器要求 16448 和 64。安装环境的 FakeTensor 已在无设备初始化时独立重现包装器预期。",
         "M51 处理 aten._scaled_dot_product_efficient_attention；本条调用独立的 FlashAttention 重载。上游专用 Meta 函数与该设备返回值的步幅不一致。",
-        "同版本 Torch 上的 CPU 对照确认精确匹配的 FlashAttention 元数据可以单独调整，保留八个辅助输出，八种非匹配调用走原实现，退出后已恢复。正式 P800 复测将先在所选空闲卡上核对真实步幅和计算值，再决定是否采用布局修正。"
+        "同版本 Torch 上的 CPU 对照确认精确匹配的 FlashAttention 元数据可以单独调整，保留八个辅助输出，八种非匹配调用走原实现，退出后已恢复。正式 P800 复测将先在所选空闲卡上核对真实步幅和计算值，再决定是否采用布局修正。",
+        "2026-11-30 核对 routes1 原包装器，Japanese CLIP 的 FlashAttention 使用 scale=0.125、V 的序列步幅 768；LanguageBind Image 使用 [1,512,257,64]、scale=1。两者原生返回均与旧包装器的头／序列步幅预期相反，均在此前固定形状的覆盖范围之外。Chinese-CLIP 实际 Q/K/V 的独立回执已验证修正步幅后编译与原生逐位相等。",
+        "11 月 30 日 P800 返回布局回归覆盖 8 种 Q/K/V 组合、3 种 scale 及两组实模形状。原 Meta 有 14/26 组与设备不符，修正后 26/26 一致，八个辅助结果的元数据及退出恢复均通过。固定 Torch 的十个非匹配条件均走原 FakeTensor 行为。Japanese CLIP 的 12 处实模包装器使用实测步幅，图像／文本共 10,240 个值全部通过；LanguageBind 的 24 处包装器同样修正，8 个输出中 4 个通过，仍有视觉末层、视觉池化及双向 logits 超差。",
+        "11 月 30 日 routes1 两例原配置补测。旧 FakeTensor 有 14/26 组输出步幅与原生不符，修正后 26/26 一致。Japanese CLIP 的两项输出共 10,240 个值均通过。LanguageBind 八个输出中四项通过；两项视觉塔输出及两个方向的 logits 合计 6,017,100 个值超差。"
       ],
       "related": [
         "M51",
@@ -442634,6 +442733,18 @@
         {
           "label": "精确形状和 FP32 配置的 Torch Meta 输出",
           "path": "review-local/f06-all-models-20261119/continuation-20261125/altclip-flash-exact-meta-cpu.json"
+        },
+        {
+          "label": "routes1 原包装器与 9 个 FP32 模型补测",
+          "path": "reports/issue-fixes/F06-P800-M51-M102步幅覆盖与九个模型补测-20261130.md"
+        },
+        {
+          "path": "work/2026-11-30/f06-stride-coverage/flash-device-matrix.json",
+          "label": "26 组 P800 原生与 FakeTensor 步幅对照"
+        },
+        {
+          "path": "work/2026-11-30/f06-stride-coverage/flash-fake-scope.json",
+          "label": "10 项 FakeTensor 回退对照"
         }
       ]
     },
@@ -444158,7 +444269,11 @@
         "JobBERT-v2 FP32 覆盖复核（2026-11-29）。原批测的相对位置偏置沿键维的全局步幅为 12 个 FP32，掩码搬运将 8 个值写入本地 0、4、…、28 B，softmax 归约却读 0、48、…、336 B。原卡回放的首层 softmax 有 8,094 个 NaN。M128 已集成的多行切片修复要求本地 stride == 1。用原始 TTIR 和调优配置分别经批测基线 78ec7a11511f、M128 源码修复版 f1b08714e2d0 和 Chinese-CLIP 周期偏置版 65bc4fbe8087 离线重编译，三者的 LLVM IR、汇编和 ELF 均与故障现场逐字节一致，可执行代码段 SHA-256 前缀为 927c292ad8d4。此固定步幅的掩码搬运仍属 M128 已知的本地读写布局覆盖缺口。",
         "原卡编译器集成回归。新 libtriton.so 为 060ebea13d6d，原批测及先前 M128 独立构建都链接了旧 Legalize 对象。按原池化尾批配置 XBLOCK=8、num_warps=2 连续重放 12 轮，标准批每轮 96/96、尾批每轮 64/64 通过，最大绝对误差 2.98e-8。带孔掩码最大误差 5.96e-8，全无效输出全零，17 个逐 token 分子与 CPU 逐位相等。FP32 步幅 12 和 32 均覆盖全有效、带孔、全无效三类掩码，6 组行和及行最大值与 CPU 逐位相等。本轮池化复用了原故障内核配置，此前的 38 候选普查属于单改读偏移的因果对照。",
         "JobBERT-v2 原卡完整验证。原 10 条输入与检查点一致，复用 4 组原矩阵乘方案，3 个归约内核的最终配置均与原记录一致。末端池化的自动命名由 __11 变为 __10，归一化函数名后的语法树完全一致，8/4/1 实发映像与对应的调优缓存一致。原 softmax 配置 XBLOCK=8、num_warps=4、num_stages=1 的全局键步幅为 48 B，本地 DMA 写及归约读现均为 0、4、…、28 B。12 层发射的代码段和设备映像 SHA-256 均与原 TTIR 的独立复编一致。与同层实际输入的 CPU FP32 softmax 比较，每层 389,880 个值均有限且通过，12 层最大绝对误差 4.17e-07。最终 [10,768] 的 7,680 个 FP32 元素在 atol=rtol=3e-4 下全部通过，相对原卡 eager 与原 FP32 参考的最大绝对误差分别为 3.84e-07、3.84e-07。",
-        "mixedbread 德语模型沿用原输入与权重，固定 XBLOCK=128、8 warps、1 stage。在 P800 上发射的池化镜像逐字节匹配独立复编，SHA-256 为 6748d75dcf52…。池化分子、分母各 32,768 个值与 CPU 对照通过；完整 embedding 65,536/65,536 通过，最大绝对差 0.000168323。"
+        "mixedbread 德语模型沿用原输入与权重，固定 XBLOCK=128、8 warps、1 stage。在 P800 上发射的池化镜像逐字节匹配独立复编，SHA-256 为 6748d75dcf52…。池化分子、分母各 32,768 个值与 CPU 对照通过；完整 embedding 65,536/65,536 通过，最大绝对差 0.000168323。",
+        "PatentSBERTa_V2 相对位置偏置的全局元素间隔是 48 B，原内核按 4 B 间隔写入局部缓冲区，消费循环却沿用 48 B。原 XBLOCK=8、4 warps、1 stage 下用同一 TTIR 和 SDK 重编译，本地偏移随 M128 修复纠正，设备代码从 5,200 B 变为 5,172 B。",
+        "PatentSBERTa_V2 的相对位置偏置按 4 B 打包写入本地缓冲区，消费端却沿用 48 B 的全局步幅。原批 7,680 项全部出现 NaN 差；换卡执行逐字节相同的原设备镜像，输出变为有限值但仍有 7,610 项超差。只替换 12 次相对偏置 softmax 后整模型通过。保持原输入及全部归档选型，换用 M128 编译器后，实际首层 softmax 对 CPU 的超差由 137,948 项降至 0，整模型 7,680 项全部通过，最大绝对差 5.36442e-7。实机加载的新旧 xpubin 均与对应离线产物逐字节相同。",
+        "11 月 30 日复核 routes1 的 133 个原失败时，按模型进程、物理 PCI、驱动任务符号及镜像字节数，在各自运行缓存中唯一匹配了 5 个设备故障候选。pplx-embed-v1-0.6b、colibri 及 Granite 311m 的本地掩码/特征缓冲区分别为 512/256 B，消费端可达 +768/+384 B；mxbai-rerank-base-v1 的 128 B 本地缓冲区可达 +192 B。四个候选的同组 LLVM IR、汇编和 xpubin 均已保存。原机没有给出故障 PC；这四个模型仍需用其原始候选核对修复版。instructor-large 只确认了驱动故障任务和镜像，保持待定位。",
+        "11 月 30 日复核 M51 后的两个归约核。Qwen3-Embedding-0.6B 的 3,912 B 镜像读取 512 B 缓冲区时，最高字节偏移从 895 修正到 511。Stella 的 5,176 B 镜像读取特征与掩码缓冲区时，最高字节偏移分别从 447、895 修正到 255、511。两次同 TTIR、原配置重编译均逐字节重现驱动报错的旧设备镜像。Qwen3-Embedding-0.6B 补测1/1 个最终输出通过，0/65,536 个值超差。stella-pl-retrieval 补测0/1 个最终输出通过，369/65,536 个值超差。"
       ],
       "related": [],
       "refs": [
@@ -444425,6 +444540,38 @@
         {
           "label": "失败用例回归与访存定位",
           "path": "reports/issue-fixes/F06-失败用例补测与访存定位-20261129.md"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/f6fabe/m128-same-ttir/compile.json",
+          "label": "PatentSBERTa 原 TTIR、原选择和修复编译器指纹"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/patent-m128-alt/root-cause.jsonl",
+          "label": "patent-m128-alt 原输入 P800 逐项对照"
+        },
+        {
+          "label": "四个本地读取越界的原模型、匹配镜像和 LLVM 偏移",
+          "path": "reports/issue-fixes/F06-P800-133个FP32失败逐项定位-20261130.md"
+        },
+        {
+          "label": "九个模型原配置回执及补测",
+          "path": "reports/issue-fixes/F06-P800-M51-M102步幅覆盖与九个模型补测-20261130.md"
+        },
+        {
+          "label": "Qwen3-Embedding-0.6B 的相同 TTIR、原镜像与本地读址对照",
+          "path": "work/2026-11-30/f06-stride-coverage/verified/m128-recompile/local-address-comparison.json"
+        },
+        {
+          "label": "stella-pl-retrieval 的相同 TTIR、原镜像与本地读址对照",
+          "path": "work/2026-11-30/f06-stride-coverage/verified/stella-m128-recompile/local-address-comparison.json"
+        },
+        {
+          "label": "Qwen3-Embedding-0.6B 原模型加用 M128 编译器回执",
+          "path": "work/2026-11-30/f06-stride-coverage/verified/caa978-m128.json"
+        },
+        {
+          "label": "stella-pl-retrieval 原模型加用 M128 编译器回执",
+          "path": "work/2026-11-30/f06-stride-coverage/verified/37775a-m128.json"
         }
       ]
     },
@@ -444546,6 +444693,157 @@
           "label": "Naver 三处修复后公开稀疏输出原配置核验",
           "path": "work/2026-11-29/f06-749-routes1/failure-retests/naver-vision-secondary/status.json"
         }
+      ]
+    },
+    {
+      "id": "M131",
+      "title": "严格 FP32 图中的显式注意力经 Inductor 融合后使 RobBERT 最终 embedding 超差",
+      "group": "本地 F06 与集成",
+      "component": "Inductor 注意力融合和 P800 efficient SDPA 的 FP32 数值契约",
+      "date": "2026-11-30",
+      "status": "已用原输入和原融合包装器完成单变量归因。显式 FP32 对照通过，正式路径仍待修正。",
+      "baseline": "固定修订的荷兰语 RobBERT，10 条原输入，FP32。",
+      "evidence": "原 FX 和 F06 精度改写后的 FX 都保留 12 组显式 softmax 及 24 次 matmul。编译包装器调用 12 次 efficient SDPA。首层相同 Q/K/V 上，显式 FP32 与设备算子有 9,387 个值超差。仅回放显式运算，公开 [10,768] 由 1,408 项超差降为 0。",
+      "historical_status": "Q/K/V 三个首层投影在抽样点均符合容差。只换 72 次线性投影或只换 24 次残差 LayerNorm 均复现最终误差。",
+      "solution": "保留严格 FP32 显式注意力语义的诊断路径已在 P800 通过。正式修复需保持整图输出验收。",
+      "related": [
+        "M11",
+        "M51"
+      ],
+      "refs": [
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/robbert-attention/root-cause.jsonl",
+          "label": "同一编译图、输入和输出步幅的逐层与整模型数值对照"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/7471d8/cache.json",
+          "label": "原运行设备缓存及 Inductor 包装器"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/7471d8/kernel-inventory.json",
+          "label": "原运行内核及机器码指纹"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/siglip2-head/root-cause.jsonl",
+          "label": "SigLIP2 视觉池化同输入单变量对照及全部 8 个输出"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/biolord/root-cause.jsonl",
+          "label": "BioLORD 首层同输入和全部 embedding 对照"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/biolord-release/status.json",
+          "label": "BioLORD 0.3.87 默认入口完整输出与正式计时"
+        }
+      ],
+      "notes": [
+        "SigLIP2 patch16-224 在原输入上先恢复投影、归一化后两塔末层逐值一致，但视觉池化仍有 1,696 项超差。视觉池化的发布者 MHA 要求 need_weights=True，原包装器却发出 scale=1 的 FlashAttention，Q 在上游已缩放。只再恢复此处 1 次 bmm、softmax、bmm 后，全部 8 个公开张量通过。",
+        "BioLORD-2023-M 的原图显式 FP32 注意力被 Inductor 合并成 12 次 efficient SDPA。同一组首层 Q/K/V 有 431 个值在这两种算法之间超差。仅按原图恢复这 12 次计算，最终 7,680 项对 eager 和独立 FP32 的超差数均由 59 降至 0，最大绝对差 5.2154e-7。",
+        "BioLORD-2023-M 的 12 次显式 FP32 注意力被下沉为 efficient SDPA。原输入首层的两种算法有 431 个元素超差；仅恢复显式计算，最终超差由 59/7,680 降至 0，最大绝对差 5.21541e-7。另用已发布的 0.3.87 默认入口重跑，原输入和 FP32 配置下 7,680 项全部通过，最大差 5.56707e-5，F06 相对 eager 加速 2.12 倍。"
+      ],
+      "fix_paths": []
+    },
+    {
+      "id": "M132",
+      "title": "SILMA 的 FP32 投影与融合残差归一化误差在整模型中累积",
+      "group": "本地 F06 与集成",
+      "component": "P800 FP32 线性投影与 residual LayerNorm",
+      "date": "2026-11-30",
+      "status": "已在同一编译图上隔离两类计算对最终误差的影响，尚未归因到单条舍入指令。",
+      "baseline": "SILMA Matryoshka v0.1，原 10 条文本，结果 [10,768]。",
+      "evidence": "原融合路径 16 个值超差。单独恢复 72 次原生线性投影后剩 6 项，单独恢复 24 次原生残差归一化后 17 项，同时恢复两者后全部 7,680 项通过。",
+      "historical_status": "原运行静态图和设备 LLVM 均有 FP32 输入输出，替换实验复用了原包装器和真实输入。",
+      "solution": "诊断对照已确定应优先对齐两类算子的 FP32 计算次序，正式候选仍应以全部输出核验。",
+      "related": [
+        "M06"
+      ],
+      "refs": [
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/silma/root-cause.jsonl",
+          "label": "四条控制路径及每层观测"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/6f6f1d/kernel-inventory.json",
+          "label": "原设备程序及 LLVM 指纹"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/doc-gte/root-cause.jsonl",
+          "label": "OpenSearch 原输入最终稀疏坐标及两批投影归一化对照"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/gate-precision/root-cause.jsonl",
+          "label": "GATE 原输入整模型单项与联合替换对照"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/siglip2-projections/root-cause.jsonl",
+          "label": "SigLIP2 两塔逐值通过与剩余视觉池化偏差"
+        },
+        {
+          "path": "work/2026-11-30/f06-failure-diagnosis/german-archived/root-cause.jsonl",
+          "label": "德语 STS 实发步幅投影与相同 Q/K/V 的逐层注意力验证"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/silver/root-cause.jsonl",
+          "label": "silver 原输入 P800 逐项对照"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/pubmed-frozen-6/root-cause.jsonl",
+          "label": "pubmed-frozen-6 原输入 P800 逐项对照"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/naver-doc/root-cause.jsonl",
+          "label": "naver-doc 原输入 P800 逐项对照"
+        },
+        {
+          "path": "work/2026-11-30/f06-failures-0205/naver-doc-tiles/root-cause.jsonl",
+          "label": "naver-doc-tiles 原输入 P800 逐项对照"
+        }
+      ],
+      "notes": [
+        "OpenSearch doc-v3-gte 的原模型公开 COO 漏掉 [38,9017]、[48,2832]，新增 [37,29991]。独立 CPU 池化逐批匹配各自 logits 的符号。在同一编译包装器中改回 76 次原生线性投影和 48 次残差 LayerNorm 后，11,792 个 COO 坐标一致，1,953,408 个稠密值全部通过，最大差 1.6764e-7。只改其中一类仍有坐标不同。",
+        "GATE-AraBert 的原 6 号卡在 GEMM 校准时报告 702，同配置在另一台 P800 上可完成编译，原融合 embedding 有 3/7,680 项超差。只还原线性投影剩 1 项，只还原归一化仍有 3 项，两者一同还原后全部通过，最大绝对差 7.153e-7。",
+        "SigLIP2 patch16-224 需要覆盖 48 次广播权重批矩阵乘及延后的偏置、84 次模板投影、14 次 addmm 和 50 次残差归一化。仅在原包装器还原这些运算后，视觉和文本 last_hidden_state 均逐值等于 eager，视觉池化仍有独立误差。",
+        "German Semantic STS 的原批有 68/10,240 项超差。该轮冷编译有 112 项超差。按实发矩阵步幅恢复 144 次投影和 0 次后加偏置的投影后，余 0 项，最大差 9.536743e-07。对 24 层分别传入 eager Q/K/V，同一个设备 SDPA 的全部输出逐值等于 eager，各层串回整模型后超差 0 项。",
+        "silver-retriever 用原批选中的 GEMM 配置复现了 4/7,680 项超差。只恢复 72 次线性投影或只恢复 24 次残差 LayerNorm，各剩 3 项；同时恢复后全部 7,680 项与 eager 和独立 FP32 逐值相等。将每层 eager 的实际 Q/K/V 送入原注意力内核，12 层输出均逐值相等。",
+        "PubMedBERT Matryoshka 复用原批选中的 3 个矩阵乘配置，复现 710/7,680 项超差，最大绝对差 0.0139271。仅恢复 72 次线性投影剩 704 项，仅恢复 24 次残差 LayerNorm 剩 471 项。同时恢复后，最终对 eager 和独立 FP32 均为 0 项超差，最大差 4.76837e-7。对 12 层使用相同 eager Q/K/V 时，编译路径的原生注意力输出均与 eager 逐值相等。",
+        "Naver efficient-SPLADE 的 COO 形状、类型、布局和合并状态均一致。初次对照中，编译结果少 [29,23151]、[49,11423]、[56,17881]，多 [49,3433]。同时恢复 76 次线性投影和 26 次残差 LayerNorm 后，17,674 个坐标全部一致，1,953,408 个稠密值全部在容差内，最大绝对差 2.38419e-7。该次辅助对照有一个归约的 R0_BLOCK 为 256，归档选择为 64。",
+        "Naver efficient-SPLADE 执行原归约配置 R0_BLOCK=64 后，COO 的布局、形状、类型和合并状态均一致，候选少 [29,23151]、[49,11423]、[56,17881]，多 [49,3433]。只恢复投影或残差 LayerNorm 均不能对齐坐标，同时恢复 76 次投影和 26 次残差归一化后，17,674 个坐标与两份参考逐个相同，1,953,408 个稠密值全部通过，最大绝对差 2.38419e-7。"
+      ],
+      "fix_paths": []
+    },
+    {
+      "id": "M133",
+      "title": "推理模式下图像预处理的 NumPy 转换触发 Dynamo 派发键 guard 失败",
+      "group": "本地 F06 与集成",
+      "component": "TorchDynamo NumPy 输入 guard 与完整 adapter 捕获",
+      "date": "2026-11-30",
+      "status": "同版预处理对照通过，已有 P800 原输入整模通过回执。其余覆盖与后继错误按模型记录。",
+      "baseline": "P800 环境 Torch 2.9.0+cu129，routes1 的 FP32 完整图文 adapter。",
+      "evidence": "13 项原日志均显示 ___from_numpy 与 ADInplaceOrView 的派发键不一致。同版 CPU 预处理对照中两条推理路径复现断言，修改后 9 个输入和模式组合与 eager 逐值一致。",
+      "historical_status": "原 179 项实测失败快照中的 13 项。",
+      "solution": "原始输入含 PIL 或 NumPy 图像时，以当前完整 adapter 调用的生命周期关闭 Dynamo 对 NumPy 的追踪，使转换按实际推理模式执行，保留张量图捕获。",
+      "related": [
+        "M01",
+        "M77"
+      ],
+      "refs": [
+        {
+          "path": "reports/issue-fixes/F06-P800-34个Dynamo捕获错误覆盖与原配置补测-20261130.md",
+          "label": "34 个图捕获用例的原日志、通用入口与整模型补测"
+        },
+        {
+          "label": "宿主预处理三组对照",
+          "path": "work/2026-11-30/f06-capture-34/numpy-control.json"
+        }
+      ],
+      "notes": [
+        "BAAI/BGE-VL-large 已在 P800 原配置通过，独立 FP32 对照为 0/7,680 超差，最大绝对误差 7.73370e-5。MrLight/dse-qwen2-2b-mrl-v1 同样越过原 guard，最终输出 24,564/24,576 项超差。",
+        "BAAI/BGE-VL-base 的原配置 P800 补测也通过，0/5,120 项超差，最大绝对差 2.34842e-5。NVIDIA Nemotron 1B v2 已越过 guard，但同配置的 32,768 项公开输出中有 6,200 项超差，独立权重参考前向中观测到 BF16。",
+        "该组 13 个模型均按原时限补测，2 个整模通过、6 个输出超差、4 个达到时限、1 个设备发射超时。两版 ColPali 的文本输出各 16/16 通过，图像输出各 0/16 通过。"
+      ],
+      "fix_paths": [
+        "review-local/f06-all-models-20261119/segmented_execution.py",
+        "review-local/f06-all-models-20261119/model_probe.py"
       ]
     }
   ]

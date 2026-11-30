@@ -17,6 +17,9 @@ from ._p800_layernorm import toolchain_available
 from ._model_inductor import _value, _is_call
 
 
+MODEL_WIDTHS = range(64, 769, 64)
+
+
 @tle.raw.dialect('xpu3', file='_p800_layernorm.xpu')
 def kl3_model_layernorm(a, b, w, s, out, residual, first, rows, n, brows, eps, affine, dual, dtype):
     """FP32 SDK-order moments with optional residual writeback."""
@@ -147,7 +150,7 @@ def rewrite(gm, *, fp32_only=False):
         if av.ndim<2 or av.dtype!=bv.dtype or av.device!=bv.device or bv.ndim>av.ndim:
             continue
         n=av.shape[-1];bs=(1,)*(av.ndim-bv.ndim)+tuple(bv.shape)
-        if n<=0 or n>768 or n%64 or bs[-1]!=n or not av.numel() or not bv.numel() or math.prod(av.shape)>2**31-1:
+        if n not in MODEL_WIDTHS or bs[-1]!=n or not av.numel() or not bv.numel() or math.prod(av.shape)>2**31-1:
             continue
         # Modulo-row addressing admits broadcast leading dimensions only.
         active=False;valid=True

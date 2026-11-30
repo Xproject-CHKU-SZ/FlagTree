@@ -396,6 +396,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         if on_p800:
             make_fallback(torch.ops.aten.embedding.default, warn=False)
             make_fallback(torch.ops.aten.index.Tensor, warn=False)
+            # Indexed writes also emit bounds checks that require __assert_fail.
+            make_fallback(torch.ops.aten.index_put.default, warn=False, override_decomp=True)
+            make_fallback(torch.ops.aten.index_put_.default, warn=False, override_decomp=True)
             # Noncontiguous transpose + cat is miscompiled by this XPU backend.
             make_fallback(torch.ops.aten.cat.default, warn=False, override_decomp=True)
         if resource_policy == 'sdnn' and not on_p800:
@@ -413,7 +416,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 raise ValueError('Unknown source FP32 schedule: ' + str(schedule))
             mixed, examples, indices, scopes = source_mixed_candidate(
                 copy.deepcopy(gm), example_inputs, **options)
-            regions = rewrite(mixed, fp32_only=True)
+            from ._p800_projection_precision import preserve_projection_order
+            regions = preserve_projection_order(mixed) if on_p800 else []
+            regions += rewrite(mixed, fp32_only=True)
             refresh_graph_metadata(mixed, examples)
             preserve_unmatched_norms(mixed)
             preserve_vendor_gelu(mixed)
@@ -425,7 +430,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 # Inductor layouts. Half contractions retain native matrix mode.
                 for node in mixed.graph.nodes:
                     if node.op == 'call_function' and node.target is _linear._opoverload and (
-                            _value(node.args[0]).dtype == torch.float32):
+                            not node.meta.get('f06_vendor_projection') and _value(node.args[0]).dtype == torch.float32):
                         node.target = torch.ops.aten.linear.default
                 mixed.recompile()
                 from ._p800_model_schedule import preserve_block_transpose, preserve_short_softmax
@@ -533,7 +538,14 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             fp32_regions = []
             if on_p800:
                 from ._p800_model_schedule import preserve_short_softmax
-                fp32_regions += preserve_short_softmax(protected, encoder_attention_only=True)
+                from ._p800_attention_route import choose
+                from ._p800_projection_precision import preserve_projection_order
+                fp32_regions += preserve_projection_order(protected)
+                attention_routes = choose(protected, example_inputs) if (precision_policy == 'fuse_fp32_internals'
+                    and linear_schedule == 'inductor' and not _capture_cost_graph) else {}
+                fp32_regions.extend(attention_routes.values())
+                fp32_regions += preserve_short_softmax(protected, encoder_attention_only=True,
+                                                       attention_routes=attention_routes)
             if precision_policy == 'fuse_fp32_internals':
                 from ._fp32_compute_regions import fuse_fp32_compute_regions
                 fp32_regions += fuse_fp32_compute_regions(protected, example_inputs)
@@ -554,6 +566,8 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 from ._operator_precision import _linear
                 for node in protected.graph.nodes:
                     if node.op == 'call_function' and node.target is _linear._opoverload:
+                        if node.meta.get('f06_vendor_projection'):
+                            continue
                         if matmul_policy in ('tuned', 'full_k') and _value(node.args[0]).dtype != torch.float32:
                             continue
                         # Packing is an implementation choice for an existing
@@ -674,6 +688,10 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             # The original native route is already an independent whole-model
             # candidate. Do not choose between them using an inner FP16 gate or
             # subgraph timing: that could hide a faster FP32-accurate candidate.
+            if on_p800 and attention_routes:
+                from ._p800_attention_route import checked_segment
+                return checked_segment(prepared, original.forward, lambda: backend(gm, example_inputs),
+                                       attention_routes.values(), tolerance)
             return prepared
         reference = _fp32_reference(original)
         native = copy.deepcopy(gm)

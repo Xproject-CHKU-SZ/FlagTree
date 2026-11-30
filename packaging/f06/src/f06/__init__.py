@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import threading
 
-__version__ = '0.3.84+v51e.inductor64.fp32accuracy2'
+__version__ = '0.3.88rc2+v51e.inductor64.projection1'
 _LOCK = threading.RLock()
 _ROOT = Path(__file__).resolve().parent
 

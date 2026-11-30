@@ -475,10 +475,13 @@ def sdnn_pointwise_eligibility(source, signature):
     return True, 'contiguous_elementwise_ew_dma'
 
 
-def preserve_short_softmax(gm, *, encoder_attention_only=False):
+def preserve_short_softmax(gm, *, encoder_attention_only=False, attention_routes=None):
     from ._model_inductor import _value
-    from ._source_precision import from_transformer_module
-    records = []
+    from ._p800_attention_layout import rewrite as native_attention
+    from ._p800_attention_route import _sites
+    explicit = {s.name for s, _ in _sites(gm.graph)} if encoder_attention_only else set()
+    preserve = {name for name, row in (attention_routes or {}).items() if row['decision'] == 'original_fused'}
+    records = native_attention(gm, preserve) if encoder_attention_only else []
     for node in gm.graph.nodes:
         if node.op != 'call_function' or node.target not in (F.softmax, torch.softmax):
             continue
@@ -489,10 +492,7 @@ def preserve_short_softmax(gm, *, encoder_attention_only=False):
             continue
         value = _value(node.args[0])
         dim = node.kwargs.get('dim', node.args[1] if len(node.args) > 1 else None)
-        if encoder_attention_only and not (isinstance(value, torch.Tensor) and value.ndim == 4
-                and value.device.type == 'cuda' and from_transformer_module(
-                    node, 'transformers.models.distilbert.modeling_distilbert.MultiHeadSelfAttention',
-                    'transformers.models.roberta.modeling_roberta.RobertaSelfAttention')):
+        if encoder_attention_only and (node.name not in explicit or node.name in preserve):
             continue
         # The native softmax boundary keeps explicit FP32 QK and probability–V
         # products from being contracted to the P800 efficient-attention kernel.
