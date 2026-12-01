@@ -12,6 +12,7 @@ from torch._inductor.lowering import register_lowering, empty_strided, fallback_
 from torch._inductor.select_algorithm import TritonTemplate, TritonTemplateKernel
 from torch._inductor.virtualized import V
 
+from ._p800_fp32_gelu import select_lowering as select_fp32_gelu
 from ._p800_inductor_gelu import _on_p800
 from ._p800_layernorm import toolchain_available
 from ._model_inductor import _value, _is_call
@@ -228,7 +229,13 @@ def _vendor_gelu_fake(x, approximate):
     return torch.empty_like(x, memory_format=torch.contiguous_format)
 
 
-make_fallback(torch.ops.flagtree_p800.vendor_gelu.default, warn=False)
+@register_lowering(torch.ops.flagtree_p800.vendor_gelu.default, type_promotion_kind=None)
+def _lower_gelu(x, approximate):
+    if approximate == 'none' and x.get_dtype() == torch.float32 and x.get_device().type == 'cuda':
+        selected = select_fp32_gelu(x, approximate)
+        if selected is not None:
+            return selected
+    return fallback_handler(torch.ops.flagtree_p800.vendor_gelu.default, add_to_fallback_set=False)(x, approximate)
 
 
 def preserve_vendor_gelu(gm):

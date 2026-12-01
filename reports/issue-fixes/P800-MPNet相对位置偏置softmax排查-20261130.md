@@ -10,6 +10,51 @@
 
 在 43.179.154.78 的物理卡 5（PCI `0000:9c:00.0`）上安装候选原生编译器 wheel，保留原批次 F06 包、权重、10 条输入和内核选型。12 次 softmax 均执行候选编译器生成的设备内核。以独立 FP32 为基准，最终嵌入超差 **0/7,680**，最大绝对误差 **4.47034836 × 10⁻⁷**，整模退出码 0。热态 10 次平均 F06 **1,166.40 ms**、eager **16.42 ms**，加速比 **0.01407×**。同一张卡随后复测 10 种头数及非连续布局，**26/26** 通过，**7,992,410** 个概率值超差 **0**，最大绝对误差 **1.78813934 × 10⁻⁷**，输出哨兵全部完好。[整模验收](../../work/2026-11-30/paraphrase-mpnet/offset-fix-run/verification.json) · [12 次调用与实际机器码](../../work/2026-11-30/paraphrase-mpnet/offset-fix-run/softmax-ir.json) · [本次布局回归](../../work/2026-11-30/paraphrase-mpnet/offset-fix/layout-results.json)
 
+## 12 月 1 日的整模性能定位
+
+同一张 P800 物理卡 5 重放原批次 10 条文本、同一 checkpoint、4 组 GEMM 和 3 组点算子选型。正式计时均包含完整适配器和同步，预热 3 次、测量 10 次取算术平均。上次 eager/F06 为 **16.416 / 1,166.398 ms（0.01407×）**，本次为 **17.083 / 1,166.548 ms（0.01464×）**。两轮 F06 与独立 FP32 对比均为 **0/7,680 超差**，最大绝对差 **4.47035 × 10⁻⁷**。冷编译单独计时。[上次回执](../../work/2026-11-30/paraphrase-mpnet/offset-fix-run/verification.json) · [本轮回执](../../work/2026-11-30/paraphrase-mpnet/perf-1201/status.json) · [配置重放](../../work/2026-11-30/paraphrase-mpnet/perf-1201/root-cause.jsonl)
+
+在热图的生成包装器中，对每个进入计时的调用在提交前后同步，记录调用位置、镜像和耗时，一轮覆盖 189 次调用。下表为 5 轮中每轮同类调用耗时之和的中位数。计时包含提交与等待，在算子边界同步引入额外开销。整模插桩中位数 **1,179.88 ms**，其中 **1,141.04 ms（96.71%）** 在注意力输出投影。60 次投影单次在 **95.073–95.141 ms** 之间，12 次主机提交合计中位数仅 **0.405 ms**。[每次调用、行号与原始计时](../../work/2026-12-01/mpnet-profile/perf-1201/operator-profile.jsonl) · [全部算子统计](../../work/2026-12-01/mpnet-profile/summary.json)
+
+| 热图算子 | 每次前向调用 | 累计 ms |
+|---|---:|---:|
+| 注意力输出投影 Wo，含合并多头输入 | 12 | 1,141.04 |
+| Q、V 加偏置及重排 | 24 | 7.90 |
+| 缩放、相对位置偏置、掩码和 softmax | 12 | 7.53 |
+| K 加偏置及重排 | 12 | 3.82 |
+| GELU | 12 | 3.08 |
+| QK 与概率乘 V 的批量矩阵乘 | 24 | 2.13 |
+| Q、K、V 三组线性投影 | 36 | 1.46 |
+| 嵌入及残差 LayerNorm | 25 | 1.44 |
+| 前馈网络的两次投影 | 12 + 12 | 1.04、1.09 |
+
+```mermaid
+flowchart LR
+    A["概率乘 V 输出<br/>B,H,S,D = 10,12,57,64"] --> B["Wo 需要每个 token 的 768 个通道"]
+    B --> C["原融合路径<br/>逐元素换算头、位置和通道"]
+    C --> D["64×64 循环<br/>每个 FP32 读取后执行栅栏"]
+    D --> E["每层 Wo 95.09 ms"]
+    B --> F["先按 B,S,H,D 排好<br/>以步幅 768,1 读入"]
+    F --> G["相同分块的 Wo<br/>SDNN 生成块 DMA"]
+```
+
+**布局及编译阶段。** 上游批量矩阵乘写出连续的 `[120,57,64]`，即 `[B,H,S,D]`。Wo 把头和通道合并成 `[570,768]` 的 A 操作数。原核把转置融合入加载，每个元素计算原地址 `43776*b + 3648*h + 64*s + d`。在 `convert_triton_to_tritonsdnn` 的输出中，A 已经变成由 `linalg.generic` 按索引做 `tensor.extract`。后续 `wrap_fallback` 将它放入 `sdnn.core_specialize`，`bufferize` 将其展开成两层标量循环。每个 `64×64` 的 A 块读 4,096 个 FP32，单层有 54 个输出块、12 个 K 块，按循环界限合计 **2,654,208 次标量取数**。相同 TTIR 单独把 A 指针改为行主序后，第一个转换就认出步幅 `[768,1]` 并生成 `sdnn.dma`。[原包装器的读取表达式](../../work/2026-12-01/mpnet-profile/perf-1201/ceo4hyscdoy46rxjarzjhsbcbimbj5ez522ut6uhl52y6rjkgzwo.py#L695) · [原路径首次转换](../../work/2026-12-01/mpnet-profile/passes/original/0-add_convert_triton_to_tritonsdnn_pass.mlir#L241) · [标量循环](../../work/2026-12-01/mpnet-profile/passes/original/5-add_tritonsdnn_bufferize_pass.mlir#L106) · [连续输入的块 DMA](../../work/2026-12-01/mpnet-profile/passes/packed/0-add_convert_triton_to_tritonsdnn_pass.mlir#L70)
+
+**实际提交的机器码。** 本轮设备捕获了 12 次 Wo，均为 12 簇 × 8 核，镜像 SHA-256 为 `808b690467f8d4303f48d51a410c3fce0c31d4eb7b756e9c2b92ba329ff2bd41`。它与 0.01407× 那轮的 Wo 逐字节相同。对汇编重新编码，698 条指令与 ELF 的 2,792 B 代码段全部一致。在提交镜像的字节偏移 `0x738` 起，内循环执行 `div.s / mod.s` 换算源坐标，`0x784` 的 `l_gm2lm` 读一个 FP32，`0x794` 的 `mfence { lm, gm }` 等搬运完成，再将该值写入分块缓冲；`0x7ac` 跳回内层。矩阵引擎的 `mm_acc` 仍位于 `0x998`。设备上测得的是整次投影的耗时，以上各指令没有各自的周期计数。[实际提交记录](../../work/2026-12-01/mpnet-profile/perf-1201/dispatch/launches.json) · [逐字节核对的机器码](../../work/2026-12-01/mpnet-profile/offset-fix-run/triton_tem__7/7PU57ZEW4PAB37FNL3NHG6ROKICMOKGGVKZPJDUOE2PCFCQ3CWBA/machine.txt#L419)
+
+**只改 Wo 的同卡对照。** 使用第一层的真实上下文、权重和偏置，保留 `M/N/K = 570/768/768`、`BLOCK_M/N/K = 64/128/64`、54 个程序块、4 warps 和 3 stages，只将 TTIR 的 A 地址由多头索引换成线性索引。10 次测量的中位数如下。原核与连续输入版在这一层的 **437,760 个 FP32 逐位一致**。[对照实现](../../work/2026-12-01/mpnet-profile/tile.py) · [原始计时](../../work/2026-12-01/mpnet-profile/perf-tile-1201/operator-profile.jsonl)
+
+| 单层计时边界 | 中位数 ms |
+|---|---:|
+| 原融合 Wo | 95.1599 |
+| 只重排输入 | 0.0256 |
+| 已排好的输入，相同分块 Wo | 0.0459 |
+| 重排输入及相同分块 Wo 一起计时 | 0.0677 |
+
+只替换 12 个 Wo，整模 10 次算术平均为 **25.765 ms**，同轮只替换为厂商 Wo 为 **25.775 ms**。两种整模对照均对独立 FP32 **0/7,680 超差**，最大绝对差分别为 **4.47035 × 10⁻⁷、4.76837 × 10⁻⁷**。恢复原 Wo 后，三次中位数回到 **1,167.25 ms**。这些数字对应诊断替换，原配置的正式成绩单独记录。[原始精度与正式协议](../../work/2026-11-30/paraphrase-mpnet/perf-tile-1201/status.json) · [机器码与逐层计时汇总](../../work/2026-12-01/mpnet-profile/summary.json)
+
+后续通用 softmax 候选保留了 12 次显式 FP32 softmax，整模正常选路实测 **8.764 ms、1.9395×**，独立 FP32 超差 **0/7,680**。投影和排布也有改变，单因素 Wo 对照见上段。[通用修复、设备调用和验证边界](P800-Softmax通用修复与覆盖-20261201.md)
+
 ## 原批次故障
 
 整张嵌入的 **7,680/7,680** 项未通过，PyTorch 报告首个 NaN 差值在 `[0,0]`。回执中的最大有限绝对差和有限项超差数都是 0，原因是记录器先筛掉任一侧为非有限值的坐标。清单按整张输出的验收断言计数。[原输出断言](../../review-local/f06-all-models-20261119/results/2a7df7f027308144b9e7-float32-1796002448658087572/run.log) · [记录器的有限项筛选](../../python/triton/experimental/graph_fusion/_model_precision.py#L127)

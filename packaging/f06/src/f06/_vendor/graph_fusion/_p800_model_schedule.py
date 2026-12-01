@@ -1,9 +1,10 @@
 """P800 alternatives for Inductor's complete FP32 tensor graph.
 
-Inductor generates pointwise bodies using LM-sized packets. Short softmax and
-explicit non-contiguous copies retain the vendor implementations as graph nodes.
+Inductor generates pointwise bodies using LM-sized packets. Short softmax
+uses a vector row kernel and explicit non-contiguous copies use a native clone.
 """
 from contextlib import contextmanager
+from functools import lru_cache
 import ast
 import copy
 import hashlib
@@ -36,18 +37,26 @@ def _lower_contiguous(x):
 
 
 @torch.library.custom_op('flagtree_p800::model_short_softmax', mutates_args=())
-def _short_softmax(x: torch.Tensor, dim: int) -> torch.Tensor:
+def _short_softmax(x: torch.Tensor, dim: int, revision: str = '') -> torch.Tensor:
     return torch.softmax(x, dim=dim)
 
 
 @_short_softmax.register_fake
-def _fake_short_softmax(x, dim):
+def _fake_short_softmax(x, dim, revision=''):
     return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
 
 @register_lowering(torch.ops.flagtree_p800.model_short_softmax.default, type_promotion_kind=None)
-def _lower_short_softmax(x, dim):
-    return fallback_handler(torch.ops.aten.softmax.int, add_to_fallback_set=False)(x, dim)
+def _lower_short_softmax(x, dim, revision=''):
+    from ._p800_short_softmax import lower
+    return lower(x, dim)
+
+
+@lru_cache(None)
+def short_softmax_revision():
+    root = Path(__file__).parent
+    return hashlib.sha256((root / '_p800_short_softmax.py').read_bytes() +
+                          (root / '_p800_vector_rows.xpu').read_bytes()).hexdigest()
 
 
 def schedule_variants(bases):
@@ -478,48 +487,46 @@ def sdnn_pointwise_eligibility(source, signature):
 def preserve_short_softmax(gm, *, encoder_attention_only=False, attention_routes=None):
     from ._model_inductor import _value
     from ._p800_attention_layout import rewrite as native_attention
+    from ._p800_softmax_schema import softmax_args
     from ._p800_attention_route import _sites
     explicit = {s.name for s, _ in _sites(gm.graph)} if encoder_attention_only else set()
     preserve = {name for name, row in (attention_routes or {}).items() if row['decision'] == 'original_fused'}
     records = native_attention(gm, preserve) if encoder_attention_only else []
     for node in gm.graph.nodes:
-        if node.op != 'call_function' or node.target not in (F.softmax, torch.softmax):
+        args = softmax_args(node)
+        if args is None:
             continue
-        # The pure replacement cannot preserve an explicit out buffer or its
-        # aliasing contract. Do not discard unrecognized call arguments.
-        allowed = {'dim', 'dtype', '_stacklevel'} if node.target is F.softmax else {'dim', 'dtype'}
-        if set(node.kwargs) - allowed:
-            continue
-        value = _value(node.args[0])
-        dim = node.kwargs.get('dim', node.args[1] if len(node.args) > 1 else None)
+        tensor, dim = args
+        value = _value(tensor)
         if encoder_attention_only and (node.name not in explicit or node.name in preserve):
             continue
         # The native softmax boundary keeps explicit FP32 QK and probability–V
         # products from being contracted to the P800 efficient-attention kernel.
-        # A dtype override has independent semantics and remains native Inductor.
+        # softmax_args verifies that the requested dtype preserves the score tensor.
         if (not isinstance(value, torch.Tensor) or value.dtype != torch.float32
                 or value.layout != torch.strided or value.ndim < 2
                 or type(dim) is not int or dim not in (-1, value.ndim - 1)
-                or (not encoder_attention_only and (type(value.shape[-1]) is not int or not 2 <= value.shape[-1] <= 128))
-                or node.kwargs.get('dtype') is not None or len(node.args) > 2):
+                or (not encoder_attention_only and (type(value.shape[-1]) is not int or value.shape[-1] < 2))):
             continue
-        node.target = torch.ops.flagtree_p800.model_short_softmax.default
-        node.args = (node.args[0], dim)
+        node.op, node.target = 'call_function', torch.ops.flagtree_p800.model_short_softmax.default
+        node.args = (tensor, dim, short_softmax_revision())
         node.kwargs = {}
         kind = 'explicit_fp32_attention' if encoder_attention_only else 'short_softmax'
-        records.append(dict(kind=kind, node=node.name, state='vendor_reduction_in_inductor_graph'))
+        records.append(dict(kind=kind, node=node.name, state='explicit_reduction_in_inductor_graph'))
     gm.graph.lint()
     gm.recompile()
     return records
 
 
-def preserve_block_transpose(gm):
+def preserve_block_transpose(gm, nodes=None):
     from torch._prims_common import is_non_overlapping_and_dense
     from ._model_inductor import _value
     records = []
-    for node in list(gm.graph.nodes):
-        explicit = (node.op == 'call_method' and node.target == 'contiguous'
-                    and len(node.args) == 1 and not node.kwargs)
+    for node in list(gm.graph.nodes if nodes is None else nodes):
+        contiguous = ((node.op == 'call_method' and node.target == 'contiguous') or
+                      (node.op == 'call_function' and node.target == torch.ops.aten.contiguous.default))
+        explicit = (contiguous and len(node.args) == 1 and
+                    (not node.kwargs or node.kwargs == {'memory_format': torch.contiguous_format}))
         reshape = ((node.op == 'call_method' and node.target == 'reshape') or
                    (node.op == 'call_function' and node.target in (torch.reshape, torch.ops.aten.reshape.default)))
         if not explicit and not (reshape and node.args):
@@ -531,6 +538,7 @@ def preserve_block_transpose(gm):
             continue
         if explicit:
             node.op, node.target = 'call_function', torch.ops.flagtree_p800.model_contiguous.default
+            node.kwargs = {}
         else:
             result = _value(node)
             if (not isinstance(result, torch.Tensor) or not result.is_contiguous()
@@ -548,8 +556,9 @@ def preserve_block_transpose(gm):
             packed.meta['example_value'] = value.new_empty(value.shape)
             node.replace_input_with(source, packed)
         records.append(dict(kind='block_transpose', node=node.name, state='vendor_copy_in_inductor_graph'))
-    gm.graph.lint()
-    gm.recompile()
+    if records:
+        gm.graph.lint()
+        gm.recompile()
     return records
 
 

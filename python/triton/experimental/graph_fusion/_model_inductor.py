@@ -213,6 +213,76 @@ def promote_whole_graph(gm, example_inputs=None):
     return refresh_graph_metadata(gm, example_inputs)
 
 
+def split_output_allocations(graph_module, examples, lower, audit):
+    """Materialize fresh output buffers outside candidate comparisons for layout-only graphs."""
+    import copy
+    import torch
+
+    nodes = list(graph_module.graph.nodes)
+    output = nodes[-1]
+    if output.op != 'output' or type(output.args[0]) not in (tuple, list):
+        return None
+    outputs = output.args[0]
+    positions = {}
+    factories = {}
+    for node in nodes[:-1]:
+        if node.op == 'placeholder':
+            continue
+        if node.op == 'call_method' and node.target == 'contiguous' and len(node.args) == 1 and not node.kwargs:
+            continue
+        if not (node.op == 'call_function' and node.target is torch.empty and set(node.users) == {output}
+                and not node.all_input_nodes and 'out' not in node.kwargs):
+            return None
+        # Explicit constant dtype/device keep allocations independent of ambient defaults.
+        if not isinstance(node.kwargs.get('dtype'), torch.dtype) or node.kwargs.get('device') is None:
+            return None
+        if len(node.args) != 1 or not isinstance(node.args[0], (tuple, list)):
+            return None
+        if any(type(size) is not int or size < 0 for size in node.args[0]):
+            return None
+        factories[node] = (node.args, dict(node.kwargs))
+    if not factories or not all(isinstance(node, torch.fx.Node) for node in outputs):
+        return None
+    initialized = []
+    for index, node in enumerate(outputs):
+        if node in factories:
+            positions.setdefault(node, []).append(index)
+        else:
+            initialized.append(index)
+    if not initialized or set(positions) != set(factories):
+        return None
+
+    data_graph = copy.deepcopy(graph_module)
+    data_output = next(node for node in data_graph.graph.nodes if node.op == 'output')
+    data_output.args = (tuple(data_output.args[0][i] for i in initialized),)
+    data_graph.graph.eliminate_dead_code()
+    data_graph.graph.lint()
+    data_graph.recompile()
+    audit_start = len(audit)
+    compiled = lower(data_graph, examples)
+    original_type = type(outputs)
+    arity = len(outputs)
+    layout = [(factories[node], slots) for node, slots in positions.items()]
+    if len(audit) > audit_start:
+        audit[-1]['output_allocations'] = dict(output_slots=[slots for _, slots in layout],
+                                               validated_slots=initialized)
+
+    def materialize(*args):
+        values = compiled(*args)
+        if not isinstance(values, (tuple, list)) or len(values) != len(initialized):
+            raise RuntimeError('Compiled layout graph returned unexpected output arity')
+        result = [None] * arity
+        for index, value in zip(initialized, values):
+            result[index] = value
+        for (argspec, kwargs), slots in layout:
+            buffer = torch.empty(*argspec, **kwargs)
+            for index in slots:
+                result[index] = buffer
+        return original_type(result)
+
+    return materialize
+
+
 def _compare(got, expected, tolerance):
     from ._model_precision import compare_model_outputs
     compare_model_outputs(got, expected, tolerance, allow_boxed_sequence=True)
@@ -276,6 +346,65 @@ class _ParameterPack:
             return self.fn(*values)
 
 
+def _calibration_writes(graph):
+    """Find candidate writes that can reach a lifted input or module state."""
+    from torch.utils._pytree import tree_leaves
+    from ._inference import _mutation_reason
+
+    placeholders = {n: i for i, n in enumerate(n for n in graph.nodes if n.op == 'placeholder')}
+    destinations = set()
+    for node in graph.nodes:
+        schema = getattr(node.target, '_schema', None)
+        if schema is not None and schema.is_mutable:
+            for i, arg in enumerate(schema.arguments):
+                if arg.alias_info is not None and arg.alias_info.is_write:
+                    value = node.args[i] if i < len(node.args) else node.kwargs.get(arg.name)
+                    destinations.update(x for x in tree_leaves(value) if isinstance(x, fx.Node))
+        elif _mutation_reason(node):
+            target = node.kwargs.get('out')
+            if target is None:
+                target = node.args[0] if node.args else node.kwargs.get('input', node.kwargs.get('self'))
+            destinations.update(x for x in tree_leaves(target) if isinstance(x, fx.Node))
+
+    indices, state = set(), set()
+    seen = set()
+    while destinations:
+        node = destinations.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        if node in placeholders:
+            indices.add(placeholders[node])
+        elif node.op == 'get_attr':
+            state.add(str(node.target))
+        elif not (node.op == 'call_method' and node.target == 'clone' or
+                  node.op == 'call_function' and node.target == torch.clone):
+            schema = getattr(node.target, '_schema', None)
+            if schema is None or any(r.alias_info is not None for r in schema.returns):
+                destinations.update(node.all_input_nodes)
+    return sorted(indices), sorted(state)
+
+
+def _isolated_calibration_inputs(args, indices):
+    """Copy writable input storages together, retaining aliased, strided views."""
+    from torch.utils._pytree import tree_leaves
+
+    tensors = {id(x): x for x in tree_leaves(args) if isinstance(x, torch.Tensor)}
+    writable = [x for i in indices for x in tree_leaves(args[i]) if isinstance(x, torch.Tensor)]
+    shared = {key: x for key, x in tensors.items() if any(torch._C._is_alias_of(x, y) for y in writable)}
+    # Tensor deepcopy preserves shared storage. Parameter's own deepcopy clones
+    # it separately, so take all the tensor views in one operation first.
+    copies = copy.deepcopy([x.detach() for x in shared.values()])
+    memo = dict(tensors)
+    for (key, original), cloned in zip(shared.items(), copies):
+        if isinstance(original, torch.nn.Parameter):
+            cloned = torch.nn.Parameter(cloned, requires_grad=original.requires_grad)
+        elif original.requires_grad:
+            cloned.requires_grad_(True)
+        memo[key] = cloned
+    return copy.deepcopy(args, memo)
+
+
 class _SelectGraph:
     def __init__(self, candidates, reference, tolerance, record, deferred=None, cache_path=None, retry=None):
         self.cache_path, self.retry = cache_path, retry
@@ -296,13 +425,16 @@ class _SelectGraph:
         from ._resource_benchmark import paired_end_to_end
         if torch.is_grad_enabled():
             raise RuntimeError('F06 whole-graph selection is inference-only')
-        expected = self.reference(*args)
+        writes = self.record.get('calibration_writable_inputs', ())
+        def private_args():
+            return _isolated_calibration_inputs(args, writes) if writes else args
+        expected = self.reference(*private_args())
         valid = {}
         def validate(functions):
             for name, fn in functions.items():
                 self.record['preparing'] = 'validate:' + name
                 try:
-                    _compare(fn(*args), expected, self.tolerance)
+                    _compare(fn(*private_args()), expected, self.tolerance)
                 except Exception as exc:
                     self.record['rejected'].append(dict(route=name, reason='FP32 validation', error=str(exc)))
                 else:
@@ -343,7 +475,13 @@ class _SelectGraph:
         for name, fn in valid.items():
             canonical.setdefault(id(fn), name)
         distinct = {name: valid[name] for name in canonical.values()}
-        measured = paired_end_to_end(distinct, args, count=32, warmup=5, seed=719)
+        if writes:
+            samples = list(args)
+            def reset(_):
+                samples[:] = private_args()
+            measured = paired_end_to_end(distinct, samples, count=32, warmup=5, seed=719, before_call=reset)
+        else:
+            measured = paired_end_to_end(distinct, args, count=32, warmup=5, seed=719)
         timing = {name: measured[canonical[id(fn)]] for name, fn in valid.items()}
         self.record['timing_aliases'] = {name: canonical[id(fn)] for name, fn in valid.items()
                                          if name != canonical[id(fn)]}
@@ -394,6 +532,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         on_p800 = any(isinstance(x, torch.Tensor) and x.device.type == 'cuda' and _on_p800(x.device)
                        for x in example_inputs)
         if on_p800:
+            from functools import partial
+            from ._resource_runtime import compile_inference_inner
+            compile_fx = partial(compile_fx, inner_compile=compile_inference_inner)
             make_fallback(torch.ops.aten.embedding.default, warn=False)
             make_fallback(torch.ops.aten.index.Tensor, warn=False)
             # Indexed writes also emit bounds checks that require __assert_fail.
@@ -584,6 +725,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             packs, groups, layout_regions = [], [], []
             if on_p800 and linear_schedule == 'inductor' and precision_policy == 'fuse_fp32_internals':
                 from ._p800_linear_epilogue import rewrite as fuse_linear_epilogues
+                from ._p800_encoder_io import route_column_affines
+                # Preserve the trailing channel scale before a bias-only epilogue consumes the linear.
+                layout_regions += route_column_affines(protected)
                 layout_regions += fuse_linear_epilogues(protected)
             if linear_schedule == 'grouped':
                 from ._p800_model_gemm import packed_weight_candidate, grouped_projection_candidate
@@ -643,6 +787,19 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                            'max_autotune': False, 'max_autotune_gemm': False,
                            'triton.autotune_pointwise': False, 'shape_padding': False}
 
+                if on_p800 and linear_schedule == 'inductor' and precision_policy == 'fuse_fp32_internals':
+                    from ._p800_encoder_io import SharedAttentionPadding
+                    from torch._inductor import config as inductor_config
+                    if inductor_config.post_grad_custom_pre_pass is None:
+                        patches['post_grad_custom_pre_pass'] = SharedAttentionPadding()
+
+                from ._p800_gemm_candidates import public_matrix_choice
+                matrix_validation = public_matrix_choice.get()
+                if matrix_validation and matmul_policy in ('tuned', 'full_k'):
+                    # This alternate has a separate reduction order even when
+                    # the FX and its input layouts match the previous attempt.
+                    patches['fx_graph_cache'] = False
+
                 def wrap(body):
                     if groups:
                         from ._p800_model_gemm import GroupedProjectionPack
@@ -678,6 +835,8 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                     schedule_key = (on_p800, resource_policy, pointwise_buffer_bytes,
                                     linear_schedule == 'grouped' and on_p800, matmul_policy,
                                     packs, groups, patches)
+                    if matrix_validation:
+                        schedule_key += (matrix_validation,)
                     prepared = _execution_plans.compile(protected, example_inputs, schedule_key, build, record)
                 record['pointwise_schedule'] = 'p800_lm' if on_p800 else 'default'
                 record['route'] = candidate_name
@@ -693,6 +852,20 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 return checked_segment(prepared, original.forward, lambda: backend(gm, example_inputs),
                                        attention_routes.values(), tolerance)
             return prepared
+        if on_p800 and _cost_graph_observer is None:
+            separated = split_output_allocations(gm, example_inputs, backend, audit)
+            if separated is not None:
+                return separated
+        writes, bound_state = _calibration_writes(gm.graph) if graph_choice is None else ([], [])
+        if bound_state:
+            # Replaying a mutation on a captured module buffer would update user
+            # state during tuning. A fixed graph choice already executes once.
+            if requested is not None and 'original' not in requested:
+                raise ValueError('Cannot replay a graph that mutates captured module state: '+str(bound_state))
+            audit.append(dict(backend='inductor_whole_graph', environment_key=environment_key, p800_inputs=on_p800,
+                              state='selected', route='original', regions=[], rejected=[], graph_code=gm.code,
+                              calibration_mutable_attributes=bound_state))
+            return gm.forward
         reference = _fp32_reference(original)
         native = copy.deepcopy(gm)
         linear = expose_linear(native)
@@ -711,6 +884,8 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                       regions=[], rejected=[], candidate_regions={
                           'original': [], 'inductor': linear, 'inductor_f06': linear + patterns},
                       graph_code=optimized.code, vendor_norm_fallbacks=vendor_norms)
+        if writes:
+            record['calibration_writable_inputs'] = writes
         record['graph_cleanup'] = {}
         if retry_record is None:
             audit.append(record)
@@ -756,12 +931,23 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 graphs.append((name, scheduled))
                 record['candidate_regions'][name] = regions
         if any(isinstance(x, torch.Tensor) and x.dtype in (torch.float16, torch.bfloat16) for x in example_inputs):
+            promoted_name = 'inductor_f06_fp32'
             try:
                 promoted = promote_whole_graph(copy.deepcopy(sdk_math), example_inputs)
-                graphs.append(('inductor_f06_fp32', promoted))
-                record['candidate_regions']['inductor_f06_fp32'] = linear + patterns
+                graphs.append((promoted_name, promoted))
+                record['candidate_regions'][promoted_name] = linear + patterns
+                if on_p800:
+                    # Metadata at the native entry still describes half-precision scores.
+                    # Reuse the existing FP32 matcher after promotion and retain the
+                    # unmodified graph in the same accuracy and latency comparison.
+                    promoted_name = 'inductor_f06_fp32_attention'
+                    attention = copy.deepcopy(promoted)
+                    regions = preserve_short_softmax(attention, encoder_attention_only=True)
+                    if regions:
+                        graphs.append((promoted_name, attention))
+                        record['candidate_regions'][promoted_name] = linear + patterns + regions
             except Exception as exc:
-                record['rejected'].append(dict(route='inductor_f06_fp32', reason='metadata inference', error=str(exc)))
+                record['rejected'].append(dict(route=promoted_name, reason='metadata inference', error=str(exc)))
         from ._execution_plan import ExecutionPlans
         plans = ExecutionPlans()
         plan_sources = {}
@@ -825,6 +1011,11 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             if 'original' not in requested:
                 candidates.pop('original', None)
         wanted = requested if chosen is None else {chosen}
+        if on_p800 and (wanted is None or 'native_fp32_gelu' in wanted):
+            from ._p800_fp32_gelu import native_graph_candidate
+            native_gelu = native_graph_candidate(original)
+            if native_gelu is not None:
+                candidates['native_fp32_gelu'], record['candidate_regions']['native_fp32_gelu'] = native_gelu
         for name, graph in graphs:
             if wanted is not None:
                 related = {name}
@@ -832,8 +1023,8 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                     related.add(name[:-4]+'_packed_gemm2048')
                     if '_native_bias_mm' in name:
                         related.add(name[:-4]+'_grouped_proj2048')
-                if requested is not None and name == 'inductor_f06_fp32':
-                    related.add('inductor_f06_fp32_packed')
+                if name in ('inductor_f06_fp32', 'inductor_f06_fp32_attention'):
+                    related.add(name + '_packed')
                 if wanted.isdisjoint(related):
                     continue
             # Keep the 2 KiB graphs available as inputs for packed GEMM variants.
@@ -906,21 +1097,21 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                             record['candidate_regions'][grouped_name] = base_regions + regions
                     except Exception as exc:
                         record['rejected'].append(dict(route=grouped_name, reason='compile', error=str(exc)))
-            if name == 'inductor_f06_fp32' and (requested is None or 'inductor_f06_fp32_packed' in requested):
+            if name in ('inductor_f06_fp32','inductor_f06_fp32_attention') and (requested is None or name+'_packed' in requested):
                 # Hoist only parameter casts. Dynamo still guards the original
                 # model dtypes; this private callable receives guarded FP32 packs.
                 indices=[i for i,x in enumerate(example_inputs) if isinstance(x,torch.nn.Parameter)
                          and not x.requires_grad and x.dtype in (torch.float16,torch.bfloat16)]
                 if indices:
                     try:
-                        record['preparing'] = 'compile:inductor_f06_fp32_packed'
+                        packed_name=name+'_packed'
+                        record['preparing'] = 'compile:'+packed_name
                         from torch._guards import detect_fake_mode
                         mode=detect_fake_mode()
                         if mode is None:continue
                         with mode:
                             examples=[torch.empty_strided(x.shape,x.stride(),dtype=torch.float32,device=x.device)
                                       if i in indices else x for i,x in enumerate(example_inputs)]
-                        packed_name='inductor_f06_fp32_packed'
                         packed_graph=copy.deepcopy(graph)
                         # AOTAutograd re-executes the graph with these examples.
                         # Replace the input metadata, leaving intermediate
@@ -932,10 +1123,10 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                         refresh_graph_metadata(packed_graph, examples)
                         body=compile_fx(packed_graph,examples,config_patches=patches)
                         candidates[packed_name]=_ParameterPack(body,indices)
-                        record['candidate_regions'][packed_name]=linear+patterns
+                        record['candidate_regions'][packed_name]=record['candidate_regions'][name]
                         record['packed_parameters']=len(indices)
                     except Exception as exc:
-                        record['rejected'].append(dict(route='inductor_f06_fp32_packed',reason='compile',error=str(exc)))
+                        record['rejected'].append(dict(route=packed_name,reason='compile',error=str(exc)))
         if requested is not None:
             record['candidate_regions'] = {name: regions for name, regions in record['candidate_regions'].items()
                                            if name in requested}

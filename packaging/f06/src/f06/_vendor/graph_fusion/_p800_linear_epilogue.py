@@ -61,7 +61,10 @@ def _lower(x, weight, bias, gelu):
 
 def rewrite(gm):
     from ._model_inductor import _value
-    from ._source_precision import from_transformer_module
+    from ._p800_attention_route import allow_gelu_epilogue, allow_linear_epilogue
+
+    if not allow_linear_epilogue.get():
+        return []
 
     candidates = []
     requests = {}
@@ -99,12 +102,11 @@ def rewrite(gm):
         if min(shape) <= 0 or a.shape[-1] != k or b.shape[0] != n or _library() is None:
             continue
         user = next(iter(node.users)) if len(node.users) == 1 else None
-        gelu = (user is not None and user.op == 'call_function'
+        # SDNN can change the last bits across a stack of projections. Admit the
+        # joint writeback only inside a build checked against all public outputs.
+        gelu = (allow_gelu_epilogue.get() and user is not None and user.op == 'call_function'
                 and user.target == torch.ops.flagtree_p800.vendor_gelu.default
-                and user.args == (node, 'none') and not user.kwargs
-                # Preserve native FP32 GELU in the RoBERTa FFN. The bias-only
-                # matrix writeback remains eligible for the same runtime probe.
-                and not from_transformer_module(user, 'transformers.models.roberta.modeling_roberta.RobertaIntermediate'))
+                and user.args == (node, 'none') and not user.kwargs)
         keys = requests.setdefault(a.device, set())
         keys.add((*shape, False))
         if gelu:

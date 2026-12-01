@@ -23,6 +23,65 @@ def trace(model, args):
 
 
 class WholeGraphTests(unittest.TestCase):
+    def test_calibration_preserves_mutable_inputs_and_views(self):
+        from unittest.mock import patch
+        from triton.experimental.graph_fusion import _model_inductor as lowering
+
+        def normalize(mean, std, image):
+            return image.sub_(mean).div_(std)
+
+        graph = fx.symbolic_trace(normalize)
+        writes, state = lowering._calibration_writes(graph.graph)
+        self.assertIn(2, writes)
+        self.assertEqual(state, [])
+        image = torch.arange(12.0).reshape(3, 4).T
+        start = image.clone()
+        mean, std = torch.tensor(0.25), torch.tensor(0.5)
+        calls = []
+        def candidate(m, s, x):
+            calls.append(x.clone())
+            return normalize(m, s, x)
+        def measure(functions, inputs, *, before_call, **settings):
+            for _ in range(3):
+                before_call('normalized')
+                functions['normalized'](*inputs)
+            return {'normalized': [1.0, 1.0]}
+        log = dict(calibration_writable_inputs=writes, rejected=[], candidate_regions={})
+        choose = lowering._SelectGraph({'normalized': candidate}, normalize, dict(atol=0, rtol=0), log)
+        with torch.no_grad(), patch('triton.experimental.graph_fusion._resource_benchmark.paired_end_to_end', measure):
+            out = choose(mean, std, image)
+        self.assertIs(out, image)
+        self.assertEqual(len(calls), 5)
+        self.assertTrue(all(torch.equal(x, start) for x in calls))
+        torch.testing.assert_close(out, (start - mean) / std)
+
+        base = torch.randn(4, 8)
+        view = base[:, 1::2]
+        bound = torch.nn.Parameter(base, requires_grad=False)
+        unrelated = torch.randn(3)
+        owned = lowering._isolated_calibration_inputs((bound, view, view, unrelated), [1])
+        self.assertIs(owned[1], owned[2])
+        self.assertIs(owned[3], unrelated)
+        self.assertIsInstance(owned[0], torch.nn.Parameter)
+        self.assertFalse(torch._C._is_alias_of(owned[0], bound))
+        self.assertTrue(torch._C._is_alias_of(owned[0], owned[1]))
+        self.assertEqual(owned[1].stride(), view.stride())
+        self.assertEqual(owned[1].storage_offset(), view.storage_offset())
+        owned[1].zero_()
+        self.assertTrue(torch.equal(owned[0][:, 1::2], torch.zeros_like(view)))
+        self.assertFalse(torch.equal(view, owned[1]))
+
+    def test_calibration_finds_view_and_out_writes(self):
+        from triton.experimental.graph_fusion._model_inductor import _calibration_writes
+
+        for fn in (lambda a, b: a.view(-1).add_(b), lambda a, b: torch.add(b, b, out=a),
+                   lambda a, b: torch.ops.aten.add.out(b, b, out=a)):
+            writes, state = _calibration_writes(fx.symbolic_trace(fn).graph)
+            self.assertIn(0, writes)
+            self.assertEqual(state, [])
+        for fn in (lambda a, b: a.clone().add_(b), lambda a, b: a + b):
+            self.assertEqual(_calibration_writes(fx.symbolic_trace(fn).graph), ([], []))
+
     def test_outer_selector_compiles_only_requested_graph(self):
         from unittest.mock import patch
         from triton.experimental.graph_fusion._model_inductor import inductor_backend
@@ -674,6 +733,36 @@ def generated(in_ptr0,out_ptr0,xnumel,XBLOCK):
         for value,want in zip(actual,((a.float()+b.float()).sigmoid(),a.float()+b.float())):
             self.assertEqual(value.dtype,torch.float16)
             torch.testing.assert_close(value,want.half(),atol=0,rtol=0)
+
+    def test_promoted_attention_is_compared_with_the_original_fp32_candidate(self):
+        from unittest.mock import patch
+        from torch._subclasses.fake_tensor import FakeTensorMode
+        from triton.experimental.graph_fusion import _p800_inductor_gelu
+        from triton.experimental.graph_fusion._model_inductor import inductor_backend
+
+        def attention(q, k, v, mask):
+            scores = torch.matmul(q, k.transpose(-1, -2)) / 8.0
+            return torch.matmul(F.softmax(scores + mask, dim=-1), v)
+
+        names = ('inductor_f06_fp32', 'inductor_f06_fp32_attention')
+        with FakeTensorMode():
+            args = [torch.empty((2, 4, 41, 64), device='cuda', dtype=torch.float16) for _ in range(3)]
+            args.append(torch.empty((2, 1, 1, 41), device='cuda', dtype=torch.float16))
+            gm = trace(attention, args)
+            audit = []
+            backend = inductor_backend(tolerance={'atol': 3e-4, 'rtol': 3e-4}, audit=audit,
+                                       environment_key='promoted-attention', candidate_names=names)
+            with patch.object(_p800_inductor_gelu, '_on_p800', return_value=True), \
+                    patch('torch._inductor.lowering.make_fallback'), \
+                    patch('torch._inductor.compile_fx.compile_fx', side_effect=lambda graph, *a, **kw: graph.forward):
+                selected = backend(gm, args)
+            self.assertEqual(set(selected.candidates), set(names))
+            self.assertEqual(sum(r['kind'] == 'native_attention_scores' for r in
+                                 audit[-1]['candidate_regions'][names[1]]), 1)
+            for candidate in selected.candidates.values():
+                output = candidate(*args)
+                self.assertEqual(output.dtype, torch.float16)
+                self.assertEqual(tuple(output.shape), (2, 4, 41, 64))
 
     def test_fp32_reference_promotes_explicit_dtype(self):
         class Model(torch.nn.Module):

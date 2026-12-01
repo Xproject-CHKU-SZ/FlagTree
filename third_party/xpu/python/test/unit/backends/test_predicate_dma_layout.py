@@ -48,3 +48,42 @@ module {{
     load, = (line for line in ir if '"triton_xpu.load"' in line)
     assert f"fixedStride = {expected_stride} : si32" in transfer
     assert f"stride = {expected_stride} : si32" in load
+
+
+@pytest.mark.parametrize("mask_zero", [False, True])
+@pytest.mark.parametrize("has_mask", [False, True])
+def test_kl3_tensor_predicate_survives_transfer_creation(tmp_path, mask_zero, has_mask):
+    encoding = "#triton_xpu.cluster<{sizePerCore = [16], coresPerGroup = [1], groupsPerCluster = [1], order = [0]}>"
+    ptr = "tensor<16x!tt.ptr<f32>, #cluster>"
+    pred = "tensor<16xi1, #cluster>"
+    val = "tensor<16xf32, #cluster>"
+    args = "%src, %pred, %fill" if has_mask else "%src"
+    types = f"{ptr}, {pred}, {val}" if has_mask else ptr
+    source = f"""
+#cluster = {encoding}
+module {{
+  tt.func @gather(%src: {ptr}, %pred: {pred}, %fill: {val}) -> {val} {{
+    %result = "triton_xpu.load"({args}) <{{
+        SVOpt = false, bf16Tofp32Unordered = false, isDiscrete = false,
+        operandSegmentSizes = array<i32: 1, {int(has_mask)}, {int(has_mask)}, 0>,
+        stride = 1 : si32, syncMode = 1 : i32, tensorColSize = -1 : si32
+    }}> : ({types}) -> {val}
+    tt.return %result : {val}
+  }}
+}}
+"""
+    path = tmp_path / "input.mlir"
+    path.write_text(source)
+    ctx = lib.ir.context()
+    lib.ir.load_dialects(ctx)
+    lib.xpu.load_dialects(ctx)
+    mod = lib.ir.parse_mlir_module(str(path), ctx)
+    pm = lib.ir.pass_manager(ctx)
+    lib.xpu.passes.ttxpuir.add_tritonxpu_gm2lm_pass(pm, 3, False, False, mask_zero)
+    pm.run(mod, "test")
+    transfer, = (l for l in str(mod).splitlines() if '"triton_xpu.gm2lm' in l)
+    load, = (l for l in str(mod).splitlines() if '"triton_xpu.load"' in l)
+    expected = "gm2lm_mask" if mask_zero and not has_mask else "gm2lm"
+    assert f'"triton_xpu.{expected}"' in transfer
+    if has_mask:
+        assert "array<i32: 1, 1, 1, 0>" in transfer and "array<i32: 1, 1, 1, 0>" in load

@@ -189,15 +189,24 @@ def partition_backend(*, tolerance, environment_key, audit):
 
 
 def compile_model(model, *, tolerance=None, environment_key='f06-model-v1',
-                  audit=None, fullgraph=False, dynamic=False, vendor_capture=True,
+                  audit=None, fullgraph=False, dynamic=False, vendor_capture=True, frozen=False,
                   precision_policy='fp32_reference', precision_options=None,
                   resource_policy='auto', graph_choice=None,
                   _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None):
-    """Capture an inference model with Dynamo and select a route for each FX graph."""
+    """Capture an inference model and select a route for each FX graph.
+
+    frozen=True allows a private module structure for inference-only Python
+    GELU calls after graph breaks. Keep parameter bindings fixed for its lifetime.
+    """
     if model.training:
         raise ValueError('F06 whole-model compilation requires model.eval()')
     if dynamic is not False:
         raise ValueError('F06 model regions currently require static Dynamo guards')
+    if frozen and not fullgraph:
+        from ._p800_fp32_gelu import frozen_gelu_candidate
+        candidate = frozen_gelu_candidate(model, model)
+        if candidate is not None:
+            model, _ = candidate
     records = [] if audit is None else audit
     capture = enable_vendor_capture() if vendor_capture else 'disabled'
     if tolerance is None:

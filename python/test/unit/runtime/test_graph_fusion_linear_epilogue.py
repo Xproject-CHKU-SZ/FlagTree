@@ -10,13 +10,18 @@ from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
 from triton.experimental.graph_fusion import _p800_model_layernorm  # registers vendor_gelu
 from triton.experimental.graph_fusion import _p800_linear_epilogue as epilogue
 from triton.experimental.graph_fusion import _p800_linear_capability as capability
+from triton.experimental.graph_fusion._p800_attention_route import allow_gelu_epilogue
 
 
 @contextmanager
-def accepted(check=lambda key: True):
+def accepted(check=lambda key: True, *, public_validation=True):
     with patch.object(epilogue, '_library', return_value=object()), patch.object(
             epilogue, 'supported_epilogues', side_effect=lambda device, keys: {key for key in keys if check(key)}) as probe:
-        yield probe
+        token = allow_gelu_epilogue.set(public_validation)
+        try:
+            yield probe
+        finally:
+            allow_gelu_epilogue.reset(token)
 
 
 class LinearEpilogueTest(unittest.TestCase):
@@ -42,29 +47,41 @@ class LinearEpilogueTest(unittest.TestCase):
         graph.output((linear, gelu) if also_return_linear else gelu)
         return fx.GraphModule({}, graph)
 
-    def test_roberta_keeps_matrix_bias_and_native_gelu(self):
-        gm = self.graph()
-        gelu = next(n for n in gm.graph.nodes if n.target == torch.ops.flagtree_p800.vendor_gelu.default)
-        gelu.meta['nn_module_stack'] = {'ffn': ('intermediate', 'transformers.models.roberta.modeling_roberta.RobertaIntermediate')}
-        with accepted():
-            region, = epilogue.rewrite(gm)
-        self.assertEqual(region['epilogue'], 'bias')
-        self.assertEqual(gelu.args[0].target, torch.ops.flagtree_p800.linear_epilogue.default)
-        self.assertFalse(gelu.args[0].args[-1])
+    def test_unvalidated_projection_preserves_exact_gelu_for_any_module(self):
+        for owner in (None, 'transformers.models.roberta.modeling_roberta.RobertaIntermediate',
+                      'transformers.models.bert.modeling_bert.BertIntermediate'):
+            with self.subTest(owner=owner):
+                gm = self.graph()
+                gelu = next(n for n in gm.graph.nodes if n.target == torch.ops.flagtree_p800.vendor_gelu.default)
+                if owner:
+                    gelu.meta['nn_module_stack'] = {'ffn': ('intermediate', owner)}
+                with accepted(public_validation=False) as probe:
+                    region, = epilogue.rewrite(gm)
+                probe.assert_called_once_with(torch.device('cuda:0'), {(540, 384, 1536, False)})
+                self.assertEqual(region['epilogue'], 'bias')
+                self.assertEqual(gelu.args[0].target, torch.ops.flagtree_p800.linear_epilogue.default)
+                self.assertFalse(gelu.args[0].args[-1])
 
-    def test_encoder_attention_preserves_fp32_softmax_only(self):
+    def test_encoder_softmax_uses_score_producer_and_dtype(self):
         from triton.experimental.graph_fusion._p800_model_schedule import preserve_short_softmax
         owner = 'transformers.models.distilbert.modeling_distilbert.MultiHeadSelfAttention'
-        for family, dtype, kwargs, expected in [
-                (owner, torch.float32, {'dim': -1}, True),
-                ('other.Attention', torch.float32, {'dim': -1}, False),
-                (owner, torch.float16, {'dim': -1}, False),
-                (owner, torch.float32, {'dim': -1, 'dtype': torch.float64}, False)]:
-            with self.subTest(family=family, dtype=dtype, kwargs=kwargs):
+        for family, masked_qk, dtype, kwargs, expected in [
+                (owner, True, torch.float32, {'dim': -1}, True),
+                ('other.Attention', True, torch.float32, {'dim': -1}, True),
+                (owner, False, torch.float32, {'dim': -1}, False),
+                (owner, True, torch.float16, {'dim': -1}, False),
+                (owner, True, torch.float32, {'dim': -1, 'dtype': torch.float64}, False)]:
+            with self.subTest(family=family, masked_qk=masked_qk, dtype=dtype, kwargs=kwargs):
                 g = fx.Graph()
-                x = g.placeholder('scores')
-                x.meta['val'] = FakeTensor(FakeTensorMode(), torch.empty((2, 4, 130, 130), device='meta', dtype=dtype), torch.device('cuda:0'))
-                node = g.call_function(torch.nn.functional.softmax, (x,), kwargs)
+                if masked_qk:
+                    q, k, mask = [g.placeholder(name) for name in ('q', 'k', 'mask')]
+                    qk = g.call_function(torch.matmul, (q, k))
+                    scores = g.call_method('masked_fill', (qk, mask, float('-inf')))
+                else:
+                    scores = g.placeholder('scores')
+                meta = torch.empty((2, 4, 130, 130), device='meta', dtype=dtype)
+                scores.meta['val'] = FakeTensor(FakeTensorMode(), meta, torch.device('cuda:0'))
+                node = g.call_function(torch.nn.functional.softmax, (scores,), kwargs)
                 node.meta['nn_module_stack'] = {'attention': ('attention', family)}
                 g.output(node)
                 gm = fx.GraphModule({}, g)
@@ -140,7 +157,7 @@ class LinearEpilogueTest(unittest.TestCase):
                 epilogue, '_library', return_value=object()):
             self.assertEqual(epilogue.rewrite(gm), [])
             self.assertEqual(gm.code, original)
-            self.assertEqual(len(capability._cache), 2)
+            self.assertEqual(len(capability._cache), 1)
             self.assertFalse(any(capability._cache.values()))
 
     def test_cache_includes_epilogue_and_device_and_records_failed_probe(self):
@@ -183,6 +200,101 @@ class LinearEpilogueTest(unittest.TestCase):
         self.assertEqual(record['epilogue'], 'gelu_bias')
         x, rhs, b = torch.randn(4, 8), torch.randn(12, 8).t(), torch.randn(12)
         torch.testing.assert_close(gm(x, rhs, b), torch.nn.functional.gelu(torch.addmm(b, x, rhs)))
+
+    def test_public_gelu_rejection_preserves_bias_epilogue_and_attention(self):
+        from triton.experimental.graph_fusion._p800_attention_route import calibrate, _validation, allow_gelu_epilogue
+        for attention_error in (False, True):
+            with self.subTest(attention_error=attention_error):
+                audit, history, attempts = [], [], []
+                def build():
+                    mode, gelu = _validation.get(), allow_gelu_epilogue.get()
+                    attempts.append((mode, gelu))
+                    audit.append({'layout_regions': [{'kind': 'sdnn_linear_epilogue',
+                                                       'epilogue': 'gelu_bias' if gelu else 'bias'}],
+                                  'fp32_compute_regions': [{'kind': 'attention_route', 'decision':
+                                      'original_fused' if mode == 'public' else 'explicit'}]})
+                    return lambda value: value + int(gelu or (attention_error and mode == 'public'))
+                call = calibrate(build, 1, lambda x: self.assertEqual(x, 1), lambda: None, audit, history)
+                self.assertEqual(call(3), 3)
+                self.assertEqual(attempts, [('public', True), ('public', False)] +
+                                 ([('explicit', False)] if attention_error else []))
+                self.assertEqual(history[0]['reason'], 'sdnn_gelu_public_fp32')
+                self.assertEqual(audit[0]['layout_regions'][0]['epilogue'], 'bias')
+                self.assertFalse(allow_gelu_epilogue.get())
+                self.assertEqual(_validation.get(), 'segment')
+
+    def test_public_matrix_retry_uses_measured_layout_and_restores_primary_epilogue(self):
+        from triton.experimental.graph_fusion._p800_attention_route import calibrate, allow_gelu_epilogue
+        from triton.experimental.graph_fusion._p800_gemm_candidates import public_matrix_choice
+        audit, history, attempts = [], [], []
+        def build():
+            choice, fused = public_matrix_choice.get(), allow_gelu_epilogue.get()
+            attempts.append((choice, fused))
+            audit.append({'layout_regions': [{'kind':'sdnn_linear_epilogue', 'epilogue':'gelu_bias' if fused else 'bias'}],
+                          'matrix_candidates': [dict(event='measured_matrix_alternative', operator='mm',
+                                                     inputs=inputs, alternative=kernel, extra_ms=cost)
+                                                for inputs, kernel, cost in [('a','tile_a',0.7),('b','tile_b',0.2)]]})
+            return lambda _: choice
+        target = ('mm', 'b', 'tile_b')
+        selected = calibrate(build, 0, lambda value:self.assertEqual(value,target), lambda:None, audit, history)
+        self.assertEqual(selected(0), target)
+        self.assertEqual(attempts, [((),True), ((),False), (target,True)])
+        self.assertEqual([h['reason'] for h in history], ['sdnn_gelu_public_fp32','measured_matrix_public_fp32'])
+        self.assertIsNone(public_matrix_choice.get())
+        # Every measured choice can still be wrong. The original validator
+        # must reject, release its context, and terminate the finite search.
+        attempts.clear()
+        audit.clear()
+        with self.assertRaises(AssertionError):
+            calibrate(build, 0, lambda value:self.assertEqual(value,'unavailable'), lambda:None, audit, [])
+        self.assertEqual(len(attempts),7)
+        self.assertIsNone(public_matrix_choice.get())
+
+    def test_public_bias_only_rejection_restores_linear_candidates(self):
+        from triton.experimental.graph_fusion._p800_attention_route import (
+            allow_gelu_epilogue, allow_linear_epilogue, calibrate)
+        attempts, audit, history = [], [], []
+
+        def build():
+            linear, gelu = allow_linear_epilogue.get(), allow_gelu_epilogue.get()
+            attempts.append((linear, gelu))
+            regions = [{'kind': 'sdnn_linear_epilogue', 'epilogue': 'gelu_bias' if gelu else 'bias'}] if linear else []
+            audit.append({'layout_regions': regions})
+            if not linear:
+                self.assertEqual(epilogue.rewrite(None), [])
+            return lambda value: value + int(linear)
+
+        chosen = calibrate(build, 0, lambda x: self.assertEqual(x, 0), lambda: None, audit, history)
+        self.assertEqual(chosen(4), 4)
+        self.assertEqual(attempts, [(True, True), (True, False), (False, False)])
+        self.assertEqual([h['reason'] for h in history], ['sdnn_gelu_public_fp32', 'sdnn_linear_public_fp32'])
+        self.assertTrue(allow_linear_epilogue.get())
+        self.assertFalse(allow_gelu_epilogue.get())
+
+    def test_matrix_retry_requires_two_measured_reduction_paths(self):
+        from triton.experimental.graph_fusion._p800_gemm_candidates import _measured_alternative
+        class Native:
+            def hash_key(self): return 'vendor'
+        class Tile:
+            def hash_key(self): return 'tile'
+        native, tile=Native(), Tile()
+        for timings in ({native:0.0,tile:1.0},{native:1.,tile:float('inf')},{tile:0.5}):
+            self.assertIsNone(_measured_alternative(timings,Native,Tile))
+        self.assertEqual(_measured_alternative({native:1.,tile:1.5},Native,Tile),('vendor','tile',0.5))
+        self.assertEqual(_measured_alternative({native:1.5,tile:1.},Native,Tile),('tile','vendor',0.5))
+
+    def test_public_gelu_success_and_unrelated_failure(self):
+        from triton.experimental.graph_fusion._p800_attention_route import calibrate, allow_gelu_epilogue
+        audit, history, builds = [], [], []
+        def build():
+            builds.append(allow_gelu_epilogue.get())
+            return lambda value: value
+        self.assertIs(calibrate(build, 1, lambda _: None, lambda: None, audit, history)(True), True)
+        with self.assertRaises(AssertionError):
+            calibrate(build, 1, lambda x: self.assertEqual(x, 0), lambda: None, audit, history)
+        self.assertEqual(builds, [True, True])
+        self.assertEqual(history, [])
+        self.assertFalse(allow_gelu_epilogue.get())
 
 
 if __name__ == '__main__':

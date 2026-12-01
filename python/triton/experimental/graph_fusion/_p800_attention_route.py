@@ -6,13 +6,15 @@ from functools import wraps
 from threading import Lock
 
 import torch
-import torch.nn.functional as F
 
 from ._model_inductor import _is_call, _value, expose_linear
-from ._p800_attention_layout import _fp32, _matmul, _scores
+from ._p800_attention_layout import _fp32, _matmul, _scores, probability_users
+from ._p800_softmax_schema import softmax_args
 
 # The outer model can supply a stricter public-output oracle than a graph return.
 _validation = ContextVar('f06_attention_validation', default='segment')
+allow_gelu_epilogue = ContextVar('f06_validated_gelu_epilogue', default=False)
+allow_linear_epilogue = ContextVar('f06_linear_epilogue', default=True)
 
 
 @torch.library.custom_op('flagtree_p800::attention_route_probe', mutates_args=())
@@ -28,20 +30,17 @@ def _fake_marker(x, site):
 def _sites(graph):
     sites = []
     for soft in graph.nodes:
-        if not _is_call(soft, (torch.softmax, F.softmax)) or not soft.args:
+        args = softmax_args(soft)
+        if args is None or args[1] not in (-1, 3):
             continue
-        score = soft.args[0]
+        score = args[0]
         v = _fp32(score)
         masked = ((getattr(score, 'op', None) == 'call_method' and score.target == 'masked_fill')
                   or _is_call(score, (torch.masked_fill, torch.ops.aten.masked_fill.Tensor,
                                        torch.ops.aten.masked_fill.Scalar)))
         if v is None or v.ndim != 4 or not (_scores(soft) or (masked and _matmul(score.args[0]))):
             continue
-        probs = soft
-        users = list(soft.users)
-        if len(users) == 1 and _is_call(users[0], (F.dropout, torch.dropout, torch.ops.aten.dropout.default)):
-            probs = users[0]
-            users = list(probs.users)
+        probs, users = probability_users(soft)
         product = users[0] if len(users) == 1 and _matmul(users[0]) and users[0].args[0] is probs else None
         sites.append((soft, product))
     return sites
@@ -66,9 +65,11 @@ def _fused_producer(node):
 def choose(gm, examples):
     from torch._inductor.compile_fx import compile_fx
     sites = _sites(gm.graph)
-    rows = {soft.name: dict(node=soft.name, kind='attention_route',
-                            shape=list(_value(soft.args[0]).shape), stride=list(_value(soft.args[0]).stride()),
-                            decision='explicit') for soft, _ in sites}
+    rows = {}
+    for soft, _ in sites:
+        score = _value(softmax_args(soft)[0])
+        rows[soft.name] = dict(node=soft.name, kind='attention_route', shape=list(score.shape),
+                               stride=list(score.stride()), decision='explicit')
     if _validation.get() == 'explicit' or not any(p is not None for _,p in sites):
         return rows
     probe = copy.deepcopy(gm)
@@ -120,9 +121,17 @@ def has_fusion(records):
 
 
 def calibrate(build, inputs, validate, sync, audit, history):
-    """Admit the compiled public output or retry with the explicit score route."""
-    for mode in ('public', 'explicit'):
+    """Select a compiled route against the caller's complete-output reference."""
+    from ._p800_gemm_candidates import next_matrix_choice, public_matrix_choice
+    matrix = ()
+    tried = set()
+    mode, fused_gelu = 'public', True
+    linear_epilogue = True
+    while True:
         token = _validation.set(mode)
+        gelu_token = allow_gelu_epilogue.set(fused_gelu)
+        linear_token = allow_linear_epilogue.set(linear_epilogue)
+        matrix_token = public_matrix_choice.set(matrix)
         try:
             call = build()
             output = call(inputs)
@@ -130,15 +139,43 @@ def calibrate(build, inputs, validate, sync, audit, history):
             try:
                 validate(output)
             except AssertionError as error:
-                rows = [r for graph in audit for r in graph.get('fp32_compute_regions', ())]
-                if mode != 'public' or not has_fusion(rows):
-                    raise
-                history.append(dict(reason='public_fp32', error=str(error)[:1000],
-                                    sites=[r for r in rows if r.get('kind') == 'attention_route']))
+                projections = [r for graph in audit for r in graph.get('layout_regions', ())
+                               if r.get('kind') == 'sdnn_linear_epilogue']
+                gelu_sites = [r for r in projections if r.get('epilogue') == 'gelu_bias']
+                sites = [r for graph in audit for r in graph.get('fp32_compute_regions', ())
+                         if r.get('kind') == 'attention_route']
+                if fused_gelu and gelu_sites:
+                    reason, rejected = 'sdnn_gelu_public_fp32', gelu_sites
+                    fused_gelu = False
+                elif mode == 'public' and has_fusion(sites):
+                    reason, rejected = 'public_fp32', sites
+                    mode = 'explicit'
+                else:
+                    alternate = next_matrix_choice(audit, tried)
+                    if alternate is not None:
+                        tried.add(alternate)
+                        matrix = alternate
+                        mode, fused_gelu = 'public', linear_epilogue
+                        op, inputs_key, choice = alternate
+                        reason = 'measured_matrix_public_fp32'
+                        rejected = [dict(operator=op, inputs=inputs_key, next_choice=choice)]
+                    elif linear_epilogue and projections:
+                        # After splitting GELU, SDNN bias-only projections can
+                        # still miss the public tolerance. Restore the original
+                        # linear operators and their ordinary measured choices.
+                        linear_epilogue, fused_gelu = False, False
+                        mode, matrix = 'public', ()
+                        reason, rejected = 'sdnn_linear_public_fp32', projections
+                    else:
+                        raise
+                history.append(dict(reason=reason, error=str(error)[:1000], sites=rejected))
                 audit.clear()
-                continue
-            return call
+            else:
+                return call
         finally:
+            public_matrix_choice.reset(matrix_token)
+            allow_linear_epilogue.reset(linear_token)
+            allow_gelu_epilogue.reset(gelu_token)
             _validation.reset(token)
 
 
