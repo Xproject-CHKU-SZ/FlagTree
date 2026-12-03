@@ -101,9 +101,26 @@ def _standardized_linear(node):
     return None
 
 
+LABELS = 'standardized_linear_sigmoid_labels'
+
+
+def _probability_and_label(node):
+    if not (_call(node, operator.ge) or _call(node, torch.ge, 'ge')
+            or _call(node, torch.ops.aten.ge.Scalar)):
+        return None
+    comparison = _bind(node, ('input', 'other'))
+    if not comparison or type(comparison['other']) is not float or comparison['other'] != 0.5:
+        return None
+    score = _standardized_linear(comparison['input'])
+    if score:
+        return Match(LABELS, (*score.nodes, node), score.inputs)
+    return None
+
+
+LABEL_TEMPLATE = FusionTemplate(LABELS, 1, 121, _probability_and_label)
 TEMPLATES = (FusionTemplate('masked_pool_l2', 1, 120, _masked_pool),
              FusionTemplate('standardized_linear_sigmoid', 1, 120, _standardized_linear))
-NAMES = frozenset(t.template_id for t in TEMPLATES)
+NAMES = frozenset(t.template_id for t in (*TEMPLATES, LABEL_TEMPLATE))
 
 
 def eligible(kind, args):
@@ -120,12 +137,21 @@ def eligible(kind, args):
             and mean.shape == scale.shape == (x.shape[1],) and b.shape == (w.shape[0],))
 
 
-def bind(kind, operands, args, options, record):
+def bind(kind, operands, args, options, record, *, resource='cluster', result_order=None):
     import triton
     from ._p800_scoring_kernels import masked_pool_l2, standardized_linear_sigmoid
     from ._resource_codegen import _record_binary
 
-    if kind == 'masked_pool_l2':
+    if kind == LABELS:
+        from ._p800_scoring_kernels import standardized_mma_probability_labels
+        x, _, _, w, _ = (args[i] for i in operands)
+        batch, width = x.shape
+        classes = w.shape[0]
+        shape = (batch, classes)
+        constants = (batch, width, classes, max(16, triton.next_power_of_2(width)),
+                     max(16, triton.next_power_of_2(classes)))
+        launch = standardized_mma_probability_labels[(triton.cdiv(batch, 16),)]
+    elif kind == 'masked_pool_l2':
         x, _ = (args[i] for i in operands)
         batch, tokens, hidden = x.shape
         launch = masked_pool_l2[(batch,)]
@@ -140,15 +166,30 @@ def bind(kind, operands, args, options, record):
         constants = (width, classes, triton.next_power_of_2(width), triton.next_power_of_2(classes))
         shape = (batch, classes)
 
-    record.update(kernel_count=1, template=kind, constants=constants, call_boundary='guarded_triton_row_kernel')
+    launch_options = dict(num_warps=4, num_stages=1, enable_fp_fusion=False)
+    if resource == 'sdnn':
+        if kind not in ('standardized_linear_sigmoid', LABELS):
+            raise ValueError('SDNN scoring requires a standardized linear region')
+        launch_options['resource_kind'] = 'sdnn'
+        if kind != LABELS:
+            launch_options['SDNN'] = True
+    record.update(kernel_count=1, template=kind, constants=constants,
+                  call_boundary='guarded_triton_mma_kernel' if kind == LABELS else 'guarded_triton_row_kernel')
 
     def call(*values):
         inputs = tuple(values[i] for i in operands)
         with torch.cuda.device(inputs[0].device):
             output = inputs[0].new_empty(shape)
-            binary = launch(*inputs, output, *constants, num_warps=4, num_stages=1, enable_fp_fusion=False)
+            if kind == LABELS:
+                labels = inputs[0].new_empty(shape, dtype=torch.uint8)
+                binary = launch(*inputs, output, labels, *constants, **launch_options)
+                results = (output, labels.view(torch.bool))
+                outputs = tuple(results[i] for i in result_order)
+            else:
+                binary = launch(*inputs, output, *constants, **launch_options)
+                outputs = (output,)
         if 'binary_evidence' not in record:
-            record['binary_evidence'] = [_record_binary(binary, 'cluster')]
+            record['binary_evidence'] = [_record_binary(binary, resource)]
             record['state'] = 'compiled'
-        return (output,)
+        return outputs
     return call

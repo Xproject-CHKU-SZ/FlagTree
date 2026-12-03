@@ -98,20 +98,24 @@ def test_segmented_dma_preserves_gaps_and_predicates(dtype, mode, contiguous):
 
 @triton.jit
 def _transpose_rows_masked(src, dst, n, TOKENS: tl.constexpr, HEADS: tl.constexpr,
-                           WIDTH: tl.constexpr, HOLES: tl.constexpr, BLOCK: tl.constexpr):
+                           WIDTH: tl.constexpr, HOLES: tl.constexpr, BLOCK: tl.constexpr,
+                           UNMASKED: tl.constexpr = False):
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     token = i // WIDTH % TOKENS
     head = i // (TOKENS * WIDTH) % HEADS
     batch = i // (TOKENS * HEADS * WIDTH)
     offset = ((batch * TOKENS + token) * HEADS + head) * WIDTH + i % WIDTH
-    active = i < n
-    read = active
-    write = active
-    if HOLES:
-        read = active & (i % 7 != 3)
-        write = active & (i % 11 != 5)
-    value = tl.load(src + offset, read, other=-123.)
-    tl.store(dst + i, value, write)
+    if UNMASKED:
+        tl.store(dst + i, tl.load(src + offset))
+    else:
+        active = i < n
+        read = active
+        write = active
+        if HOLES:
+            read = active & (i % 7 != 3)
+            write = active & (i % 11 != 5)
+        value = tl.load(src + offset, read, other=-123.)
+        tl.store(dst + i, value, write)
 
 
 @pytest.mark.parametrize('tokens,heads,width', [(41, 12, 64), (19, 5, 32)])
@@ -153,6 +157,55 @@ def test_masked_transpose_coalesces_subrows(tokens, heads, width, holes, buffer_
     if not holes:
         assert packet_bytes == buffer_bytes
     assert [int(size) for size in sizes if int(size) > 4] == [width * 4] * (packet_bytes // (4 * width))
+
+
+@pytest.mark.parametrize('tokens,heads,width', [(40, 12, 64), (24, 5, 32)])
+@pytest.mark.parametrize('buffer_bytes', [1024, 2048])
+def test_unmasked_transpose_preserves_row_hint(tokens, heads, width, buffer_bytes):
+    import math
+    import re
+
+    block = 32768
+    elements = math.lcm(block, tokens * heads * width)
+    source = torch.arange(elements, dtype=torch.float32).reshape(-1, tokens, heads, width)
+    out = torch.full((elements + 128,), -77., dtype=torch.float32, device='cuda')
+    kernel = _transpose_rows_masked[(elements // block,)](
+        source.cuda(), out[64:], elements, tokens, heads, width, False, block,
+        UNMASKED=True, is_sdnn=False, buffer_size_limit=buffer_bytes)
+    expected = torch.full((elements + 128,), -77., dtype=torch.float32)
+    expected[64:-64] = source.transpose(1, 2).flatten()
+    assert torch.equal(out.cpu(), expected)
+    assert width * source.element_size() <= kernel.metadata.buffer_size_limit <= buffer_bytes
+    loads = re.findall(r'call void @llvm\.xpu\.gm2lm_v3\([^\n]*?, i32 (\d+)\)', kernel.asm['llir'])
+    row_bytes = width * source.element_size()
+    assert loads.count(str(row_bytes)) == kernel.metadata.buffer_size_limit // row_bytes
+    assert loads.count(str(source.element_size())) <= 1
+
+
+@triton.jit
+def _shifted_unmasked_rows(src, dst, delta, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
+    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK) + tl.load(delta)
+    offset = (i // WIDTH % 4) * (2 * WIDTH) + i % WIDTH
+    tl.store(dst + tl.program_id(0) * BLOCK + tl.arange(0, BLOCK), tl.load(src + offset))
+
+
+def test_unmasked_rows_signed_and_wrapping_indices():
+    width, block, center = 32, 32768, 256
+    host = torch.arange(2 * center, dtype=torch.float32)
+    src = host.cuda()
+    base = torch.arange(block, dtype=torch.int32)
+    for shift in (0, 1, -1, -width, 2**31 - width):
+        delta = torch.tensor(shift, device='cuda', dtype=torch.int32)
+        dst = torch.full((block + 2,), -1., device='cuda')
+        _shifted_unmasked_rows[(1,)](src[center:], dst[1:], delta, width, block,
+                                     num_warps=4, num_stages=1, is_sdnn=False,
+                                     buffer_size_limit=1024)
+        i = base + shift
+        rows = torch.fmod(torch.div(i, width, rounding_mode='trunc'), 4)
+        expected = host[center + rows * (2 * width) + torch.fmod(i, width)]
+        got = dst.cpu()
+        assert torch.equal(got[1:-1], expected)
+        assert got[0] == got[-1] == -1
 
 
 @triton.jit
@@ -327,3 +380,35 @@ def test_gather_continuity_probe(buffer_bytes):
             expected = torch.full_like(out, -777., device='cpu')
             expected[pad:pad + n] = src[center + i[:n] * stride]
             assert torch.equal(out.cpu(), expected)
+
+
+@triton.jit
+def pitched_product(a, packed, dst, limit, WIDTH: tl.constexpr, PITCH: tl.constexpr,
+                    BLOCK: tl.constexpr, HOLES: tl.constexpr):
+    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    valid = i < limit
+    if HOLES:
+        valid &= (i % 13 != 0)
+    row = i // WIDTH
+    col = i % WIDTH
+    x = tl.load(a + i, valid, other=0.)
+    y = tl.load(packed + PITCH * row + (PITCH-WIDTH) + col, valid, other=0.)
+    tl.store(dst + i, x*y, valid)
+
+
+@pytest.mark.parametrize('width,pitch', [(320, 640), (448, 576)])
+@pytest.mark.parametrize('holes', [False, True])
+def test_prefix_and_segmented_pitched_product(width, pitch, holes):
+    rows, block, guard = 9, 256, 41
+    limit = rows * width - 37
+    x = (torch.arange(rows * width).float() % 29 - 13) / 8
+    packed = (torch.arange(rows * pitch).float() % 41 - 20) / 16
+    i = torch.arange(limit)
+    valid = (i % 13 != 0) if holes else torch.ones_like(i, dtype=torch.bool)
+    expected = torch.full((rows*width + 2*guard,), -921.)
+    logical = i[valid]
+    expected[guard + logical] = x[logical] * packed[pitch*(logical//width) + pitch-width + logical%width]
+    dst = torch.full_like(expected, -921., device='cuda')
+    pitched_product[(triton.cdiv(limit,block),)](x.cuda(),packed.cuda(),dst[guard:],limit,width,pitch,block,holes,
+                                                num_warps=8,num_stages=1,is_sdnn=False)
+    torch.testing.assert_close(dst.cpu(), expected, rtol=0, atol=0)

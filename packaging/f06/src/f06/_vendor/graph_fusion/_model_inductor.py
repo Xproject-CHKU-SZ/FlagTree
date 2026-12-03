@@ -346,7 +346,7 @@ class _ParameterPack:
             return self.fn(*values)
 
 
-def _calibration_writes(graph):
+def _calibration_writes(graph, *, recognize_fresh_add=False):
     """Find candidate writes that can reach a lifted input or module state."""
     from torch.utils._pytree import tree_leaves
     from ._inference import _mutation_reason
@@ -377,6 +377,11 @@ def _calibration_writes(graph):
             indices.add(placeholders[node])
         elif node.op == 'get_attr':
             state.add(str(node.target))
+        elif (recognize_fresh_add and node.op == 'call_function' and node.target is operator.add
+              and isinstance(_value(node), torch.Tensor)):
+            # Tensor + tensor allocates a new output. An in-place add on
+            # this fresh buffer cannot write its operands' storages.
+            continue
         elif not (node.op == 'call_method' and node.target == 'clone' or
                   node.op == 'call_function' and node.target == torch.clone):
             schema = getattr(node.target, '_schema', None)
@@ -532,6 +537,11 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         on_p800 = any(isinstance(x, torch.Tensor) and x.device.type == 'cuda' and _on_p800(x.device)
                        for x in example_inputs)
         if on_p800:
+            from functools import partial
+            from torch._inductor.compile_fx import compile_fx_inner
+            from ._p800_broadcast_trig import with_broadcast_trig
+            from ._p800_projection_residual import with_projection_residual
+            compile_fx = partial(compile_fx, inner_compile=with_projection_residual(with_broadcast_trig(compile_fx_inner)))
             make_fallback(torch.ops.aten.embedding.default, warn=False)
             make_fallback(torch.ops.aten.index.Tensor, warn=False)
             # Indexed writes also emit bounds checks that require __assert_fail.
@@ -1140,4 +1150,10 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             return _SelectGraph(replay_candidates, reference, tolerance, record, cache_path=cache_path,
                                 retry=lambda: backend(gm, example_inputs, retry_record=record))
         return _SelectGraph(candidates, reference, tolerance, record, deferred, cache_path=cache_path)
-    return backend
+    def select_activation(graph, examples):
+        prepared = backend(graph, examples)
+        if not any(isinstance(x,torch.Tensor) and x.device.type=='cuda' for x in examples):
+            return prepared
+        from ._p800_gelu_plan import select_on_graph
+        return select_on_graph(prepared, graph, audit[-1] if audit else {})
+    return select_activation

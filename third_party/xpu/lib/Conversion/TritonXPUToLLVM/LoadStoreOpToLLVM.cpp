@@ -540,8 +540,8 @@ struct LoadStoreConversionBase {
     return 0;
   }
 
-  // A mask can make offsetState unknown while leaving OffsetAnalysis's
-  // locally continuous row length intact. Use it to propose packet boundaries;
+  // A row can remain locally contiguous with an unknown pitch or a mask.
+  // Use the surviving row length to propose packet boundaries;
   // emitExactMaskedTransfer still checks both pointer views and the predicate.
   unsigned getMaskedDMARun(Value ptr, int64_t rowLen, size_t packetSize) const {
     unsigned axisRun = getContiguity(ptr);
@@ -638,22 +638,10 @@ struct LoadStoreConversionBase {
     return values[value] = result;
   }
 
-  // Match the *actual* lowered predicate lanes, including their order. A
-  // splatted RHS at tensor level guarantees a common bound. Intervals which
-  // wrap or start at a negative index are handled by the original predicates.
-  static bool consecutiveMaskIndices(ArrayRef<Value> mask, LLVM::ICmpOp pred,
-                                     Value &first, Value &last) {
-    Value bound = resolveDMAValue(pred.getRhs());
-    auto constantBound = constantDMAIndex(bound);
+  static bool consecutiveI32Lanes(ArrayRef<Value> lanes) {
     DMAIndexForm base;
-    for (auto [i, lane] : llvm::enumerate(mask)) {
-      auto cmp = resolveDMAValue(lane).getDefiningOp<LLVM::ICmpOp>();
-      if (!cmp || cmp.getPredicate() != pred.getPredicate())
-        return false;
-      Value rhs = resolveDMAValue(cmp.getRhs());
-      if (rhs != bound && (!constantBound || constantDMAIndex(rhs) != constantBound))
-        return false;
-      Value index = resolveDMAValue(cmp.getLhs());
+    for (auto [i, lane] : llvm::enumerate(lanes)) {
+      Value index = resolveDMAValue(lane);
       if (!index.getType().isInteger(32))
         return false;
       DMAIndexForm form;
@@ -661,13 +649,207 @@ struct LoadStoreConversionBase {
       collectDMAIndex(index, 1, form, budget);
       if (!i) {
         base = form;
-        first = index;
       } else if (form.terms != base.terms ||
                  uint32_t(form.constant - base.constant) != i) {
         return false;
       }
-      last = index;
     }
+    return !lanes.empty();
+  }
+
+  // Find a lane index for which the offset is aligned and has unit step
+  // throughout a row. A rowLen hint alone cannot prove this for a gather.
+  static Value findRowIndex(Value offset, unsigned width) {
+    SmallVector<Value> pending{offset};
+    llvm::SmallDenseSet<Value, 16> seen;
+    while (!pending.empty()) {
+      Value v = pending.pop_back_val();
+      if (!seen.insert(v).second)
+        continue;
+      Operation *op = v.getDefiningOp();
+      if (!op || op->getNumOperands() != 2)
+        continue;
+      if (isa<arith::RemSIOp, arith::RemUIOp>(op)) {
+        Value index = op->getOperand(0);
+        llvm::DenseMap<Value, RowForm> cache;
+        RowForm row = analyzeRow(offset, index, width, cache);
+        if (row.step == RowStep::Unit && row.aligned)
+          return index;
+      }
+      if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp>(op))
+        llvm::append_range(pending, op->getOperands());
+    }
+    return {};
+  }
+
+  bool emitUnmaskedRowLoad(ConversionPatternRewriter &rewriter,
+                           triton::xpu::GM2LMOp op, ArrayRef<Value> gm,
+                           ArrayRef<Value> lm, unsigned bytes) const {
+    auto ptr = op.getPtr().getDefiningOp<triton::AddPtrOp>();
+    int64_t width = op.getRowLen();
+    if (!ptr || !op.getBufPtr() ||
+        !op.getBufPtr().getDefiningOp<triton::xpu::AllocaOp>() ||
+        op.getAtomicSim() || width < 2 || !llvm::isPowerOf2_64(width) ||
+        gm.size() % width || lm.size() < gm.size())
+      return false;
+    auto base = ptr.getPtr().getDefiningOp<triton::SplatOp>();
+    auto ty = dyn_cast<RankedTensorType>(ptr.getOffset().getType());
+    if (!base || !ty || ty.getRank() != 1 || !ty.getElementType().isInteger(32))
+      return false;
+    Type elem = cast<triton::PointerType>(base.getSrc().getType()).getPointeeType();
+    auto localTy = dyn_cast<triton::PointerType>(getElementTypeOrSelf(op.getBufPtr().getType()));
+    if (!localTy || localTy.getPointeeType() != elem || !elem.isIntOrFloat() ||
+        elem.getIntOrFloatBitWidth() != bytes * 8)
+      return false;
+    Value index = findRowIndex(ptr.getOffset(), width);
+    if (!index || index.getType() != ty)
+      return false;
+    Value converted = rewriter.getRemappedValue(index);
+    if (!converted)
+      return false;
+    Location loc = op.getLoc();
+    auto lanes = unpackLLElements(loc, converted, rewriter);
+    if (lanes.size() != gm.size() || !consecutiveI32Lanes(lanes))
+      return false;
+
+    // AllocaOp lowers to GEP(base, lane) for every local slot. On the
+    // nonnegative, aligned interval the tensor proof applies to each GM row.
+    // A shifted, negative or wrapped packet uses the exact scalar expression.
+    MLIRContext *ctx = rewriter.getContext();
+    Value first = lanes.front(), last = lanes.back(), zero = i32_val(0);
+    Value valid = and_(icmp_sge(first, zero), icmp_sge(last, first));
+    valid = and_(valid, icmp_eq(and_(first, i32_val(width - 1)), zero));
+    Block *entry = rewriter.getInsertionBlock();
+    Block *done = rewriter.splitBlock(entry, rewriter.getInsertionPoint());
+    Block *rows = rewriter.createBlock(done);
+    Block *slow = rewriter.createBlock(done, TypeRange{i32_ty}, {loc});
+    rewriter.setInsertionPointToEnd(entry);
+    rewriter.create<LLVM::CondBrOp>(loc, valid, rows, ValueRange{}, slow,
+                                    ValueRange{zero});
+    rewriter.setInsertionPointToEnd(rows);
+    for (size_t i = 0; i < gm.size(); i += width)
+      createGM2LMOp(rewriter, ctx, loc, gm[i], lm[i], zero,
+                    i32_val(width * bytes));
+    rewriter.create<LLVM::BrOp>(loc, done);
+    rewriter.setInsertionPointToEnd(slow);
+    Value lane = slow->getArgument(0);
+    llvm::DenseMap<Value, Value> scalars;
+    scalars[index] = add(first, lane);
+    Value at = scalarRowOffset(ptr.getOffset(), rewriter, scalars);
+    Value src = gep(ptr_ty(ctx, 1), elem, rewriter.getRemappedValue(base.getSrc()), at);
+    Value dst = gep(ptr_ty(ctx, 0), elem, lm.front(), lane);
+    createGM2LMOp(rewriter, ctx, loc, src, dst, zero, i32_val(bytes));
+    Value next = add(lane, i32_val(1));
+    rewriter.create<LLVM::CondBrOp>(loc, icmp_eq(next, i32_val(gm.size())),
+                                    done, ValueRange{}, slow, ValueRange{next});
+    rewriter.setInsertionPointToStart(done);
+    return true;
+  }
+
+  // Match the *actual* lowered predicate lanes, including their order. A
+  // splatted RHS at tensor level guarantees a common bound. Intervals which
+  // wrap or start at a negative index are handled by the original predicates.
+  static bool consecutiveMaskIndices(ArrayRef<Value> mask, LLVM::ICmpOp pred,
+                                     Value &first, Value &last) {
+    Value bound = resolveDMAValue(pred.getRhs());
+    auto constantBound = constantDMAIndex(bound);
+    SmallVector<Value> indices;
+    for (Value lane : mask) {
+      auto cmp = resolveDMAValue(lane).getDefiningOp<LLVM::ICmpOp>();
+      if (!cmp || cmp.getPredicate() != pred.getPredicate())
+        return false;
+      Value rhs = resolveDMAValue(cmp.getRhs());
+      if (rhs != bound && (!constantBound || constantDMAIndex(rhs) != constantBound))
+        return false;
+      Value index = resolveDMAValue(cmp.getLhs());
+      indices.push_back(index);
+    }
+    if (!consecutiveI32Lanes(indices))
+      return false;
+    first = indices.front();
+    last = indices.back();
+    return true;
+  }
+
+  // Direct linear addresses under a prefix mask need at most one DMA when
+  // neither the signed GEP index nor the comparison interval wraps. Keep
+  // exceptional lane addresses in a loop, avoiding a live LM pointer per lane.
+  bool emitLinearPrefixDMA(ConversionPatternRewriter &rewriter, Location loc,
+                           Value ptr, Value local, Value len, ArrayRef<Value> gm,
+                           ArrayRef<Value> lm, ArrayRef<Value> mask,
+                           unsigned bytes, bool toLocal) const {
+    auto addPtr = ptr.getDefiningOp<triton::AddPtrOp>();
+    auto cmp = len.getDefiningOp<arith::CmpIOp>();
+    if (!addPtr || !cmp || !local ||
+        !local.getDefiningOp<triton::xpu::AllocaOp>() || gm.size() < 4 ||
+        gm.size() != mask.size() || gm.size() != lm.size() ||
+        addPtr.getOffset() != cmp.getLhs() ||
+        (cmp.getPredicate() != arith::CmpIPredicate::slt &&
+         cmp.getPredicate() != arith::CmpIPredicate::ult))
+      return false;
+    auto base = addPtr.getPtr().getDefiningOp<triton::SplatOp>();
+    auto layout = dyn_cast<RankedTensorType>(ptr.getType());
+    auto localTy = dyn_cast<RankedTensorType>(local.getType());
+    auto limit = cmp.getRhs();
+    if (!base || !layout || layout.getRank() != 1 || !localTy ||
+        localTy.getEncoding() != layout.getEncoding() ||
+        localTy.getShape() != layout.getShape() ||
+        !getElementTypeOrSelf(cmp.getLhs().getType()).isInteger(32) ||
+        (!limit.getDefiningOp<triton::SplatOp>() && !integerSplat(limit)))
+      return false;
+    Type elem = cast<triton::PointerType>(layout.getElementType()).getPointeeType();
+    if (!elem.isIntOrFloat() || elem.getIntOrFloatBitWidth() != bytes * 8 ||
+        cast<triton::PointerType>(localTy.getElementType()).getPointeeType() != elem)
+      return false;
+    auto pred = resolveDMAValue(mask.front()).getDefiningOp<LLVM::ICmpOp>();
+    bool isSigned = cmp.getPredicate() == arith::CmpIPredicate::slt;
+    Value first, last;
+    if (!pred || pred.getPredicate() != (isSigned ? LLVM::ICmpPredicate::slt
+                                                  : LLVM::ICmpPredicate::ult) ||
+        !consecutiveMaskIndices(mask, pred, first, last))
+      return false;
+    auto *ctx = rewriter.getContext();
+    Value zero = i32_val(0), size = i32_val(gm.size());
+    Value bound = pred.getRhs();
+    Value ordered = icmp_sle(first, last);
+    if (!isSigned)
+      ordered = and_(ordered, icmp_ule(first, last));
+    auto transfer = [&](Value global, Value slot, Value n) {
+      if (toLocal)
+        createGM2LMOp(rewriter, ctx, loc, global, slot, zero, n);
+      else
+        createLM2GMOp(rewriter, ctx, loc, slot, global, zero, n);
+    };
+    Block *entry = rewriter.getInsertionBlock();
+    Block *done = rewriter.splitBlock(entry, rewriter.getInsertionPoint());
+    Block *check = rewriter.createBlock(done);
+    Block *bulk = rewriter.createBlock(done);
+    Block *slow = rewriter.createBlock(done, TypeRange{i32_ty}, {loc});
+    Block *active = rewriter.createBlock(done);
+    Block *next = rewriter.createBlock(done);
+    rewriter.setInsertionPointToEnd(entry);
+    rewriter.create<LLVM::CondBrOp>(loc, ordered, check, ValueRange{},
+                                    slow, ValueRange{zero});
+    rewriter.setInsertionPointToEnd(check);
+    rewriter.create<LLVM::CondBrOp>(loc, mask.front(), bulk, done);
+    rewriter.setInsertionPointToEnd(bulk);
+    Value count = select(mask.back(), size, sub(bound, first));
+    transfer(gm.front(), lm.front(), mul(count, i32_val(bytes)));
+    rewriter.create<LLVM::BrOp>(loc, done);
+    rewriter.setInsertionPointToEnd(slow);
+    Value lane = slow->getArgument(0);
+    Value index = add(first, lane);
+    Value valid = rewriter.create<LLVM::ICmpOp>(loc, pred.getPredicate(), index, bound);
+    rewriter.create<LLVM::CondBrOp>(loc, valid, active, next);
+    rewriter.setInsertionPointToEnd(active);
+    transfer(gep(ptr_ty(ctx, 1), elem, rewriter.getRemappedValue(base.getSrc()), index),
+             gep(ptr_ty(ctx, 0), elem, lm.front(), lane), i32_val(bytes));
+    rewriter.create<LLVM::BrOp>(loc, next);
+    rewriter.setInsertionPointToEnd(next);
+    Value step = add(lane, i32_val(1));
+    rewriter.create<LLVM::CondBrOp>(loc, icmp_eq(step, size), done, ValueRange{},
+                                    slow, ValueRange{step});
+    rewriter.setInsertionPointToStart(done);
     return true;
   }
 
@@ -901,6 +1083,28 @@ struct LoadStoreConversionBase {
                     i32_val(gm.size() * bytes));
       rewriter.create<LLVM::BrOp>(loc, done);
     } else {
+      // A long source row can carry a whole packet even when only a
+      // smaller aligned divisor of its length is statically guaranteed.
+      // Prove adjacency at every proven subrow boundary on this packet.
+      if (width < gm.size() && op.getRowLen() >= static_cast<int64_t>(gm.size())) {
+        Value begin = ptrtoint(i64_ty, gm.front());
+        Value contiguous;
+        for (size_t i = width; i < gm.size(); i += width) {
+          Value adjacent = icmp_eq(ptrtoint(i64_ty, gm[i]),
+                                   add(begin, i64_val(i * bytes)));
+          contiguous = contiguous ? and_(contiguous, adjacent) : adjacent;
+        }
+        Block *whole = rewriter.createBlock(done);
+        Block *rows = rewriter.createBlock(done);
+        rewriter.setInsertionPointToEnd(bulk);
+        rewriter.create<LLVM::CondBrOp>(loc, contiguous, whole, rows);
+        rewriter.setInsertionPointToEnd(whole);
+        createGM2LMOp(rewriter, ctx, loc, gm.front(), lm.front(), zero,
+                      i32_val(gm.size() * bytes));
+        rewriter.create<LLVM::BrOp>(loc, done);
+        bulk = rows;
+        rewriter.setInsertionPointToEnd(bulk);
+      }
       Value size = i32_val(width * bytes);
       for (size_t i = 0; i < gm.size(); i += width) {
         if (!i) {
@@ -3448,7 +3652,10 @@ struct XPUGM2LMOpConversion
       if ((predicates.size() != 1 && predicates.size() != llGMPtrs.size()) ||
           llLMPtrs.size() < llGMPtrs.size())
         return rewriter.notifyMatchFailure(op, "DMA predicate/pointer arity mismatch");
-      if (!emitMaskedRowLoad(rewriter, op, llGMPtrs, llLMPtrs, predicates,
+      if ((op.getAtomicSim() ||
+           !emitLinearPrefixDMA(rewriter, loc, ptr, op.getBufPtr(), len, llGMPtrs,
+                                llLMPtrs, predicates, (elemNbits + 7u) / 8u, true)) &&
+          !emitMaskedRowLoad(rewriter, op, llGMPtrs, llLMPtrs, predicates,
                              (elemNbits + 7u) / 8u))
         emitExactMaskedTransfer(rewriter, ctx, loc, llGMPtrs, llLMPtrs,
                                 predicates, (elemNbits + 7u) / 8u, true,
@@ -3495,10 +3702,13 @@ struct XPUGM2LMOpConversion
     bool unknownRowPitch = offsetState == OffsetState::LocallyContinuous &&
                            op.getRowStride() == -1;
     if (!len && llGMPtrs.size() > 1 && (projectedRow || unknownRowPitch)) {
-      Value valid = int_val(1, 1);
-      emitExactMaskedTransfer(rewriter, ctx, loc, llGMPtrs, llLMPtrs,
-                              ArrayRef<Value>(valid), (elemNbits + 7u) / 8u,
-                              true);
+      unsigned bytes = (elemNbits + 7u) / 8u;
+      if (!emitUnmaskedRowLoad(rewriter, op, llGMPtrs, llLMPtrs, bytes)) {
+        Value valid = int_val(1, 1);
+        emitExactMaskedTransfer(rewriter, ctx, loc, llGMPtrs, llLMPtrs,
+                                ArrayRef<Value>(valid), bytes, true,
+                                getMaskedDMARun(ptr, op.getRowLen(), llGMPtrs.size()));
+      }
       if (!async)
         createMfenceLMOp(rewriter, loc);
       rewriter.replaceOp(op, {resultStruct});
@@ -3857,8 +4067,11 @@ struct XPULM2GMOpConversion
       if ((predicates.size() != 1 && predicates.size() != llPtrs.size()) ||
           lmBufPtrs.size() < llPtrs.size())
         return rewriter.notifyMatchFailure(op, "DMA predicate/pointer arity mismatch");
-      emitExactMaskedTransfer(rewriter, ctx, loc, llPtrs, lmBufPtrs,
-                              predicates, (elemNbits + 7u) / 8u, false,
+      if (op.getAtomicSim() ||
+          !emitLinearPrefixDMA(rewriter, loc, ptr, op.getBufPtr(), len, llPtrs,
+                               lmBufPtrs, predicates, (elemNbits + 7u) / 8u, false))
+        emitExactMaskedTransfer(rewriter, ctx, loc, llPtrs, lmBufPtrs,
+                                predicates, (elemNbits + 7u) / 8u, false,
                               getMaskedDMARun(ptr, op.getRowLen(), llPtrs.size()));
       if (!async)
         createMfenceLMOp(rewriter, loc);

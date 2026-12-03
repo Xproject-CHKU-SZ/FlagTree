@@ -1,6 +1,7 @@
 """Graph and numerical contracts of FP32 pool and standardized-score regions."""
 import os
 import unittest
+from unittest.mock import patch
 
 import torch
 from torch import fx, nn
@@ -63,7 +64,102 @@ def ml_reference(x, mean, scale, w, b):
     return prob, prob.ge(.5)
 
 
+def sigmoid_edge_fixture():
+    # One live coefficient makes the intended logit exact, independent of sum order.
+    # Fill all eight columns to replay new values on the standard compiled shape.
+    x = torch.zeros(34, 64)
+    x[:, 0] = torch.tensor([*(i * 2.0**-26 for i in range(-17, 5)),
+                            -87., -80., -40., -21., -17., -12., -2., 2., 12., 17., 40., 80.])
+    weights = torch.zeros(8, 64)
+    weights[:, 0] = 1.
+    return x, torch.zeros(64), torch.ones(64), weights, torch.zeros(8)
+
+
 class ScoringTests(unittest.TestCase):
+    def test_mma_region_preserves_live_probability_and_label_order(self):
+        def swapped(x, mean, scale, weight, bias):
+            p = torch.sigmoid(F.linear((x - mean) * scale, weight, bias))
+            return p >= 0.5, p
+
+        args = ml_fixture(64)
+        for model in (Traditional(), swapped):
+            gm = fx.symbolic_trace(model)
+            audit = {}
+            fused = local.partition_regions(gm, (scoring.LABELS,), lambda module, row: module, audit)
+            region, = audit['regions']
+            self.assertEqual(sorted(region['result_order']), [0, 1])
+            torch.testing.assert_close(fused(*args), model(*args))
+
+        def other_threshold(x, mean, scale, weight, bias):
+            p = torch.sigmoid(F.linear((x - mean) * scale, weight, bias))
+            return p, p >= 0.25
+
+        def strict(x, mean, scale, weight, bias):
+            p = torch.sigmoid(F.linear((x - mean) * scale, weight, bias))
+            return p, p > 0.5
+
+        for fn in (other_threshold, strict):
+            self.assertFalse(local.discover_regions(fx.symbolic_trace(fn), (scoring.LABELS,))[0])
+
+    @unittest.skipUnless(os.environ.get('TRITON_INTERPRET') == '1', 'Triton CPU interpreter')
+    def test_mma_probability_and_labels_share_rounded_probability(self):
+        from triton.experimental.graph_fusion._p800_scoring_kernels import standardized_mma_probability_labels
+        for host in (ml_fixture(256), sigmoid_edge_fixture()):
+            x, mean, scale, w, b = host
+            width = x.shape[1]
+            prob = torch.empty(34, 8)
+            labels = torch.empty_like(prob, dtype=torch.uint8)
+            standardized_mma_probability_labels[(3,)](*host, prob, labels, 34, width, 8, width, 16)
+            ref, _ = ml_reference(*host)
+            torch.testing.assert_close(prob, ref, atol=3e-7, rtol=2e-6)
+            self.assertTrue(torch.equal(labels, prob >= 0.5))
+            self.assertTrue(labels.any() and (~labels).any())
+
+    @unittest.skipUnless(torch.cuda.is_available(), 'P800 device required')
+    def test_p800_mma_keeps_each_rows_reciprocal(self):
+        from triton.experimental.graph_fusion._p800_inductor_gelu import _on_p800
+        from triton.experimental.graph_fusion._p800_scoring_kernels import standardized_mma_probability_labels
+        if not _on_p800(torch.device('cuda', torch.cuda.current_device())):
+            self.skipTest('KL3 SDNN regression')
+        for width in (64, 256):
+            host = ml_fixture(width)
+            device_inputs = tuple(value.cuda() for value in host)
+            probability = torch.empty((34, 8), device=device_inputs[0].device)
+            label_bytes = torch.empty_like(probability, dtype=torch.uint8)
+            standardized_mma_probability_labels[(3,)](
+                *device_inputs, probability, label_bytes, 34, width, 8, width, 16,
+                resource_kind='sdnn', enable_fp_fusion=False, num_warps=4, num_stages=1)
+            actual, labels = probability.cpu(), label_bytes.cpu().view(torch.bool)
+            expected, expected_labels = ml_reference(*host)
+            torch.testing.assert_close(actual, expected, rtol=2e-6, atol=3e-7)
+            self.assertTrue(torch.equal(labels, expected_labels))
+            self.assertTrue(torch.equal(labels, actual >= 0.5))
+
+    def test_sdnn_rows_are_an_independent_standardized_score_candidate(self):
+        candidates = local._template_schedules(('standardized_linear_sigmoid',), (512,))
+        self.assertEqual(candidates, [('rows', None, {}), ('sdnn_rows', None, {'scoring_resource': 'sdnn'})])
+        self.assertEqual(local._template_schedules(('masked_pool_l2',), (512,)), [('rows', None, {})])
+        both = ('masked_pool_l2', 'standardized_linear_sigmoid')
+        self.assertEqual(local._template_schedules(both, (512,)), [('rows', None, {})])
+
+    def test_optional_sdnn_lowering_failure_keeps_cluster(self):
+        model = Traditional().eval()
+        inputs = [(ml_fixture(64), {})]
+        record = {}
+        def refuse_sdnn(pipeline, examples):
+            if pipeline.row_options.get('scoring_resource') == 'sdnn':
+                raise RuntimeError('PassManager::run failed: layout mismatch')
+        with torch.no_grad(), patch.object(local, '_p800_model', return_value=True), \
+                patch.object(local._Pipeline, 'prepare_examples', refuse_sdnn):
+            routes = local.template_local_candidate_routes(model, prepare=lambda *args: (args, {}),
+                                                          validation_inputs=inputs, record=record)
+        name = 'local_templates_standardized_linear_sigmoid_'
+        self.assertIn(name + 'rows', routes)
+        self.assertNotIn(name + 'sdnn_rows', routes)
+        rejected = [r for r in record['rejected_implementations'] if r['name'] == name + 'sdnn_rows']
+        self.assertEqual(len(rejected), 1)
+        self.assertIn('layout mismatch', rejected[0]['reason'])
+
     def test_pool_partitions_complete_region_and_retains_extra_outputs(self):
         for expanded in (False, True):
             for side in (False, True):
@@ -147,3 +243,17 @@ class ScoringTests(unittest.TestCase):
             probs, labels = ml_reference(x, mean, scale, w, b)
             torch.testing.assert_close(result, probs, atol=3e-4, rtol=3e-4)
             torch.testing.assert_close(result >= .5, labels)
+        args = sigmoid_edge_fixture()
+        # Adjacent FP32 operands on either edge of the KL3 native sigmoid tie.
+        endpoints = torch.tensor([-1271827944,-1271827945,870174365,870174366],dtype=torch.int32).view(torch.float32)
+        for logits in (args[0][:, 0].clone(), endpoints.repeat(9)[:34]):
+            args[0][:, 0] = logits
+            probabilities, labels = ml_reference(*args)
+            result = torch.empty_like(probabilities)
+            standardized_linear_sigmoid[(34,)](*args, result, 64, 8, 64, 8, SDNN=True)
+            torch.testing.assert_close(result, probabilities, rtol=2e-6, atol=0.)
+            if torch.equal(logits[:4], endpoints):
+                native = torch.tensor([0.4999999403953552,.5,.5,.5000000596046448])
+                torch.testing.assert_close(result[:,0], native.repeat(9)[:34], atol=0., rtol=0.)
+            else:
+                self.assertTrue(torch.equal(result >= .5, labels))

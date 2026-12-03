@@ -48,6 +48,8 @@ def discover_regions(gm, templates=None):
     """
     registry = Registry((*default_registry().templates, *scoring.TEMPLATES,
                          FusionTemplate('quick_gelu', 1, 40, _quickgelu)))
+    if templates is not None and scoring.LABELS in templates:
+        registry.register(scoring.LABEL_TEMPLATE)
     calls = [n for n in gm.graph.nodes if n.op.startswith('call_')]
     position = {n:i for i,n in enumerate(calls)}
     occupied, selected, rejected = set(), [], []
@@ -97,6 +99,10 @@ def partition_regions(gm, templates, make_region, record):
         if template.template_id in scoring.NAMES:
             row['operands'] = [inputs.index(n) for n in match.inputs]
             row['single_result'] = tuple(outputs) == (match.nodes[-1],)
+            if match.kind == scoring.LABELS:
+                pair = match.nodes[-2:]
+                row['result_order'] = ([pair.index(n) for n in outputs]
+                                       if set(outputs) == set(pair) else [])
         record['regions'].append(row)
         copied.add_module(name, make_region(region, row))
         replacements[match.nodes[-1]] = (name, inputs, outputs)
@@ -280,7 +286,8 @@ class _Region(torch.nn.Module):
         specialized = kind in scoring.NAMES
         if specialized:
             operands = self.row['operands']
-            if (not self.row['single_result'] or not _supported_args(args, mask=kind == 'masked_pool_l2')
+            supported_outputs = self.row['result_order'] if kind == scoring.LABELS else self.row['single_result']
+            if (not supported_outputs or not _supported_args(args, mask=kind == 'masked_pool_l2')
                     or not scoring.eligible(kind, tuple(args[i] for i in operands))):
                 return self.graph(*args)
         elif not _supported_args(args):
@@ -297,11 +304,26 @@ class _Region(torch.nn.Module):
                 from ._p800_inductor_gelu import _on_p800
                 if not _on_p800(args[0].device):
                     return self.graph(*args)
-                call = scoring.bind(kind, operands, args, self.row['options'], proof)
+                resource = owner.row_options.get('scoring_resource', 'cluster')
+                call = scoring.bind(kind, operands, args, self.row['options'], proof, resource=resource,
+                                    result_order=self.row.get('result_order'))
             else:
                 call = compile_region(self.graph, args, owner.buffer_bytes, proof)
+            try:
+                result = call(*args)
+            except RuntimeError as error:
+                detail = str(error)
+                if not (kind == scoring.LABELS and detail.startswith('PassManager::run failed')
+                        and 'pipeline event id' in detail and 'exceeds the limit' in detail):
+                    raise
+                owner.record.setdefault('shape_fallbacks', []).append(
+                    dict(template=kind, shapes=[list(x.shape) for x in args], reason=detail))
+                self.last = (signature, self.graph, _make_args_guard(args))
+                return self.graph(*args)
             owner.bindings[key] = call
             owner.record['compiled_regions'].append(proof)
+            self.last = (signature, call, _make_args_guard(args))
+            return result
         self.last = (signature, call, _make_args_guard(args))
         return call(*args)
 
@@ -354,6 +376,10 @@ def _template_schedules(templates, buffer_sizes):
     guards above. Reordered sums remain separate complete-model candidates.
     """
     if set(templates) <= scoring.NAMES and templates:
+        if tuple(templates) == (scoring.LABELS,):
+            return [('sdnn_mma', None, {'scoring_resource': 'sdnn'})]
+        if tuple(templates) == ('standardized_linear_sigmoid',):
+            return [('rows', None, {}), ('sdnn_rows', None, {'scoring_resource': 'sdnn'})]
         return [('rows', None, {})]
     result = []
     for size in buffer_sizes:
@@ -379,6 +405,8 @@ def _template_schedules(templates, buffer_sizes):
 
 
 def template_local_candidate_routes(model, *, prepare, validation_inputs, record, buffer_sizes=(512, 1024)):
+    from triton.compiler.errors import CompilationError
+    from triton.runtime.errors import OutOfResources
     from ._whole_model_selection import ModelRoute
     from ._model import enable_vendor_capture
     from torch.utils._pytree import tree_leaves
@@ -399,8 +427,13 @@ def template_local_candidate_routes(model, *, prepare, validation_inputs, record
         if any(t.template_id in scoring.NAMES for t, _, _ in selected):
             base, _ = discover_regions(gm, {t.template_id for t in default_registry().templates})
             nested = [t.template_id for t, _, _ in base]
+        extra = []
+        if any(t.template_id == 'standardized_linear_sigmoid' for t, _, _ in selected):
+            labeled, _ = discover_regions(gm, (scoring.LABELS,))
+            if any(set(outputs) == set(match.nodes[-2:]) for _, match, outputs in labeled):
+                extra.append(scoring.LABELS)
         discovery.append(dict(graph_code=gm.code, rejected=rejected,
-            nested_templates=nested,
+            nested_templates=nested, additional_templates=extra,
             regions=[dict(template=t.template_id, kind=m.kind, nodes=[n.name for n in m.nodes],
                           outputs=[n.name for n in out]) for t,m,out in selected]))
         return gm.forward
@@ -415,10 +448,12 @@ def template_local_candidate_routes(model, *, prepare, validation_inputs, record
         record.update(state='capture_unsupported', error=str(exc), implementations={})
         return {}
     families = sorted({r['template'] for g in discovery for r in g['regions']} - {'quick_gelu'})
-    individual = sorted(set(families) | {t for g in discovery for t in g['nested_templates']})
+    individual = sorted(set(families) | {t for g in discovery for k in ('nested_templates','additional_templates')
+                                         for t in g[k]})
     quick = any(r['template']=='quick_gelu' for g in discovery for r in g['regions'])
     record.update(state='proposed' if families else 'no_supported_regions', discovery=discovery,
-        registry_templates=[t.template_id for t in (*default_registry().templates, *scoring.TEMPLATES)],
+        registry_templates=[t.template_id for t in (*default_registry().templates, *scoring.TEMPLATES,
+                                                    scoring.LABEL_TEMPLATE)],
         capture_source='original_dtype', implementations={}, rejected_implementations=[],
         scope='contiguous pure registry regions; live intermediates retained as extra outputs')
     plans = [(family, (family,)) for family in individual]
@@ -439,6 +474,16 @@ def template_local_candidate_routes(model, *, prepare, validation_inputs, record
             try:
                 call.prepare_examples(validation_inputs)
             except (_NoCompiledRegion, torch._dynamo.exc.Unsupported) as exc:
+                record['rejected_implementations'].append(dict(name=name, reason=str(exc), audit=audit))
+                continue
+            except (CompilationError, OutOfResources, RuntimeError) as exc:
+                # The P800 MLIR bindings surface a failed pass as RuntimeError.
+                # Reject this optional candidate while allowing execution errors
+                # (including device errors) to propagate.
+                compiler_failure = isinstance(exc, (CompilationError, OutOfResources)) or str(exc).startswith(
+                    ('PassManager::run failed', 'compiled resource metadata does not match request'))
+                if row_options.get('scoring_resource') != 'sdnn' or not compiler_failure:
+                    raise
                 record['rejected_implementations'].append(dict(name=name, reason=str(exc), audit=audit))
                 continue
             routes[name] = ModelRoute(call)

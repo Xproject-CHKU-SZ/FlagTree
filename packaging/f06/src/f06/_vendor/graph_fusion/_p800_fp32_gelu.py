@@ -13,6 +13,7 @@ import triton.language as tl
 from torch._inductor.select_algorithm import ExternKernelChoice
 
 from ._p800_matmul import is_p800_device
+from ._p800_gelu_plan import active_plan, relevant_layout
 
 
 @tle.raw.dialect('xpu3', file='_p800_fp32_gelu.xpu')
@@ -227,6 +228,12 @@ def _choice_for(device, shape, row_pitch=None):
 
 def selected_into(x, *, out):
     pitch = None if x.is_contiguous() else _row_pitch(x.shape, x.stride())
+    policy = active_plan.get()
+    if policy is not None:
+        sites, forced = policy
+        key = tuple(x.shape), tuple(x.stride())
+        if forced is not None and key in sites:
+            return forced(x, out=out)
     choice = _choice_for(x.device, tuple(x.shape), pitch)
     if choice.selected is None:
         if not can_run(x) or torch._C._overlaps(x, out):
@@ -237,6 +244,8 @@ def selected_into(x, *, out):
             with choice.lock:
                 if choice.selected is None:
                     choice.calibrate(x, out, torch.cuda.current_stream(x.device))
+    if policy is not None and forced is None and can_run(x) and relevant_layout(*key):
+        sites[key] = choice.selected
     return choice.selected(x, out=out)
 
 

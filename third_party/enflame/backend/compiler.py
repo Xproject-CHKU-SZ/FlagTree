@@ -29,6 +29,11 @@ from typing import Any, Tuple
 import hashlib
 from triton.runtime.cache import get_cache_manager
 from triton._C.libtriton import ir, passes, llvm
+try:
+    from triton._C.libtriton import tle
+except ImportError:  # builds without the TLE dialect
+    tle = None
+from triton._common_ir import ENABLED as COMMON_IR_ENABLED
 from triton.backends.enflame import passes as gcu_passes
 from typing import Dict
 from types import ModuleType
@@ -190,6 +195,8 @@ def make_ttir(mod, metadata, options):
     pm.enable_debug()
 
     passes.common.add_inliner(pm)
+    if COMMON_IR_ENABLED:
+        tle.passes.commonir.add_to_ttgir(pm, False)
     # Triton 3.8 removed this pass; use it only when available.
     if options.arch == "gcu500":
         rewrite_pass = getattr(passes.ttir, "add_rewrite_tensor_pointer", None)
@@ -751,6 +758,8 @@ class _GCUBackend(BaseBackend):
 
     def load_dialects(self, ctx):
         self._backend.load_dialects(ctx)
+        if COMMON_IR_ENABLED:
+            tle.load_tile_dialects(ctx)
 
     @functools.lru_cache()
     def hash(self):

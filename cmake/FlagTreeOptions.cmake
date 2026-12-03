@@ -27,13 +27,18 @@ macro(flagtree_configure_options)
     set(FLAGTREE_DEFAULT_OPTION OFF)
   endif()
 
-  # CommonIR is an explicit opt-in for the default NVIDIA backend. Keep the
-  # build contract as a C/C++ macro without introducing a CMake cache option.
-  set(FLAGTREE_COMMON_IR_ENABLED "$ENV{FLAGTREE_COMMON_IR}")
-  if(FLAGTREE_COMMON_IR_ENABLED)
-    if(FLAGTREE_BACKEND)
-      message(FATAL_ERROR "FLAGTREE_COMMON_IR requires the default NVIDIA backend")
+  # Python packaging provides the build setting and provisions FLIR.
+  # Keep the default for direct CMake builds aligned with setup_helper.py.
+  if(DEFINED ENV{FLAGTREE_COMMON_IR})
+    set(FLAGTREE_COMMON_IR_ENABLED "$ENV{FLAGTREE_COMMON_IR}")
+  elseif(NOT DEFINED FLAGTREE_COMMON_IR_ENABLED)
+    if(FLAGTREE_BACKEND MATCHES "^(ascend|enflame|hcu|iluvatar|metax|mthreads|tsingmicro)$")
+      set(FLAGTREE_COMMON_IR_ENABLED ON)
+    else()
+      set(FLAGTREE_COMMON_IR_ENABLED OFF)
     endif()
+  endif()
+  if(FLAGTREE_COMMON_IR_ENABLED)
     add_compile_definitions(__FLAGTREE_COMMON_IR__)
   endif()
 
@@ -54,7 +59,8 @@ macro(flagtree_configure_options)
   # These backends either disable generic TLE or provide their own extension.
   # Resolve the effective value before adding C++ and TableGen definitions so
   # an explicit -DFLAGTREE_TLE=OFF also produces a build without TLE headers.
-  if(FLAGTREE_BACKEND MATCHES "^(xpu|iluvatar|mthreads|metax)$")
+  if(FLAGTREE_BACKEND MATCHES "^(xpu|iluvatar|evas)$" OR
+     (FLAGTREE_BACKEND MATCHES "^(mthreads|metax)$" AND NOT FLAGTREE_COMMON_IR_ENABLED))
     set(FLAGTREE_TLE OFF)
   endif()
   if(FLAGTREE_TLE)
@@ -87,7 +93,9 @@ macro(flagtree_configure_options)
     set(ENV{PATH} "$ENV{LLVM_SYSPATH}/bin:$ENV{PATH}")
     set(CMAKE_C_COMPILER clang)
     set(CMAKE_CXX_COMPILER clang++)
-    set(FLAGTREE_TLE OFF)
+    if(NOT FLAGTREE_COMMON_IR_ENABLED)   # [mthreads+CommonIR] keep TLE on for shared CommonIR frontend
+      set(FLAGTREE_TLE OFF)
+    endif()
     set(FLAGTREE_MTHREADS_TLE ON)
   elseif(FLAGTREE_BACKEND STREQUAL "aipu")
     set(CMAKE_C_COMPILER clang-16)
@@ -128,14 +136,16 @@ macro(flagtree_configure_options)
     if(BUILD_MCTLE)
       list(APPEND TRITON_PLUGIN_NAMES "mctle")
       add_definitions(-D__MCTLE__)
-      # The .td files guard their mctle parts with #ifdef __MCTLE__ too
-      # (TritonOps.td's atomic_rmw / atomic_cas pointer constraint and
-      # shared-memory effects), and add_definitions does not reach mlir-tblgen.
       list(APPEND LLVM_TABLEGEN_FLAGS -D__MCTLE__)
     endif()
-    set(FLAGTREE_TLE OFF)
+    # MetaX spec headers do not implement the generic TLE dialect. Drop
+    # __TLE__ for every MetaX build. Keep FLAGTREE_TLE on when CommonIR is
+    # enabled so third_party/tle still configures the slim DSL->tile.* plugin.
     remove_definitions(-D__TLE__)
     list(REMOVE_ITEM LLVM_TABLEGEN_FLAGS -D__TLE__)
+    if(NOT FLAGTREE_COMMON_IR_ENABLED)
+      set(FLAGTREE_TLE OFF)
+    endif()
   elseif(FLAGTREE_BACKEND STREQUAL "sunrise")
     find_package(Python3 3.10 REQUIRED COMPONENTS Development.Module Interpreter)
   elseif(FLAGTREE_BACKEND STREQUAL "ppu")
@@ -239,7 +249,7 @@ endmacro()
 
 
 macro(flagtree_configure_backend_cxx_flags)
-  if(FLAGTREE_BACKEND MATCHES "^(enflame|hcu|rpu|thrive|metax|xpu|tileir|ppu|spacemit)$")
+  if(FLAGTREE_BACKEND MATCHES "^(enflame|hcu|rpu|thrive|metax|xpu|tileir|ppu|spacemit|evas)$")
     # Suppress visibility warnings in gluon_ir.cc (GCC 13+ -Wattributes on
     # pybind11 hidden types), and -Wcomment for generated
     # TritonGPUAttrDefs.h.inc (ASCII diagrams in TableGen output).
@@ -265,10 +275,14 @@ macro(flagtree_configure_core_source)
   endif()
 
   if(FLAGTREE_BACKEND MATCHES
-     "^(xpu|cambricon|aipu|tsingmicro|enflame|rpu|thrive|metax|tileir|ppu|spacemit|sunrise|ascend)$")
+     "^(xpu|cambricon|aipu|tsingmicro|enflame|rpu|thrive|metax|tileir|ppu|spacemit|sunrise|ascend|evas)$")
     include_directories(${PROJECT_SOURCE_DIR}/include)
     include_directories(${PROJECT_BINARY_DIR}/include) # Tablegen'd files
-    if(FLAGTREE_BACKEND STREQUAL "xpu")
+    set(_flagtree_minimal_gpu_dialects OFF)
+    if(FLAGTREE_BACKEND MATCHES "^(xpu|evas)$")
+      set(_flagtree_minimal_gpu_dialects ON)
+    endif()
+    if(_flagtree_minimal_gpu_dialects)
       include_directories(${PROJECT_SOURCE_DIR}/third_party/nvidia/include)
       include_directories(${PROJECT_BINARY_DIR}/third_party/nvidia/include) # Tablegen'd files
       add_subdirectory(third_party/nvidia/include)
@@ -278,15 +292,15 @@ macro(flagtree_configure_core_source)
     endif()
     add_subdirectory(include)
     add_subdirectory(lib)
-    if(FLAGTREE_BACKEND STREQUAL "xpu")
+    if(_flagtree_minimal_gpu_dialects)
       add_subdirectory(third_party/nvidia/lib/Dialect/NVGPU/IR)
       add_subdirectory(third_party/nvidia/lib/Dialect/NVWS/IR)
       add_subdirectory(third_party/nvidia/lib/Dialect/NVWS/Transforms)
       add_subdirectory(third_party/amd/lib/Dialect/TritonAMDGPU)
-      foreach(_flagtree_xpu_core_target IN ITEMS
+      foreach(_flagtree_minimal_gpu_core_target IN ITEMS
           TritonGPUTransforms)
-        if(TARGET ${_flagtree_xpu_core_target})
-          add_dependencies(${_flagtree_xpu_core_target}
+        if(TARGET ${_flagtree_minimal_gpu_core_target})
+          add_dependencies(${_flagtree_minimal_gpu_core_target}
             NVGPUTableGen
             NVGPUAttrDefsIncGen
             NVWSTableGen
@@ -733,6 +747,8 @@ function(flagtree_add_tle_generated_header_dependencies)
       TritonNVIDIAGPUToLLVM
       TritonGPUToLLVM
       NVHopperTransforms
+      TritonHCUAnalysis
+      TritonHCUGPUToLLVM
       ${_flagtree_enflame_tle_header_targets}
       triton
       triton-opt
@@ -774,6 +790,16 @@ macro(flagtree_added_python_src)
 
   if(FLAGTREE_BACKEND STREQUAL "xpu")
     target_sources(triton PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xpu/python/src/mlir_pass_abi_shim.cc)
+    add_dependencies(triton TritonAMDGPUTableGen TritonAMDGPUAttrDefsIncGen)
+    target_link_libraries(triton PRIVATE TritonAMDGPUIR TritonAMDUtils)
+  elseif(FLAGTREE_BACKEND STREQUAL "evas")
+    # Core TritonInstrumentToLLVM references PTXBuilder and
+    # createElectPredicateWarp0 from PTXAsmFormat.cpp/Utility.cpp, and
+    # gluon_ir.cc uses TritonAMDGPUDialect; pull only those minimal units
+    # instead of the full NVIDIA/AMD backends.
+    target_sources(triton PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/PTXAsmFormat.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/Utility.cpp)
     add_dependencies(triton TritonAMDGPUTableGen TritonAMDGPUAttrDefsIncGen)
     target_link_libraries(triton PRIVATE TritonAMDGPUIR TritonAMDUtils)
   endif()
