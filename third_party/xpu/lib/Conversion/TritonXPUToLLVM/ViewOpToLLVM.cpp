@@ -134,7 +134,11 @@ struct XPUBroadcastOpConversion
       for (size_t j = 0; j < srcShape.size(); j++)
         if (srcShape[j] == 1)
           offset[j] = 0;
-      resultVals.push_back(srcValues.at(offset));
+      auto source = srcValues.find(offset);
+      if (source == srcValues.end())
+        return op.emitOpError("broadcast requires a source coordinate outside "
+                              "the local layout");
+      resultVals.push_back(source->second);
     }
     Value resultStruct =
         packLLElements(loc, typeConverter, resultVals, rewriter, resultTy);

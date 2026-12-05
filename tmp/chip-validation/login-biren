@@ -1,8 +1,14 @@
 #!/bin/bash
-set -u
+set -eu
+base=$(dirname -- "$(readlink -f -- "$0")")
 printf '\033]0;壁仞 166M · SSH 登录\007'
-echo '壁仞 166M：按回车开始，然后在此终端输入自己的 SSH 密码。'
-read -r
-ssh -F "$HOME/.ssh/config" -N -o StrictHostKeyChecking=yes -o UpdateHostKeys=no biren-166m
-echo 'SSH 会话已结束。按回车关闭。'
-read -r
+if "$base/biren-ssh" hostname </dev/null 2>/dev/null; then
+    echo '壁仞 SSH 已可复用。'
+    if /usr/bin/secret-tool lookup protocol ssh server 123.159.196.74 port 38022 user zhaoweiming >/dev/null; then
+        exit 0
+    fi
+fi
+[[ -t 0 ]] || { echo '请从本机终端运行，首次录入需要终端。' >&2; exit 1; }
+echo '请在本机输入壁仞 SSH 密码。系统密钥环保存凭据，终端不回显。'
+/usr/bin/secret-tool store --label='壁仞 166M SSH' protocol ssh server 123.159.196.74 port 38022 user zhaoweiming
+exec "$base/biren-ssh" hostname

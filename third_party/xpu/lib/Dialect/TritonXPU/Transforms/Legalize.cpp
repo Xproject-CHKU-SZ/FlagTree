@@ -1076,6 +1076,27 @@ struct TritonXPULegalizePass
             }
             if (best) {
               auto ot = llvm::cast<RankedTensorType>(best.getType());
+              // A scalar splat may also feed an unsliced address chain. Build
+              // the narrower broadcast at its use and keep the shared value.
+              OpBuilder atUse(op);
+              for (OpOperand &use : op->getOpOperands()) {
+                auto splat = use.get().getDefiningOp<triton::SplatOp>();
+                if (!splat)
+                  continue;
+                auto ty = splat.getType();
+                if (ty.getRank() != ot.getRank() ||
+                    ty.getEncoding() != ot.getEncoding() ||
+                    ty.getShape() == ot.getShape() ||
+                    !llvm::all_of(llvm::zip(ot.getShape(), ty.getShape()),
+                                  [](auto dims) {
+                                    return std::get<0>(dims) <= std::get<1>(dims);
+                                  }))
+                  continue;
+                auto useTy = RankedTensorType::get(
+                    ot.getShape(), ty.getElementType(), ty.getEncoding());
+                use.set(atUse.create<triton::SplatOp>(
+                    splat.getLoc(), useTy, splat.getSrc()));
+              }
               bool mismatch = false;
               for (auto res : op->getResults()) {
                 auto rt = llvm::dyn_cast<RankedTensorType>(res.getType());

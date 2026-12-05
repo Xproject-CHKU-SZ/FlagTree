@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+base=$(dirname -- "$(readlink -f -- "$0")")
+if [[ ${1-} == --save ]]; then
+    [[ -t 0 ]] || { echo '请在本机终端保存 SSH 登录。' >&2; exit 2; }
+    /usr/bin/secret-tool store --label='壁仞 166M SSH' protocol ssh server 123.159.196.74 port 38022 user zhaoweiming
+    shift
+fi
+export LC_ALL=C SSH_ASKPASS="$base/biren-askpass" SSH_ASKPASS_REQUIRE=force
+exec /usr/bin/ssh -F "$HOME/.ssh/config" -o HostName=123.159.196.74 -p 38022 -l zhaoweiming \
+    -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o NumberOfPasswordPrompts=1 biren-166m "$@"

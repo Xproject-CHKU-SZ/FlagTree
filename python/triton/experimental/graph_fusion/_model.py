@@ -191,12 +191,14 @@ def partition_backend(*, tolerance, environment_key, audit):
 def compile_model(model, *, tolerance=None, environment_key='f06-model-v1',
                   audit=None, fullgraph=False, dynamic=False, vendor_capture=True, frozen=False,
                   precision_policy='fp32_reference', precision_options=None,
-                  resource_policy='auto', graph_choice=None,
+                  resource_policy='auto', graph_choice=None, reduction_candidate=None,
                   _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None):
     """Capture an inference model and select a route for each FX graph.
 
     frozen=True allows a private module structure for inference-only Python
     GELU calls after graph breaks. Keep parameter bindings fixed for its lifetime.
+    reduction_candidate selects an inference-only placement for a value-only
+    maximum fed by log1p(ReLU(x)). The default preserves existing routes.
     """
     if model.training:
         raise ValueError('F06 whole-model compilation requires model.eval()')
@@ -217,7 +219,7 @@ def compile_model(model, *, tolerance=None, environment_key='f06-model-v1',
         tolerance = dict(atol=.0003, rtol=.0003) if dtype == torch.float32 else dict(
             atol=.03 if dtype == torch.bfloat16 else .003, rtol=.003)
     from ._model_inductor import inductor_backend
-    if resource_policy != 'auto' or precision_policy == 'source_fp32_mixed' or precision_options:
+    if resource_policy != 'auto' or precision_policy == 'source_fp32_mixed' or precision_options or reduction_candidate is not None:
         # Dynamo caches by Python code object. Independent resource backends
         # applied to the same model.forward otherwise consume its shared
         # recompile budget (CLIP has more than eight complete alternatives).
@@ -241,7 +243,7 @@ def compile_model(model, *, tolerance=None, environment_key='f06-model-v1',
         environment_key=environment_key, audit=records, precision_policy=precision_policy,
         precision_options=precision_options, resource_policy=resource_policy, graph_choice=graph_choice,
         _cost_graph_observer=_cost_graph_observer, _capture_cost_graph=_capture_cost_graph,
-        _execution_plans=_execution_plans),
+        _execution_plans=_execution_plans, reduction_candidate=reduction_candidate),
         fullgraph=fullgraph, dynamic=dynamic)
     compiled._f06_audit = records
     compiled._f06_capture = capture

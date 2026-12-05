@@ -1,0 +1,41 @@
+diff --git a/third_party/xpu/device/trigonometric.xpu b/third_party/xpu/device/trigonometric.xpu
+index 4a9070be35ef770c164e2a453e58438297c77679..7a7f8698fca472ffb9e6110fbcc6f5a0ede864d1 100644
+--- a/third_party/xpu/device/trigonometric.xpu
++++ b/third_party/xpu/device/trigonometric.xpu
+@@ -1209,6 +1209,9 @@ __device__ inline float coshf(float input) {
+ }
+ 
+ __device__ inline float tanhf(float input) {
++  // tanh has rounded to a signed unit here; avoid inf/inf in the quotient.
++  if (__builtin_fabsf(input) >= 16.0f)
++    return __builtin_copysignf(1.0f, input);
+   float tmp = exp(input);
+   float result = (tmp - 1.0f / tmp) / (tmp + 1.0f / tmp);
+   return result;
+diff --git a/third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py b/third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7aa39655e946075fb2ca91e437e2f9d30d99c941
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py
+@@ -0,0 +1,21 @@
++import pytest
++import torch
++import triton
++import triton.language as tl
++from triton.language.extra.xpu import libdevice
++
++
++@triton.jit
++def _tanh(src, dst, N: tl.constexpr):
++    i = tl.arange(0, N)
++    tl.store(dst + i, libdevice.tanh(tl.load(src + i)))
++
++
++def test_kl3_scalar_tanh_saturation():
++    if not torch.cuda.is_available() or triton.runtime.driver.active.get_current_target().arch != 3:
++        pytest.skip("requires KL3")
++    values = torch.tensor([-float("inf"), -100., -16., -1., 1., 16., 100., float("inf")])
++    src = values.cuda()
++    dst = torch.empty_like(src)
++    _tanh[(1,)](src, dst, src.numel(), isCloseVectorization=True, num_warps=4)
++    torch.testing.assert_close(dst.cpu(), values.double().tanh().float(), rtol=2e-6, atol=1e-7)

@@ -28,6 +28,18 @@ def select_model_routes(routes, **kwargs):
     return select_whole_model(routes, **kwargs)
 
 
+def stream_plan_selector(checkpoint, calibration):
+    """Load a learned policy once and select among plans supplied by an Inductor scheduler."""
+    from .stream_cost import DeviceCalibration, InductorStreamCostModel
+    model = InductorStreamCostModel.load(checkpoint)
+    profile = DeviceCalibration(**calibration)
+
+    def select(scheduler_groups, legal_plans):
+        return model.rank(scheduler_groups, legal_plans, profile)[0][0]
+
+    return select
+
+
 def model_candidate_routes(model, **kwargs):
     """Discover bounded precision partitions and full-model implementations."""
     from ._model_candidates import model_candidate_routes as prepare
@@ -57,6 +69,7 @@ __all__ = [
     "compile_model",
     "compile_pipeline",
     "select_model_routes",
+    "stream_plan_selector",
     "model_candidate_routes",
     "p800_inductor_options",
     "composition_candidates",

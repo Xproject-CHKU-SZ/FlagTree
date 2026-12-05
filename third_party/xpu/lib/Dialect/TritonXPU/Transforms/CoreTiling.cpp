@@ -725,6 +725,21 @@ struct TritonXPUCoreTilingPass
         }
       }
     });
+
+    // Region arguments have no defining operation. The result walk above
+    // therefore misses both sides of a tensor carried through scf.while.
+    // The before region takes the initial values; the after region and
+    // results take the (possibly different) values forwarded by condition.
+    mod.walk<WalkOrder::PreOrder>([&](scf::WhileOp loop) {
+      for (auto [arg, init] : llvm::zip(loop.getBeforeArguments(), loop.getInits()))
+        arg.setType(init.getType());
+      for (auto [arg, result, value] :
+           llvm::zip(loop.getAfterArguments(), loop.getResults(),
+                     loop.getConditionOp().getArgs())) {
+        arg.setType(value.getType());
+        result.setType(value.getType());
+      }
+    });
   }
 
   // Add ConvertLayout For Braoadcast

@@ -6,7 +6,7 @@
 
 五篇论文的方法已在另一组五张图上做同卡盲测和有限试调，见[论文方法的复现与设备对照](#论文方法的复现与设备对照)。
 
-前一轮单头排序器的 1/5 是图调度适配结果。按原论文任务、指标和模型结构重新做的实验见 [UniCoX 独立复现](#unicox-独立复现)。
+前一轮单头排序器的 1/5 来自图调度适配。作者 TVM 分支上的排名、在线搜索和整网推理结果见 [UniCoX 论文实验复核](#unicox-论文实验复核)。较早的手写候选实验见 [UniCoX 独立复现](#unicox-独立复现)。
 
 ## 调度问题
 
@@ -397,3 +397,166 @@ AMD EPYC 9K84 主机 CPU 用一条固定线程执行论文表 II 中 J、K、L �
 在仓库的 `work/2026-12-03/unseen-scheduling/unicox` 目录运行 `python3 verify.py`，可用标准库检查输入划分、每个候选的九轮计时、全部调度函数的点积指令、原始数据和预测文件的摘要，并从计时独立重算两批预先冻结的 BERT 排名。P800 的逐图结果可用 `python3 device_eval.py ../../../2026-12-02/cost-model-hardware/cost-model-hardware-1796312310479862558` 重算。[离线校验](../../work/2026-12-03/unseen-scheduling/unicox/verify.py) · [P800 计分](../../work/2026-12-03/unseen-scheduling/unicox/device_eval.py)
 
 重训使用 CPU PyTorch 2.6.0、NumPy 2.3.5 与前述固定提交的作者仓库。在同一目录执行 `python study.py /path/to/UniCoMo`，再执行 `python controls.py /path/to/UniCoMo` 与 `python coverage.py /path/to/UniCoMo`。重新采集时在独立的工作目录副本中使用 `collect.py`；BERT 两批实验分别由 `bert.py freeze`、`holdout.py freeze` 接作者仓库路径生成预测锁，计时结束后再执行各自的 `score`。读取已有计时的评分与校验均可离线运行。[原生采集](../../work/2026-12-03/unseen-scheduling/unicox/collect.py) · [预先冻结与留出评估](../../work/2026-12-03/unseen-scheduling/unicox/holdout.py)
+
+## UniCoX 论文实验复核
+
+2026-12-04。测试使用论文的 BERT-base、BERT-tiny、ResNet-50、MobileNetV2，序列长 128，图像为 224×224。静态排名覆盖 batch 1、16，在线搜索使用 batch 1。论文中的 BERT-tiny 为六层、隐藏维 512、8 个头，本次沿用作者的网络定义。本文的 EPYC 数据均取自主机 CPU。作者报告的两种设备为 Xeon Platinum 8488C 和 NVIDIA A100。[论文](https://doi.org/10.1109/TC.2025.3626148) · [固定提交的作者仓库](https://github.com/ZhW-loop/UniCoMo/tree/00f36d252336cde727d784187af06717636aed91) · [四网子图清单](../../work/2026-12-04/unicox-metaschedule/tasks/index.json)
+
+EPYC 上按作者计时方法重建表 IV，UniCoX 在 108 个小候选组上的 Top-1 / Top-5 为 0.7033 / 0.9625。四网各选一个高频子图且每组取满 2,000 条合法轨迹时为 0.6014 / 0.6992。四网完成 24,000 次预算内搜索尝试，整图均未超过同网在线基线。两个 BERT 的差距已通过只补缺失点积的对照定位。下文保留首轮盲测及各次测量协议的差别，最终端到端计时见本节末尾。[作者计时器结果](../../work/2026-12-04/unicox-metaschedule/protocol-scores.json) · [大池结果](../../work/2026-12-04/unicox-metaschedule/valid-baselines.json) · [整图结果](../../work/2026-12-04/unicox-metaschedule/live-scores.json)
+
+### 公开材料能恢复到哪一步
+
+作者公开的是前作 UniCoMo。查询了作者账户、分支、发行版和 fork，以及 GitHub README、Zenodo、DataCite、Hugging Face 和论文 DOI 的关联记录。唯一公开 fork 与上游无提交差异。检索中未找到可核验的 TensorizeSetX 原始计时、TC 正式实现与权重、逐轮日志或整网量化参数。前作仓库分开提供 GPU 整网提取和 CPU 算子描述，含 x86 16×4 VNNI 规则。本次使用该提交的 TVM 0.16.dev0 和 LLVM 14.0.6，重建了缺少的 8×4 规则、图 13 行为编码和排名器。[检索回执](../../work/2026-12-04/unicox-metaschedule/artifact-search.json) · [CPU TIR 提取](../../work/2026-12-04/unicox-metaschedule/extract_tasks.py) · [网络与基线](../../work/2026-12-04/unicox-metaschedule/rank.py)
+
+从前作自带的 CPU 枚举入口重新提取了 10 种架构的 84 组配置。75 组直接生成 1,596 条归约子图记录。另 9 组 BERT-medium 在原公开源码中对应空的 `pass` 分支。其完整前端指定 12 层、隐藏维 1,024、前馈维 4,096、16 个头，单层几何与 24 层 BERT-large 相同。按层数还原出现次数后补得 51 条记录，使用实际 batch 1、序列长 128 的 BERT-medium 量化 Relay 图独立验证了 96 个点积的形状及频数。84 组现有 1,647 条子图记录，按完整 TVM IR 序列化摘要计为 1,574 个不同 TIR。此处恢复了工作负载定义，原始逐程序计时和原文数据划分仍缺失。[全量配置与 TIR](../../work/2026-12-04/unicox-metaschedule/workloads84/index.json) · [空分支与恢复验证](../../work/2026-12-04/unicox-metaschedule/workloads84/recovered/check.json) · [作者 CPU 枚举入口](https://github.com/ZhW-loop/UniCoMo/blob/00f36d252336cde727d784187af06717636aed91/TensorizeSet/dump_op2task.py)
+
+### 表 IV 的 Task 1
+
+K 表示 512 位 VNNI 的 16×4 点积。下表的原文列来自 Xeon 8488C，本次列来自 AMD EPYC 9K84。在 108 个可用的模型子图记录上，各方法对相同的 12 个原生候选排序，共 1,296 个候选。Top-k 按子图出现次数加权，分子为每个子图的实测最快延迟之和，分母为预测前 k 项中实测最快延迟之和。1 为最优。各候选使用 5 次实机计时的中位数。[得分与每项覆盖](../../work/2026-12-04/unicox-metaschedule/scores.json) · [预测锁](../../work/2026-12-04/unicox-metaschedule/predictions.json)
+
+| 方法 | 原文 Top-1 | 本次 Top-1 | 原文 Top-5 | 本次 Top-5 |
+|---|---:|---:|---:|---:|
+| TDTenSet | 0.8275 | 0.3926 | 0.8664 | 0.9760 |
+| TDTLP | 0.9238 | 0.5924 | 0.9649 | 0.8946 |
+| UniCoMo | 0.9022 | 0.3978 | 0.9695 | 0.9421 |
+| UniCoX | 0.9113 | 0.6485 | 0.9736 | 0.9768 |
+
+256 位 L 另有 112 个子图记录、1,344 个候选，UniCoX 得分为 0.3838 / 0.8106。共 2,640 个静态测试候选通过独立 CPU FP64 全元素核对，测试计时回执均引用预先冻结的预测摘要。原文每种 intrinsic 平均约 1,000 个子图，每子图采样上限为 2,000。这里独立训练网络为 BERT-large、ResNet-18 和 DenseNet-121，去除了与测试子图在算子、输入输出和卷积参数上重叠的记录，共 1,944 条训练计时。未覆盖项包括深度卷积及部分分类层。K 和 L 的覆盖分别为 450/488 和 454/488 次子图出现。[运行回执](../../work/2026-12-04/unicox-metaschedule/receipts) · [原生程序与调度轨迹](../../work/2026-12-04/unicox-metaschedule/programs) · [训练集](../../work/2026-12-04/unicox-metaschedule/train/index.json)
+
+在同一批固定计时内，将每组候选从 12 项抽到 6 项，K 的 Top-5 由 0.9768 升至 0.9948。L 在 BERT-base 的 batch 16 前馈层把 62.989 ms 的候选排第一，实测最优为 9.690 ms。训练数据规模、目标 CPU 和表征同时变化，单凭总分无法将 Top-1 的差额归给其中一项。[候选池和逐子图损失](../../work/2026-12-04/unicox-metaschedule/diagnostics.json)
+
+构建过程中，重建的 L 指令首次暴露出真实错算。在输出宽度 1,000 的 dense 上，四个 K 字节在每一行连续，相邻输出对应的四字节组跨行。一次 32 字节连续载入跨错地址，独立 FP64 最大绝对误差达到 398。单独预打包仍会被调度内联消掉。补入 RHS 打包和调度完成后的匹配区域连续性检查，再重新生成受影响的程序。本节所有正式计时均来自通过数值核对的候选。另对作者前作编译器作了一处小改动，让单个无法张量化的候选返回失败，保留同代其他候选。[8×4 指令定义](../../work/2026-12-04/unicox-metaschedule/intrinsic_l.py) · [调度后检查](../../work/2026-12-04/unicox-metaschedule/candidates.py) · [失败对照](../../work/2026-12-04/unicox-metaschedule/packed-before-guard) · [编译器补丁](../../work/2026-12-04/unicox-metaschedule/invalid-candidate.patch)
+
+### 图 16、图 17 和表 VIII
+
+图 16 比较各方法 200 轮后的延迟。图 17 固定在线基线第 200 轮的延迟，比较达到该阈值所需的搜索时间。表 VIII 反过来固定 UniCoX 的延迟，让在线基线继续搜索。八个可见子图用 PDF 矢量路径和坐标刻度读数，可独立复算近似比值。搜索的算术、几何、调和平均及总时间之比分别为 13.93、12.44、11.07、10.77。推理对应为 2.43、2.37、2.32、2.12。正文写 11.3× 和 1.9×，缺少原始日志及聚合权重，无法由这四种口径同时还原两项摘要结果。[逐图曲线末点和阈值区间](../../work/2026-12-04/unicox-metaschedule/paper-figures.json) · [矢量读图代码](../../work/2026-12-04/unicox-metaschedule/paper_figures.py)
+
+| 模型 | 图 17 A100 搜索 | 图 17 Xeon 搜索 | 图 16 A100 推理 | 图 16 Xeon 推理 |
+|---|---:|---:|---:|---:|
+| BERT-base | 20.11× | 13.07× | 2.73× | 1.97× |
+| BERT-tiny | 19.71× | 24.86× | 2.12× | 2.64× |
+| ResNet-50 | 9.14× | 8.44× | 3.28× | 2.26× |
+| MobileNetV2 | 5.44× | 10.65× | 1.60× | 2.82× |
+
+### A100 离线编译
+
+对四网的两个 batch，各取一个能够张量化的真实子图，在 A、B、C、D 四种语义上生成 MetaSchedule 候选，共 32 组。CUDA 工具链以 sm_80 为目标构建 cubin，每组反汇编均含 HMMA。A、B、D 使用前作对应的 WMMA 调度。C 补入逻辑 16×8×16、B 转置的 TIR intrinsic，按 PTX 文档实现每个线程持有的寄存器片段并发射单个 mma.sync。每组保留了调度轨迹、CUDA 源码和 SASS。现有环境没有 A100 实机，GPU 路径的输出、排名和延迟均待原端验证。[编译及反汇编记录](../../work/2026-12-04/unicox-metaschedule/gpu-codegen) · [GPU 编译脚本](../../work/2026-12-04/unicox-metaschedule/gpu_codegen.py) · [NVIDIA 的寄存器布局](https://docs.nvidia.com/cuda/parallel-thread-execution/#warp-level-matrix-fragment-mma-16816-float)
+
+### 训练代码与候选规模的独立对照
+
+前作按每个 workload 文件和 intrinsic 单独取五次计时均值，以该组最短延迟除以各程序延迟形成标签，再打散所有程序，以至多 1,024 个程序计算一个 LambdaRank 损失。按此实现重训 53 轮，仍只使用训练集计时。后续复算发生在首轮盲测完成之后。在线搜索使用的 K+L 联合模型在任何完整 UniCoX 搜索开始前冻结，权重 SHA-256 为 `bbfabf17f7bfddf3b58c2753bf2d8d9e5e7b8471651303823509caa7466fc900`。[前作标签代码](https://github.com/ZhW-loop/UniCoMo/blob/00f36d252336cde727d784187af06717636aed91/tensorize_notation/TN_make_dataset.py) · [前作批次代码](https://github.com/ZhW-loop/UniCoMo/blob/00f36d252336cde727d784187af06717636aed91/TensorizeSet/pkl2DataLoader.py) · [重训与权重摘要](../../work/2026-12-04/unicox-metaschedule/precursor_fit.py) · [同候选复算](../../work/2026-12-04/unicox-metaschedule/precursor-scores.json)
+
+| K 的测试范围 | 训练方法与计时口径 | Top-1 | Top-5 |
+|---|---|---:|---:|
+| 全部 108 组，每组 12 项 | 首轮盲测，K 单独训练，计时中位数 | 0.6485 | 0.9768 |
+| 相同组、相同排序 | 仅将测试计时改成均值 | 0.6450 | 0.9757 |
+| 相同组、相同候选 | 按前作方法重训，K 单独训练，均值 | 0.6371 | 0.9540 |
+| 相同组、相同候选 | 按前作方法重训，K+L 联合训练，均值 | 0.4911 | 0.8502 |
+| 四个高频子图，各采样 2,000 次 | 首轮 K 权重，中位数 | 0.4449 | 0.9758 |
+| 同上，逐程序复用相同计时 | 按前作方法重训，K 单独训练，中位数 | 0.8025 | 0.9659 |
+| 同上，逐程序复用相同计时 | 按前作方法重训，K+L 联合训练，中位数 | 0.6781 | 0.9655 |
+
+K 单独重训的 TDTLP、UniCoMo 得分分别为 0.5381 / 0.9444 与 0.4056 / 0.9217。K+L 联合模型评估 L 得到 0.4727 / 0.9685。大池实验按子图出现次数选择每网 batch 1 最高频且可张量化的一个子图。BERT-base、BERT-tiny、ResNet-50 和 MobileNetV2 分别产生 666、757、1,998、1,997 个不同汇编哈希，合计 5,418 个。候选数从 12 增至各自全池，采用前作训练方法的 K 单宽度模型在这四个子图上的 Top-1 由 0.6149 升至 0.8025，中间点有升有降。候选规模、工作负载组合和训练批次共同决定汇总结果。静态测试中没有两个同组候选向重建的 UniCoX 输入完全相同的有效特征张量。[大候选池与每个规模的得分](../../work/2026-12-04/unicox-metaschedule/large-pool-recipes.json) · [同组特征核对](../../work/2026-12-04/unicox-metaschedule/feature-aliases.json)
+
+按前作方法训练后的 K 单宽度和 K+L 联合模型，在各自 K、L 测试中损失最大的子图都是 BERT-base batch 16 的 FFN 输出投影，形状为 `[16,128,3072] × [16,768,3072]ᵀ`，每网出现 12 次。这一项分别占加权 Top-1 超额耗时的 31.7% 与 49.1%，两者均把池中实际最快者排在第四。独立换核、每候选 30 次交错复测，K 的第一名与最快者分别为 15.866 / 8.634 ms，L 为 39.490 / 18.785 ms。两者均通过全元素 FP64 检查。K 的第一名把主体拆为 128 个并行迭代，显式展开上限 512，最终汇编内有 192 处 `vpdpbusd`。最快者拆为 256 个并行迭代，展开上限 16，汇编中有 16 处该指令。该计数是静态指令数。不同调度均发射了正确宽度的点积，差距已定位到对循环分块、并行与展开组合的排序。当前对照同时改变多项调度参数，不能给每项参数单独归因。[TIR 与汇编](../../work/2026-12-04/unicox-metaschedule/regret) · [成对重测](../../work/2026-12-04/unicox-metaschedule/regret/paired.json)
+
+### 整模部署与精度
+
+使用前作的完整网络定义，以固定种子生成权重及两个输入，按相同 Relay 图进行成对比较。CPU 的公开算子描述与完整模型的接口有差别。BERT 的描述消费已转置的 RHS，整网实际给出 `[K,N]`。部署端缓存常量权重，动态 RHS 的转置计入每次整模计时。ResNet 有带通道补偿的卷积，已融合 ReLU 的候选用有界整数平移恢复原累加，再进行相同的补偿。每次前向可接入 BERT-base 96/96、BERT-tiny 48/48 个批量点积，ResNet-50 36/53、MobileNetV2 35/52 个卷积，其余图节点执行原 TVM 函数。每个绑定在整网实际输入上对照原内核，两份输入的全部公开输出均参与核对。模型权重、量化常数和这里的部署适配均会影响绝对延迟。[部署适配](../../work/2026-12-04/unicox-metaschedule/graph_adapter.c) · [整网绑定清单及生成物](../../work/2026-12-04/unicox-metaschedule/full-graph)
+
+CPU FP64 独立解释量化前向的浮点部分，保留整数运算语义。重建的主配置下，与参考相差最大的输出元素在 MobileNetV2 为 0，在 ResNet-50 为 2.38×10⁻⁷，在 BERT-base、BERT-tiny 为 4.6222、4.4844。BERT 的分歧已出现于点积之前的量化阈值。tiny 的位置 `[0,78,264]` 首次产生 −22 与 −21 的整数差。base 在后续位置 `[0,24,573]` 的舍入输入为 −0.4998469 与 −0.5002717，舍入得 0 与 −1，按原图转为 uint8 后产生 0 与 255。保持种子和调度不变，改用有符号激活及精确的 VNNI 零点修正，BERT-base、BERT-tiny 的整模最大绝对误差分别降至 0.2630、0.1113。尚无作者的模型容差和整网量化常数，不能据此确认原模型精度通过。[FP64 解释器](../../work/2026-12-04/unicox-metaschedule/full_reference.py) · [BERT-base 临界值](../../work/2026-12-04/unicox-metaschedule/full-graph/bert_base/thresholds.json) · [BERT-tiny 临界值](../../work/2026-12-04/unicox-metaschedule/full-graph/bert_tiny/thresholds.json) · [六张图全部公开输出误差](../../work/2026-12-04/unicox-metaschedule/full-graph/buffer-dtype-control.json)
+
+### 候选构建失败如何传到整模延迟
+
+TVM 先轮询每个任务一次。梯度调度器只在该任务有有效延迟时计算后续优先级。没有有效计时的任务获得 −10⁹。只要还有梯度更高的任务，失败任务就分不到下一轮。BERT-tiny 的 TDTLP 实验中，前馈扩展点积 `0a3c869069aed6fedc45` 的 10 个候选全部失败，最终整轮 2,000 次尝试中该任务仍只有这 10 次。其余任务继续得到预算。TVM 自带进度表还会跳过延迟为 N/A 的任务，所以直接读取其 Total latency 会少算回退开销。本实验从原生数据库逐任务计数，并将缺失节点接回原内核后测真实整图。[任务调度器源码](https://github.com/ZhW-loop/UniCoMo/blob/00f36d252336cde727d784187af06717636aed91/src/meta_schedule/task_scheduler/gradient_based.cc#L65) · [TVM 进度表的汇总代码](https://github.com/ZhW-loop/UniCoMo/blob/00f36d252336cde727d784187af06717636aed91/src/meta_schedule/task_scheduler/task_scheduler.cc#L288) · [BERT-tiny 的 TDTLP 原始记录](../../work/2026-12-04/unicox-metaschedule/live/bert_tiny-tdtlp-2000)
+
+并发采集时发现两项独立的实验环境问题。TVM 默认线程绑定覆盖了最初指定的 CPU 核集。四网正式搜索重新启用显式绑核，设置 `TVM_BIND_THREADS=0`，逐批检查所有工作线程。前作编译器的公共子表达式消除在进程级共享可写缓存，四个编译线程并发写入时曾发生崩溃。将缓存改为线程局部后，24 个回放样本在串行和并行编译中均复现原汇编 SHA-256。旧绑定结果，以及崩溃前 MobileNetV2 的 690 项和 BERT-base 的 1,890 项，均独立保存在对照目录。正式表只采用从第一轮开始完成的搜索。[绑核对照](../../work/2026-12-04/unicox-metaschedule/affinity-control) · [崩溃堆栈和重编译核对](../../work/2026-12-04/unicox-metaschedule/cse-control) · [线程局部缓存补丁](../../work/2026-12-04/unicox-metaschedule/cse-worker-cache.patch)
+
+### 按作者计时器重建表 IV 的标签
+
+前作的 `dump_measured.py` 使用 `number=3, repeat=1, min_repeat_ms=0, enable_cpu_cache_flush=False`。直接运行该版本 TVM 的 `run_evaluator_common`，一次预热后在原生计时区间连续执行三次。GPU 和 P800 加速卡均未参与。在同一组 EPYC 核心 97–100 上，对 1,944 个训练程序和 2,640 个留出程序分别用该计时器与主机单次计时法重测。每个程序先经过相同输入的独立 FP64 核对，382 组输出摘要全部与首轮一致。下表为 K 单宽度、80 组训练、108 组测试、每组 12 个候选，训练与评估统一使用作者计时器。[作者计时器配置](https://github.com/ZhW-loop/UniCoMo/blob/00f36d252336cde727d784187af06717636aed91/TensorizeSet/dump_measured.py#L191) · [两种计时的原始回执](../../work/2026-12-04/unicox-metaschedule/timing-protocol) · [同核排名复算](../../work/2026-12-04/unicox-metaschedule/protocol-scores.json)
+
+| 方法 | 论文 Top-1 / Top-5 | EPYC 重建 Top-1 / Top-5 |
+|---|---:|---:|
+| TDTenSet | 0.8275 / 0.8664 | 0.7079 / 0.9637 |
+| TDTLP | 0.9238 / 0.9649 | 0.5346 / 0.9821 |
+| UniCoMo | 0.9022 / 0.9695 | 0.6909 / 0.9426 |
+| UniCoX | 0.9113 / 0.9736 | 0.7033 / 0.9625 |
+
+同样的 80 个训练子图内，用固定随机次序分别保留 3、6、12 个候选，均以同一 108 组完整测试池评分。训练标签数为 240、480、960，UniCoX 的 Top-1 依次为 0.4459、0.6692、0.7033，Top-5 为 0.9254、0.9292、0.9625。网络结构、初始化种子、训练轮数和每轮优化器步数相同。这直接检验了当前范围内训练标签密度的影响。对论文完整 TensorizeSetX 的得分仍需原始数据或更大规模的同端采集。TDTenSet 采用 TVM PerStoreFeature 与 pack-sum XGBoost，TDTLP、UniCoMo 采用固定提交的 attention 实现。UniCoX 以该提交的 PerBlockFeature 重建行为编码和路由，论文中的逐层带宽、每层专用编码器和正式训练权重未公开复得。[训练实现与子采样](../../work/2026-12-04/unicox-metaschedule/precursor_fit.py)
+
+同核同批的交叉实验还把“训练标签变化”与“测试计时变化”拆开。固定作者计时器评估时，仅用主机单次计时的均值训练，UniCoX 为 0.3975 / 0.9723。改用作者计时器标签训练后，为 0.7033 / 0.9625。反过来，固定后一套训练权重而把测试计时换成主机均值，得分为 0.7184 / 0.9622。80 个训练子图中有 8 个换了计时方式就改变了最快候选，共有 183/5,280 对候选交换了延迟次序。这个量化结论限于本次固定种子和小训练集，它将一部分差距定位到了标签生成与训练。[训练和评估交叉结果](../../work/2026-12-04/unicox-metaschedule/protocol-scores.json) · [计时次序变化](../../work/2026-12-04/unicox-metaschedule/timing-order-control.json)
+
+### 补上前作的候选演化步骤
+
+首轮静态样本从 `SampleInitPopulation` 直接取得。公开的 `dump_programs.py` 还会调用 `EvolveWithCostModel`，初始种群 512，使用随机代价模型做三次遗传迭代，再从结果里筛选合法调度。对前述四个高频子图保持工作负载、种子、排名器和测量核心不变，各取 2,000 次候选提议。加入演化后得到 BERT-base 663、BERT-tiny 731、ResNet-50 1,978、MobileNetV2 1,963 个不同的合法机器程序。与初始采样重合的分别只有 178、182、513、517 个。同一机器程序新旧计时之比的中位数分别为 0.980、0.996、1.003、0.970。前作训练方法的 K 模型在两个候选池的加权 Top-1 从 0.8025 变为 0.3661，K+L 联合模型则从 0.6781 变为 0.8613。因此即便每组提议次数相同，采用不同候选生成入口也足以改变两个模型的排序。[作者生成程序](https://github.com/ZhW-loop/UniCoMo/blob/00f36d252336cde727d784187af06717636aed91/TensorizeSet/dump_programs.py#L207) · [演化候选评分](../../work/2026-12-04/unicox-metaschedule/evolved-pool-recipes.json) · [共有机器码的重复计时](../../work/2026-12-04/unicox-metaschedule/sampling-crosscheck.json)
+
+### 端到端训练条件与论文的差异
+
+论文 CPU 端的 UniCoX 从 Task 15（J、N、O）迁移到 Task 16（K、L、P），TDTLP 直接在 Task 16 训练。GPU 端的 UniCoX 按 Task 7、8、9 顺序学习，TDTLP 在 Task 7、8 训练。UniCoX-lite 另外跨 CPU、GPU 学习。此次 EPYC 端的在线基线运行 TVM 自带的 XGBModel，每轮可更新。UniCoX 和 TDTLP 分别冻结重建的 K、L 联合训练权重，整轮搜索中不更新。UniCoX 用前作的分组归一化、打散后的批次和 LambdaRank 训练，TDTLP 用前作的轨迹编码与 attention 模型。没有 J/N/O/P 的同端标签，原文迁移训练、跨设备 lite 和原作者权重的贡献仍不可单独估计。静态表 IV 单宽度的作者计时器重训，以及整模搜索开始前已冻结的联合权重，是两个不同实验。[论文](https://doi.org/10.1109/TC.2025.3626148) · [冻结记录](../../work/2026-12-04/unicox-metaschedule/locks/before-precursor-full-search.txt) · [搜索入口](../../work/2026-12-04/unicox-metaschedule/live_search.py)
+
+### 每个子图取满 2,000 条合法轨迹
+
+沿用每网预选的最高频 K 子图和前作的演化采样，以合法且不同的 trace 数达到 2,000 为停止条件。BERT-base、BERT-tiny、ResNet-50、MobileNetV2 分别需要 5,878、5,216、2,000、2,000 次提议，最终得到 1,982、1,953、1,972、1,948 个不同机器程序。每个程序均在原生执行后与 FP64 全元素比对，并按作者计时器配置采集。相同机器程序共享实测时间，在排名时保留各自的 trace 位置。四组共 8,000 条轨迹、7,855 个原生程序，TDTLP 各轨迹均成功编码，UniCoMo 的步骤均在其训练长度内。[四组原始数据](../../work/2026-12-04/unicox-metaschedule/valid-pool) · [四种方法的复算结果](../../work/2026-12-04/unicox-metaschedule/valid-baselines.json)
+
+| 以相同 960 个 K 训练标签拟合的方法 | 四个高频子图，Top-1 | 四个高频子图，Top-5 |
+|---|---:|---:|
+| TDTenSet | 0.6121 | 0.8260 |
+| TDTLP | 0.7459 | 0.8848 |
+| UniCoMo | 0.6266 | 0.8969 |
+| UniCoX | 0.6014 | 0.6992 |
+
+为分离子图组成和池大小的影响，固定这四个子图、训练权重、候选到达顺序和实测延迟，先只在每组最先生成的 12 条合法轨迹上选取候选，UniCoX 得到 0.7158 / 0.9289。在相同四组的完整 2,000 条轨迹上得到 0.6014 / 0.6992。两者的最优参照都是各自池中实测最快者。论文在更大的子图总体上汇总。这里的四组结果直接检验了小池 Top-5 对相同子图大池表现的代表性。[冻结排序与加权得分](../../work/2026-12-04/unicox-metaschedule/valid-pool-scores.json)
+
+### 冻结模型漏选的 BERT 点积
+
+BERT-base 的 UniCoX 搜索有 1,781/2,000 个候选成功计时，在线 XGBoost 为 1,281/2,000。总量掩盖了算子分布。UniCoX 首轮为常量权重的 768→768、768→3,072、3,072→768 三类点积各选 10 个候选。逐条回放，30 个全部在向量广播降级时因 lane 数不匹配而构建失败。之后各组均再无候选，整图每次前向的 48+12+12 次调用回退到原始内核。BERT-tiny 两个 FFN 点积同样各有 10 个首轮宽度失败，此后预算耗尽也没有再尝试。直接在同批 BERT-tiny 推理中保留冻结模型的其余选择，只将这两个空位填入在线搜索已有的内核，整图从 637.393 ms 回到 5.916 ms，同批在线基线为 5.928 ms。逐节点和整图输出在两份输入上均逐位相同。TDTLP 只漏一个点积，填回后从 464.103 ms 回到 6.730 ms。因果证据覆盖本次重建链路中“候选构建失败、任务丢失预算、回退占满整模时间”的过程。[三组逐条回放与原始 TIR](../../work/2026-12-04/unicox-metaschedule/failed-sites) · [BERT-tiny 对应的同轮计时](../../work/2026-12-04/unicox-metaschedule/full-graph/bert_tiny/baselines.json)
+
+### 四网完整搜索与整图实测
+
+每个模型分别运行在线 XGBoost、冻结 TDTLP 和冻结 UniCoX。每种方法用 200 轮 × 10 项搜索预算，每个已构建的候选先核对 FP64 参考。按真实调用次序部署在线和冻结方法的末轮计划，用固定的同一组四个物理核做 21 轮随机交错计时。在线和 UniCoX 的主要推理比取两者中位数之比，区间通过配对重采样这 21 轮估出，仅反映此搜索种子下的部署计时波动。TDTLP 另与原始图、在线方法、UniCoX 及适用的补内核对照在同一组核交错复测。下表单列该次在线、TDTLP、UniCoX 三项，以便同轮比较。[真实 GraphExecutor 记录](../../work/2026-12-04/unicox-metaschedule/full-graph) · [搜索数据库和逐轮回执](../../work/2026-12-04/unicox-metaschedule/live) · [汇总与区间](../../work/2026-12-04/unicox-metaschedule/live-scores.json)
+
+| 模型 | 在线 / UniCoX 主对照（ms） | 推理倍数 [95% 区间] | 另一次同轮在线 / TDTLP / UniCoX（ms） |
+|---|---:|---:|---:|
+| BERT-base | 22.521 / 2103.927 | 0.0107× [0.0106, 0.0108] | 22.228 / 25.534 / 2041.179 |
+| BERT-tiny | 5.905 / 651.370 | 0.0091× [0.0091, 0.0092] | 5.928 / 464.103 / 637.393 |
+| ResNet-50 | 12.881 / 13.169 | 0.9782× [0.9774, 0.9788] | 15.424 / 17.096 / 15.930 |
+| MobileNetV2 | 1.446 / 1.533 | 0.9430× [0.9270, 0.9550] | 1.470 / 1.729 / 1.593 |
+
+搜索阈值取在线方法第 200 轮的整图中位延迟。按先后顺序恢复各个发生变化的计划，先用 7 次计时筛选，再与在线终点交错 15 次确认。对于有原内核回退的计划和已覆盖所有可替换子图的计划，分别报告首次确认时间。原图已经达到阈值时，调用搜索之前即可满足该目标。搜索墙钟含提议、排序、编译和候选校验计时，不含离线训练和事后用整图回放各计划的时间。
+
+| 模型 | 在线搜索全程 / UniCoX 搜索全程（s） | 原图已达阈值 | 允许回退的首个搜索计划达标（s） | 全覆盖首次达标（s） | 在线全程 / 全覆盖首次达标 |
+|---|---:|:---:|---:|---:|---:|
+| BERT-base | 2097.2 / 3012.7 | 否 | 预算内未达 | 预算内未达 | — |
+| BERT-tiny | 2127.4 / 2716.5 | 否 | 预算内未达 | 预算内未达 | — |
+| ResNet-50 | 3768.1 / 4096.4 | 是 | 16.3 | 预算内未达 | — |
+| MobileNetV2 | 3049.4 / 3367.9 | 否 | 预算内未达 | 预算内未达 | — |
+
+候选通过编译并取得有效计时的数量，可以和覆盖缺口对照检查。下表的“排名”包括特征提取及对候选种群评分；“运行及校验”包含独立参考比对。另有生成候选、框架调度等未归入这三列的墙钟，因此各列不直接相加得到搜索全程。
+
+| 模型 | 有效候选数，在线 / TDTLP / UniCoX（各 2,000） | UniCoX 排名（s） | 构建（s） | 运行及校验（s） |
+|---|---:|---:|---:|---:|
+| BERT-base | 1281 / 678 / 1781 | 1448.3 | 432.0 | 75.1 |
+| BERT-tiny | 1640 / 477 / 1142 | 1314.5 | 347.8 | 73.3 |
+| ResNet-50 | 1880 / 1584 / 1910 | 1770.9 | 296.4 | 81.0 |
+| MobileNetV2 | 1948 / 1768 / 1961 | 1509.7 | 176.2 | 77.5 |
+
+BERT-base 的同轮替换确认了任务缺失对推理的影响。只补回三类缺失的点积，UniCoX 的 2,041.179 ms 降到 22.353 ms，同批在线为 22.228 ms，其他已选内核全部保持原选择。两个 BERT 的慢点均能通过只替换未覆盖节点来复现和解除。[BERT-base 的逐次耗时与校验](../../work/2026-12-04/unicox-metaschedule/full-graph/bert_base/baselines.json)
+
+两个 CNN 在搜索终点都覆盖了每个可接入的子图。按出现次数加总这些候选的独立耗时，ResNet-50 的在线 / UniCoX 是 6.249 / 6.814 ms，MobileNetV2 是 0.778 / 0.891 ms。在这两张图上，选中的子图本身已经更慢，整图计时也确认了这个方向。ResNet-50 的 stock 原图为 11.282 ms，已经快过在线终点的 12.881 ms；允许回退时 16.3 s 的首次确认时间不能归功于训练得到的模型。四网均未在预算内用全覆盖计划达到在线延迟，因此没有可报告的全覆盖平均搜索倍数。
+
+四网各自冻结排序的累计时间为 1,315–1,771 s，在线 XGBoost 的评分为 931–1,442 s、在线更新仅 13–19 s。冻结模型评分计时中，90.5%–93.1% 花在 TVM 的逐块特征提取和读取 trace 的 intrinsic 宽度上。重建实现省去了少量在线训练开销，却增加了每轮候选种群的打分开销，这一差距已在各阶段的独立计时中观察到。原作者实现、标签和迁移权重缺失，不能将这些耗时转记到其 Xeon 或 A100 上。[阶段计时汇总](../../work/2026-12-04/unicox-metaschedule/live-scores.json) · [复算与重新采集](../../work/2026-12-04/unicox-metaschedule/REPRODUCE.md)
+
+![论文 Xeon 与本次 EPYC 四网实测对照](../../work/2026-12-04/unicox-metaschedule/validation.png)
+
+## 用设备实测标签训练 Inductor 流计划排序器
+
+在 P800 卡 4 采集 486 个计划，留出 12 个作为成对校准，其余 474 个参与训练。对另一台主机的卡 6 单独做 15 项校准，冻结预测，再穷举五张留出图上的 162 个计划。神经网络的流数、提交顺序、完整计划分别命中 2/5、1/5、0/5，所选计划相对实测最快平均慢 4.85%，最大慢 10.99%。同一回执上，只用 3 个单算子探针的解析关键路径基线平均慢 3.28%。这一版在该测试集上还没有显示出取代解析模型的性能优势。设备计算使用 FP32，精度按 CPU FP64 参考逐计划核对。[实验设计、数据集与各端结果](../../work/2026-12-04/inductor-stream-ranker/README.md) · [P800 留出图逐计划实测](../../work/2026-12-04/inductor-stream-ranker/p800-card6-calibrated/evaluation.json)
+
+补入壁仞同批板上标签后，两端合计 948 个监督计划。联合权重在五张留出图上，P800 卡 6 的流数、顺序、完整计划分别命中 5/5、3/5、3/5，平均损失 3.85%；壁仞卡 1 分别为 4/5、4/5、4/5，平均损失 0.15%。只用 P800 标签训练，再给壁仞 15 项本卡校准，完整计划降到 0/5，平均损失 3.24%。相同联合权重在 P800 卡 4 做同卡校准和验证时，完整计划也只有 0/5。这批实验支持在两端共享特征和网络，跨芯片、跨卡选择最优计划的稳定性仍然不足。寒武纪等待 aTrust 恢复后另行实测。[逐图选错损失及卡 4 对照](../../work/2026-12-04/inductor-stream-ranker/README.md#p800-与壁仞的联合训练和留一芯片验证) · [联合回执](../../work/2026-12-04/inductor-stream-ranker/measured-p800-biren/evaluation.json)
+
+### 跨芯片复用勘误与样本量对照
+
+原 P800 卡 4 的 474 个监督标签中，154 个中位数超过整次进程用时允许的上界。对应权重的旧命中数可以复算，依据这些数字直接判断芯片迁移能力的结论需修正。同一批提交交换新旧计时事件的起点、终点，P800 卡 5 的 1,350 个超界读数全部跟随复用起点，全用新事件的 4,401 个读数均在主机完成时间内。使用这份全量重测数据，固定训练图、474 个标签、优化步数和配对种子，用同图同计划的 222 个壁仞标签替换 P800 标签，壁仞留出图平均损失的中位数由 2.33% 降至 0.38%。把两张 P800 卡的标签加至 948 个为 2.27%。当前证据支持同时解决计时质量和目标设备覆盖，再用更多未见计算图验证泛化。[定位与逐组对照](../../work/2026-12-04/inductor-stream-ranker/transfer-diagnosis/README.md)
+
+新权重冻结后，两端各独立重测 162 个候选。仅用已通过墙钟核对的 P800 标签训练，壁仞仍为 0/5，平均慢 3.30%。两端联合训练后，壁仞为 3/5，平均慢 0.26%。这表明清除错误计时后仍有目标设备覆盖缺口。[新冻结预测的两端验证](../../work/2026-12-04/inductor-stream-ranker/transfer-diagnosis/verified-cross/evaluation.json)

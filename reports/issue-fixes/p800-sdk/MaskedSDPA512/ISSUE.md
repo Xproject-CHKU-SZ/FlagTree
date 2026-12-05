@@ -25,3 +25,7 @@ D06、D08、D09 修补 FlagGems ON 的 bias、掩码构造及非方形边界。M
 ## 749 模型主批次的原配置补测
 
 原配置的 Q 为 [32,4,176,512]。保留原布尔掩码和 scale 使用 math 路径，FP16 与 FP32 两次均越过原生高效注意力第 340 行。独立 FP32 参考随后在厂商 bmm_one_loop 的 OneLoop 参数实例化处终止。两个用例仍保留失败。 [float16 设备回执](../../../../review-local/f06-all-models-20261119/results/39b44716f6fa2e5010de-float16-1796060817871646969/status.json) · [float32 设备回执](../../../../review-local/f06-all-models-20261119/results/39b44716f6fa2e5010de-float32-1796061190115483108/status.json)
+
+## 20261204 完整任务回执
+
+在 20261119 固定修订的 EmbeddingGemma-2 上，补齐 SDK07 与 M75 的组合后，完整 NanoMSMARCORetrieval 的 P800 eager 和 A100 得分均为 0.51112。[设备与任务回执](../../P800-eager-21个缺分模型完整任务补测-20261204.md)

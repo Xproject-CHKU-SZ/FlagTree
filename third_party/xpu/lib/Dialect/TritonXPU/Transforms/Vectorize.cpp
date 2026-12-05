@@ -1799,17 +1799,16 @@ struct TritonXPUVectorizePass
               canSVOpt = false;
               return;
             }
-            auto lDefineOp =
-                vBinOp.getLhs().getDefiningOp(); // getLhs define op
-            auto rDefineOp = vBinOp.getRhs().getDefiningOp();
+            Operation *lhs = layoutSource(vBinOp.getLhs());
+            Operation *rhs = layoutSource(vBinOp.getRhs());
+            bool scalarLhs = SVOptimization_Cond(lhs);
+            bool scalarRhs = SVOptimization_Cond(rhs);
 
-            bool lCond = SVOptimization_Cond(lDefineOp);
-            bool rCond = SVOptimization_Cond(rDefineOp);
-
-            bool opIsLhs = lDefineOp == op;
-
-            if ((opIsLhs ? lCond : rCond) && (lCond != rCond)) {
-              vBinOps[vBinOp] = opIsLhs ? ElemState::SV : ElemState::VS;
+            // getUsers traverses layout conversions. Match the same producer
+            // here before removing its broadcast or changing the operand kind.
+            if (scalarLhs != scalarRhs &&
+                ((scalarLhs && lhs == op) || (scalarRhs && rhs == op))) {
+              vBinOps[vBinOp] = scalarLhs ? ElemState::SV : ElemState::VS;
             } else {
               canSVOpt = false;
             }
@@ -1870,27 +1869,18 @@ struct TritonXPUVectorizePass
         // translation on the residual unrealized_conversion_cast.
         if (isa_and_nonnull<triton::xpu::ConvertLayoutOp,
                             triton::xpu::BroadcastOp>(defOp) &&
-            operand != src && tracesToBroadcast(operand, vBCOp)) {
+            operand != src && layoutSource(operand) == vBCOp.getOperation()) {
           operand.replaceAllUsesWith(src);
         }
       }
     }
   }
 
-  // Returns true if `operand` is produced by `vBCOp`, either directly or
-  // through a chain of convert_layout ops.
-  bool tracesToBroadcast(Value operand, triton::xpu::BroadcastOp vBCOp) {
+  Operation *layoutSource(Value operand) {
     Operation *defOp = operand.getDefiningOp();
-    while (defOp) {
-      if (defOp == vBCOp.getOperation())
-        return true;
-      if (auto cvtOp = dyn_cast<triton::xpu::ConvertLayoutOp>(defOp)) {
-        defOp = cvtOp.getSrc().getDefiningOp();
-        continue;
-      }
-      break;
-    }
-    return false;
+    while (auto cvt = dyn_cast_if_present<triton::xpu::ConvertLayoutOp>(defOp))
+      defOp = cvt.getSrc().getDefiningOp();
+    return defOp;
   }
 
   // To check if the SVOptimization(Own) was successful.
