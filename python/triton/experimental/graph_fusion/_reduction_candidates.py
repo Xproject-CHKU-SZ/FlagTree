@@ -41,14 +41,15 @@ def _batch_tiles(product, shape, axis, budget):
     return width if width < shape[0] else None
 
 
-def rewrite(gm, candidate, *, tile_bytes=128 << 20):
+def rewrite(gm, candidate, *, tile_bytes=128 << 20, targets=None):
     """Rewrite functional ATen IR; report each actual match for measurement."""
     if candidate not in CANDIDATES or tile_bytes <= 0:
         raise ValueError("Unknown reduction candidate or invalid tile budget")
     graph = gm.graph
     records = []
-    for maximum in list(graph.nodes):
-        if not _call(maximum, aten.max.dim) or maximum.kwargs:
+    maxima = [node for node in graph.nodes if _call(node, aten.max.dim)]
+    for ordinal, maximum in enumerate(maxima):
+        if maximum.kwargs:
             continue
         unused_indices = [u for u in maximum.users if _call(u, operator.getitem)
                           and u.args == (maximum, 1) and not u.users]
@@ -73,6 +74,8 @@ def rewrite(gm, candidate, *, tile_bytes=128 << 20):
         if type(dim) is not int or not val.ndim or any(type(n) is not int or n <= 0 for n in val.shape):
             continue
         axis = dim % val.ndim
+        if targets is not None and (ordinal, tuple(val.shape), axis) not in targets:
+            continue
         if val.shape[axis] <= 1:
             continue
         product = tail.args[0]
