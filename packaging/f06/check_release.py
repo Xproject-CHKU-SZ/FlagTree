@@ -67,35 +67,40 @@ def run_cases(norm):
         for broadcast in (False, True):
             b = torch.randn(1 if broadcast else rows, width, generator=generator).cuda()
             total = x + b
-            expected = layer_norm(total, (width,), gamma, beta, 1.e-6)
-            unit = layer_norm(total, (width,), torch.ones_like(gamma), torch.zeros_like(beta), 1.e-6)
-            sensitive = check_rounding_fixture(unit[:4].cpu(), gamma.cpu().tolist(),
-                                                beta.cpu().tolist(), expected[:4].cpu())
-            for dual in (False, True):
-                torch._dynamo.reset()
+            for affine, weight, shift in (('both', gamma, beta), ('weight', gamma, None), ('bias', None, beta)):
+                expected = layer_norm(total, (width,), weight, shift, 1.e-6)
+                sensitive = None
+                if affine == 'both':
+                    unit = layer_norm(total, (width,), torch.ones_like(gamma), torch.zeros_like(beta), 1.e-6)
+                    sensitive = check_rounding_fixture(unit[:4].cpu(), gamma.cpu().tolist(),
+                                                       beta.cpu().tolist(), expected[:4].cpu())
+                for dual in (False, True):
+                    torch._dynamo.reset()
 
-                def operation(x, b, gamma, beta):
-                    residual = x + b
-                    y = layer_norm(residual, (width,), gamma, beta, 1.e-6)
-                    return (y, residual) if dual else y
+                    def operation(x, b, gamma, beta):
+                        residual = x + b
+                        y = layer_norm(residual, (width,), gamma, beta, 1.e-6)
+                        return (y, residual) if dual else y
 
-                def backend(graph, inputs):
-                    records = norm.rewrite(graph)
-                    if len(records) != 1 or records[0]['outputs'] != 1 + dual or records[0]['broadcast'] != broadcast:
-                        raise RuntimeError(f'Unexpected residual LayerNorm rewrite: {records}')
-                    return compile_fx(graph, inputs)
+                    symbols = []
+                    def backend(graph, inputs):
+                        records = norm.rewrite(graph)
+                        if len(records) != 1 or records[0]['outputs'] != 1 + dual or records[0]['broadcast'] != broadcast:
+                            raise RuntimeError(f'Unexpected residual LayerNorm rewrite: {records}')
+                        symbols.append(records[0].get('symbol', 'kl3_model_layernorm'))
+                        return compile_fx(graph, inputs)
 
-                compiled = torch.compile(operation, backend=backend, fullgraph=True, dynamic=False)
-                actual, sources = run_and_get_code(compiled, x, b, gamma, beta)
-                if not any('tle.raw.call(kl3_model_layernorm' in src for src in sources):
-                    raise RuntimeError('Missing compiled KL3 residual LayerNorm')
-                case = f'width={width} broadcast={broadcast} dual={dual}'
-                check_bits(actual[0] if dual else actual, expected, case + ' normalized')
-                if dual:
-                    check_bits(actual[1], total, case + ' residual')
-                cases.append(dict(width=width, rows=rows, broadcast=broadcast, dual=dual,
-                                  normalized_elements=expected.numel(), residual_elements=total.numel() if dual else 0,
-                                  sensitive=sensitive))
+                    compiled = torch.compile(operation, backend=backend, fullgraph=True, dynamic=False)
+                    actual, sources = run_and_get_code(compiled, x, b, weight, shift)
+                    if len(symbols) != 1 or not any(f'tle.raw.call({symbols[0]},' in src for src in sources):
+                        raise RuntimeError('Missing compiled KL3 residual LayerNorm')
+                    case = f'width={width} broadcast={broadcast} dual={dual} affine={affine}'
+                    check_bits(actual[0] if dual else actual, expected, case + ' normalized')
+                    if dual:
+                        check_bits(actual[1], total, case + ' residual')
+                    cases.append(dict(width=width, rows=rows, broadcast=broadcast, dual=dual, affine=affine,
+                                      normalized_elements=expected.numel(), residual_elements=total.numel() if dual else 0,
+                                      sensitive=sensitive))
     return cases
 
 

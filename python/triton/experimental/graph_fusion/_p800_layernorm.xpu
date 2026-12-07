@@ -116,14 +116,23 @@ template<class Input=RoundedInput, class T> static __device__ inline Moments mom
     return {fold(Input::add(s0, s1)), fold(Input::add(q0, q1))};
 }
 
-template<class T, bool Affine, bool RoundProduct = false>
+enum ModelAffine { NoAffine, ScaleAndShift, ScaleOnly, ShiftOnly };
+
+template<class T, int Affine, bool RoundProduct = false>
 static __device__ inline Pair normalized_pair(const T *tile, const _shared_ptr_ T *weight,
         const _shared_ptr_ T *shift, float mean, float inv) {
     #pragma clang fp contract(off)
     Pair x = read_pair(tile);
-    x.lo = svmul_float32x16(inv, svadd_float32x16(-mean, x.lo));
-    x.hi = svmul_float32x16(inv, svadd_float32x16(-mean, x.hi));
-    if (Affine) {
+    x.lo = svadd_float32x16(-mean, x.lo);
+    x.hi = svadd_float32x16(-mean, x.hi);
+    if (Affine == ShiftOnly) {
+        // With no scale the SDK rounds inv * centered + shift once.
+        Pair beta = read_shared(shift);
+        return {svmac_float32x16(inv, x.lo, beta.lo), svmac_float32x16(inv, x.hi, beta.hi)};
+    }
+    x.lo = svmul_float32x16(inv, x.lo);
+    x.hi = svmul_float32x16(inv, x.hi);
+    if (Affine == ScaleAndShift) {
         Pair gamma = read_shared(weight), beta = read_shared(shift);
         if (RoundProduct) {
             x.lo = vvadd_float32x16(x.lo * gamma.lo, beta.lo);
@@ -132,6 +141,10 @@ static __device__ inline Pair normalized_pair(const T *tile, const _shared_ptr_ 
             x.lo = __builtin_elementwise_fma(x.lo, gamma.lo, beta.lo);
             x.hi = __builtin_elementwise_fma(x.hi, gamma.hi, beta.hi);
         }
+    } else if (Affine == ScaleOnly) {
+        Pair gamma = read_shared(weight);
+        x.lo = x.lo * gamma.lo;
+        x.hi = x.hi * gamma.hi;
     }
     return x;
 }
@@ -212,7 +225,7 @@ static __device__ inline void store_ordered(int16_t *dst, Pair v) {
 }
 // Normalize an FP32 accumulator and narrow it at the output store. The
 // narrow write advances half as far as the completed FP32 input read.
-template<class T, bool Affine, bool ModelFp32Affine = false, class IO>
+template<class T, int Affine, bool ModelFp32Affine = false, class IO>
 static __device__ inline void normalize_output(T *tile, _global_ptr_ IO *out,
         const _shared_ptr_ T *w, const _shared_ptr_ T *shift, int count, float mean, float inv) {
     if (ModelFp32Affine) {
@@ -647,8 +660,31 @@ extern "C" __device__ void kl3_packed_bf16_norm_2048(const _global_ptr_ int16_t 
     }
 }
 
+template<class IO, int Affine>
+static __device__ inline void finish_model_row(float *tile, _global_ptr_ IO *out,
+        const _shared_ptr_ float *w, const _shared_ptr_ float *s, int n, float eps) {
+    #pragma clang fp contract(off)
+    const int segment = 768;
+    const int pieces = (n + segment - 1) / segment;
+    float sum=0.f,squares=0.f;
+    for (int k=0;k<pieces;++k) {
+        int start=(segment==256 ? k : pieces-1-k)*segment;
+        int count=n-start<segment ? n-start : segment;
+        Moments p=moments<ResidualInput>(tile+start,w+start,count);
+        sum+=p.sum;squares+=p.squares;
+    }
+    // The wrapper admits the vendor's dense row path: N <= 768 aligned
+    // to 64. Match its two div.f.rn instructions; a rounded reciprocal
+    // changes variance when a large mean cancels the second moment.
+    float mean=sum/n,second=squares/n;
+    float inv=1.f/__builtin_sqrtf((second-mean*mean)+eps);
+    mfence_lm();
+    normalize_output<float, Affine, Affine == ScaleAndShift && sizeof(IO) == sizeof(float)>(
+        tile, out, w, s, n, mean, inv);
+}
+
 // Whole-graph multi-output template. Existing template entry points are unchanged.
-template<class IO, bool Affine, bool Dual>
+template<class IO, int Affine, bool Dual>
 static __device__ inline void model_residual_norm(const _global_ptr_ IO *a,
         const _global_ptr_ IO *residual, const _global_ptr_ IO *weight,
         const _global_ptr_ IO *shift, _global_ptr_ IO *out,
@@ -658,18 +694,14 @@ static __device__ inline void model_residual_norm(const _global_ptr_ IO *a,
     // Keep both FP32 rows below KL3's 8000-byte per-core stack limit.
     // The model-region matcher admits N <= 768 for this entry point.
     __simd__ float tile[768], rhs[768];
-    if (Affine) {
-        promote_vector(weight, w, n);
-        promote_vector(shift, s, n);
-    }
+    if (Affine == ScaleAndShift || Affine == ScaleOnly) promote_vector(weight, w, n);
+    if (Affine == ScaleAndShift || Affine == ShiftOnly) promote_vector(shift, s, n);
     const int padded = (n + 63) & ~63;
     if (core_id() == 0) {
         for (int i=n; i<padded; ++i) { w[i]=0.f; s[i]=0.f; }
     }
     mfence();
     sync_cluster();
-    const int segment = 768;
-    const int pieces = (n + segment - 1) / segment;
     for (int row=core_id(); row<rows; row+=core_num()) {
         const int base=(first+row)*n;
         stage_row(a+base,tile,n);
@@ -685,21 +717,7 @@ static __device__ inline void model_residual_norm(const _global_ptr_ IO *a,
             mfence_lm();
             LM2GM(rhs,resout+base,n*sizeof(IO));
         }
-        float sum=0.f,squares=0.f;
-        for (int k=0;k<pieces;++k) {
-            int start=(segment==256 ? k : pieces-1-k)*segment;
-            int count=n-start<segment ? n-start : segment;
-            Moments p=moments<ResidualInput>(tile+start,w+start,count);
-            sum+=p.sum;squares+=p.squares;
-        }
-        // The wrapper admits the vendor's dense row path: N <= 768 aligned
-        // to 64. Match its two div.f.rn instructions; a rounded reciprocal
-        // changes variance when a large mean cancels the second moment.
-        float mean=sum/n,second=squares/n;
-        float inv=1.f/__builtin_sqrtf((second-mean*mean)+eps);
-        mfence_lm();
-        normalize_output<float, Affine, Affine && sizeof(IO) == sizeof(float)>(
-            tile, out + base, w, s, n, mean, inv);
+        finish_model_row<IO, Affine>(tile, out + base, w, s, n, eps);
     }
 }
 
@@ -707,10 +725,17 @@ template<class IO, bool Dual> static __device__ inline void model_norm_affine(
         const _global_ptr_ void *a,const _global_ptr_ void *b,const _global_ptr_ void *w,
         const _global_ptr_ void *s,_global_ptr_ void *out,_global_ptr_ void *res,
         int first,int rows,int n,int brows,float eps,int affine) {
-    if(affine) model_residual_norm<IO,true,Dual>((const _global_ptr_ IO*)a,(const _global_ptr_ IO*)b,
-        (const _global_ptr_ IO*)w,(const _global_ptr_ IO*)s,(_global_ptr_ IO*)out,(_global_ptr_ IO*)res,first,rows,n,brows,eps);
-    else model_residual_norm<IO,false,Dual>((const _global_ptr_ IO*)a,(const _global_ptr_ IO*)b,
-        (const _global_ptr_ IO*)w,(const _global_ptr_ IO*)s,(_global_ptr_ IO*)out,(_global_ptr_ IO*)res,first,rows,n,brows,eps);
+    auto x = (const _global_ptr_ IO*)a, y = (const _global_ptr_ IO*)b;
+    auto weight = (const _global_ptr_ IO*)w, shift = (const _global_ptr_ IO*)s;
+    auto output = (_global_ptr_ IO*)out, residual = (_global_ptr_ IO*)res;
+    if (affine == ScaleAndShift)
+        model_residual_norm<IO,ScaleAndShift,Dual>(x,y,weight,shift,output,residual,first,rows,n,brows,eps);
+    else if (sizeof(IO) == sizeof(float) && affine == ScaleOnly)
+        model_residual_norm<IO,ScaleOnly,Dual>(x,y,weight,shift,output,residual,first,rows,n,brows,eps);
+    else if (sizeof(IO) == sizeof(float) && affine == ShiftOnly)
+        model_residual_norm<IO,ShiftOnly,Dual>(x,y,weight,shift,output,residual,first,rows,n,brows,eps);
+    else
+        model_residual_norm<IO,NoAffine,Dual>(x,y,weight,shift,output,residual,first,rows,n,brows,eps);
 }
 template<class IO> static __device__ inline void model_norm_dispatch(
         const _global_ptr_ void *a,const _global_ptr_ void *b,const _global_ptr_ void *w,

@@ -508,7 +508,8 @@ class _SelectGraph:
 
 def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp32_reference',
                      precision_options=None, resource_policy='auto', graph_choice=None, candidate_names=None,
-                     _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None):
+                     _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None,
+                     reduction_candidate=None):
     """Compile whole-graph candidates, optionally restricted to an outer selector's routes."""
     if precision_policy not in ('fp32_reference', 'preserve_operator', 'fuse_fp32_internals', 'source_fp32_mixed'):
         raise ValueError('Unknown operator precision policy: ' + str(precision_policy))
@@ -519,6 +520,10 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         raise ValueError('Cost capture requires an observer and an explicit precision policy')
     if resource_policy not in ('auto','cluster','sdnn'):
         raise ValueError('Unknown whole-graph pointwise resource policy')
+    if reduction_candidate is not None:
+        from ._reduction_candidates import CANDIDATES
+        if reduction_candidate not in CANDIDATES:
+            raise ValueError('Unknown reduction candidate')
     if graph_choice is not None and (precision_policy != 'fp32_reference' or resource_policy == 'auto'):
         raise ValueError('An explicit resource candidate is required for a fixed graph choice')
     requested = None if candidate_names is None else frozenset(candidate_names)
@@ -538,10 +543,16 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                        for x in example_inputs)
         if on_p800:
             from functools import partial
-            from torch._inductor.compile_fx import compile_fx_inner
+            from ._resource_runtime import compile_inference_inner
             from ._p800_broadcast_trig import with_broadcast_trig
             from ._p800_projection_residual import with_projection_residual
-            compile_fx = partial(compile_fx, inner_compile=with_projection_residual(with_broadcast_trig(compile_fx_inner)))
+            from ._p800_strided_max import with_strided_maxima
+            from ._p800_graph_fusion import with_graph_fusion
+            inner = with_projection_residual(with_broadcast_trig(with_strided_maxima(with_graph_fusion(compile_inference_inner))))
+            if reduction_candidate is not None:
+                from ._reduction_candidates import with_reduction_candidate
+                inner = with_reduction_candidate(inner, reduction_candidate)
+            compile_fx = partial(compile_fx, inner_compile=inner)
             make_fallback(torch.ops.aten.embedding.default, warn=False)
             make_fallback(torch.ops.aten.index.Tensor, warn=False)
             # Indexed writes also emit bounds checks that require __assert_fail.
@@ -549,6 +560,14 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             make_fallback(torch.ops.aten.index_put_.default, warn=False, override_decomp=True)
             # Noncontiguous transpose + cat is miscompiled by this XPU backend.
             make_fallback(torch.ops.aten.cat.default, warn=False, override_decomp=True)
+        if reduction_candidate is not None and not on_p800:
+            from functools import partial
+            from torch._inductor.compile_fx import compile_fx_inner
+            from ._reduction_candidates import with_reduction_candidate
+            compile_fx = partial(compile_fx, inner_compile=with_reduction_candidate(compile_fx_inner, reduction_candidate))
+        if reduction_candidate is not None:
+            from ._reduction_candidates import with_candidate_cache_key
+            compile_fx = with_candidate_cache_key(compile_fx, reduction_candidate)
         if resource_policy == 'sdnn' and not on_p800:
             raise ValueError('SDNN whole-graph candidates require a P800 device')
         original = copy.deepcopy(gm)
@@ -566,6 +585,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 copy.deepcopy(gm), example_inputs, **options)
             from ._p800_projection_precision import preserve_projection_order
             regions = preserve_projection_order(mixed) if on_p800 else []
+            if on_p800:
+                from ._p800_bucket_boundaries import preserve_bucket_boundaries
+                regions += preserve_bucket_boundaries(mixed)
             regions += rewrite(mixed, fp32_only=True)
             refresh_graph_metadata(mixed, examples)
             preserve_unmatched_norms(mixed)
@@ -631,7 +653,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             if _capture_cost_graph or _execution_plans is None:
                 return build_mixed()
             schedule_key = ('source_fp32_mixed', resource_policy, 2048, True, packs, groups, indices,
-                            len(example_inputs), patches)
+                            len(example_inputs), patches, reduction_candidate)
             return _execution_plans.compile(mixed, examples, schedule_key, build_mixed, record)
         if precision_policy in ('preserve_operator', 'fuse_fp32_internals'):
             # This is a separate original-dtype candidate, never a renamed
@@ -685,9 +707,11 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 promote_whole_graph(protected, example_inputs)
             fp32_regions = []
             if on_p800:
+                from ._p800_bucket_boundaries import preserve_bucket_boundaries
                 from ._p800_model_schedule import preserve_short_softmax
                 from ._p800_attention_route import choose
                 from ._p800_projection_precision import preserve_projection_order
+                fp32_regions += preserve_bucket_boundaries(protected)
                 fp32_regions += preserve_projection_order(protected)
                 attention_routes = choose(protected, example_inputs) if (precision_policy == 'fuse_fp32_internals'
                     and linear_schedule == 'inductor' and not _capture_cost_graph) else {}
@@ -844,7 +868,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                                     packs, groups, patches)
                     if matrix_validation:
                         schedule_key += (matrix_validation,)
-                    prepared = _execution_plans.compile(protected, example_inputs, schedule_key, build, record)
+                    prepared = _execution_plans.compile(protected, example_inputs, (*schedule_key, reduction_candidate), build, record)
                 record['pointwise_schedule'] = 'p800_lm' if on_p800 else 'default'
                 record['route'] = candidate_name
             except Exception as exc:
@@ -877,7 +901,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         native = copy.deepcopy(gm)
         linear = expose_linear(native)
         if on_p800:
+            from ._p800_bucket_boundaries import preserve_bucket_boundaries
             from ._p800_model_schedule import preserve_short_softmax
+            linear += preserve_bucket_boundaries(native)
             linear += preserve_short_softmax(native, encoder_attention_only=True)
         optimized = copy.deepcopy(native)
         from ._p800_model_layernorm import rewrite as rewrite_layernorm, preserve_unmatched_norms, preserve_vendor_gelu, preserve_vendor_tanh
@@ -967,7 +993,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 x.dtype == torch.float32 for x in fp32_inputs):
             from ._p800_route_cache import route_file, read_route
             device = next(x.device for x in example_inputs if isinstance(x, torch.Tensor) and x.device.type == 'cuda')
-            cache_path = route_file(gm, example_inputs, device, tolerance, environment_key)
+            route_environment = (environment_key if reduction_candidate is None else
+                                 (environment_key, 'reduction_candidate', reduction_candidate))
+            cache_path = route_file(gm, example_inputs, device, tolerance, route_environment)
             if retry_record is None:
                 replay = read_route(cache_path)
             record['route_cache'] = dict(state='miss' if cache_path else 'ineligible',

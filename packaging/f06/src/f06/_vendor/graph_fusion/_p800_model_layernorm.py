@@ -71,9 +71,17 @@ def _grid(*args):
 _SOURCE = '''
 import triton.experimental.tle as tle
 from triton.experimental.graph_fusion._p800_model_layernorm import kl3_model_layernorm
-{% if AFFINE %}
+{% if AFFINE == 1 %}
 {{def_kernel("A", "B", "R", "W", "S")}}
     weight = W
+    shift = S
+{% elif AFFINE == 2 %}
+{{def_kernel("A", "B", "R", "W")}}
+    weight = W
+    shift = B
+{% elif AFFINE == 3 %}
+{{def_kernel("A", "B", "R", "S")}}
+    weight = B
     shift = S
 {% else %}
 {{def_kernel("A", "B", "R")}}
@@ -117,11 +125,12 @@ def _lower(a, b, w, s, eps, dual, revision):
     residual = empty_strided(shape, strides, dtype=a.get_dtype(), device=a.get_device())
     residual.realize()
     inputs = [a, b, residual]
-    if w is not None:
-        inputs += [ir.ExternKernel.require_exact_strides(v, [1]) for v in (w,s)]
+    inputs.extend(ir.ExternKernel.require_exact_strides(v, [1]) for v in (w, s) if v is not None)
+    # The raw ABI preserves 0 (neither) and 1 (both); 2 and 3 identify a sole parameter.
+    affine = {(False, False): 0, (True, True): 1, (True, False): 2, (False, True): 3}[w is not None, s is not None]
     layout = ir.FixedLayout(a.get_device(), a.get_dtype(), shape, strides)
     choice = _template.generate(inputs, layout, num_stages=1, num_warps=4,
-        mutated_inputs=[residual], M=m, N=n, BROWS=brows, EPS=eps, AFFINE=w is not None,
+        mutated_inputs=[residual], M=m, N=n, BROWS=brows, EPS=eps, AFFINE=affine,
         DUAL=dual, ROWS=64)
     norm = ir.TensorBox.create(_ResidualBuffer(choice, residual))
     V.graph.no_fuse_buffer_names.add(norm.get_name())
@@ -130,17 +139,29 @@ def _lower(a, b, w, s, eps, dual, revision):
 
 
 def rewrite(gm, *, fp32_only=False):
-    graph=gm.graph;records=[]
+    from ._p800_row_fusion import discover, mode
+    route = mode()
+    graph = gm.graph
+    records = discover(gm, 'layernorm') if route == 'auto' else []
     for norm in list(graph.nodes):
-        if not _is_call(norm,(F.layer_norm,torch.ops.aten.layer_norm.default)):
+        if not _is_call(norm,(F.layer_norm,torch.ops.aten.layer_norm.default,torch.ops.flagtree_p800.vendor_layernorm.default)):
             continue
         names=('input','normalized_shape','weight','bias','eps','cudnn_enable')
-        args=dict(zip(names,norm.args),**norm.kwargs);add=args.get('input')
+        if norm.target == torch.ops.flagtree_p800.vendor_layernorm.default:
+            # The marker uses x/shape/w/b; AOT may keep any of them as keywords.
+            marker = dict(zip(('x','shape','w','b','eps'), norm.args), **norm.kwargs)
+            args = dict(input=marker['x'], normalized_shape=marker['shape'],
+                        weight=marker['w'], bias=marker['b'], eps=marker['eps'])
+        else:
+            args = dict(zip(names, norm.args), **norm.kwargs)
+        add = args.get('input')
         if not _is_call(add,(operator.add,torch.add,torch.ops.aten.add.Tensor)) or add.next is not norm:
             continue
         if len(add.args)!=2 or set(add.kwargs)-{'alpha'} or add.kwargs.get('alpha',1)!=1:
             continue
         a,b=add.args;av,bv=_value(a),_value(b);w,s=args.get('weight'),args.get('bias')
+        if route in ('off','auto','graph', 'global') and isinstance(av,torch.Tensor) and av.dtype == torch.float32:
+            continue
         if fp32_only and any(not isinstance(v,torch.Tensor) or v.dtype != torch.float32 for v in (av,bv)):
             continue
         if not all(isinstance(v,torch.Tensor) and v.device.type=='cuda' and v.layout==torch.strided
@@ -158,10 +179,12 @@ def rewrite(gm, *, fp32_only=False):
         for x,y in zip(av.shape,bs):
             active |= y!=1
             if (active and x!=y) or (not active and y!=1):valid=False
-        if not valid or tuple(args['normalized_shape'])!=(n,) or (w is None)!=(s is None):
+        if not valid or tuple(args['normalized_shape'])!=(n,):
             continue
-        if w is not None and not all(isinstance(_value(v),torch.Tensor) and _value(v).shape==(n,)
-             and _value(v).dtype==av.dtype and _value(v).device==av.device and _value(v).is_contiguous() for v in (w,s)):
+        if (w is None) != (s is None) and av.dtype != torch.float32:
+            continue
+        if not all(isinstance(_value(v),torch.Tensor) and _value(v).shape==(n,)
+             and _value(v).dtype==av.dtype and _value(v).device==av.device and _value(v).is_contiguous() for v in (w,s) if v is not None):
             continue
         if not _on_p800(av.device) or not toolchain_available():continue
         users=[u for u in add.users if u is not norm];dual=bool(users)

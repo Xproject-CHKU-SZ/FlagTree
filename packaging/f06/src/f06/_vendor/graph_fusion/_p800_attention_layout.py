@@ -27,6 +27,12 @@ def _fake_probs(scores, divisor, mask, bias, revision='', multiply=False):
 
 @register_lowering(torch.ops.flagtree_p800.model_attention_probs.default, type_promotion_kind=None)
 def _lower_probs(scores, divisor, mask, bias=None, revision='', multiply=False):
+    from ._p800_row_fusion import mode
+    if multiply and bias is None and mode() == "hand":
+        from ._p800_short_softmax import lower_scaled_add
+        fused = lower_scaled_add(scores, divisor, mask)
+        if fused is not None:
+            return fused
     def native(op, *args):
         return fallback_handler(op, add_to_fallback_set=False)(*args)
     scaled = native(torch.ops.aten.mul.Scalar if multiply else torch.ops.aten.div.Scalar, scores, divisor)
@@ -45,6 +51,48 @@ def _fp32(node):
             or v.numel() > 2**31 - 1):
         return None
     return v
+
+
+def fuse_scaled_row_softmax(gm):
+    """Fold a row softmax's private scale and add without moving across intervening mutations."""
+    from ._p800_row_fusion import discover, mode
+    route = mode()
+    if route != 'hand':
+        return [] if route in ('off', 'graph', 'global') else discover(gm, 'softmax')
+    from ._p800_short_softmax import broadcast_rows
+    from ._p800_inductor_gelu import _on_p800
+    from ._p800_model_schedule import short_softmax_revision
+    graph = gm.graph
+    records = []
+    for soft in list(graph.find_nodes(op='call_function', target=torch.ops.flagtree_p800.model_short_softmax.default)):
+        args = dict(zip(('x', 'dim', 'revision'), soft.args), **soft.kwargs)
+        add, dim = args.get('x'), args.get('dim')
+        if (not _is_call(add, (operator.add, torch.add, torch.ops.aten.add.Tensor))
+                or len(add.args) != 2 or add.kwargs or len(add.users) != 1 or add.next is not soft):
+            continue
+        mul, mask = add.args
+        if (not _is_call(mul, (operator.mul, torch.mul, torch.ops.aten.mul.Tensor, torch.ops.aten.mul.Scalar))
+                or len(mul.args) != 2 or mul.kwargs or len(mul.users) != 1 or mul.next is not add):
+            continue
+        scores, scale = mul.args
+        if type(scores) in (float, int):
+            scores, scale = scale, scores
+        x, b = _fp32(scores), _fp32(mask)
+        if (type(scale) not in (float, int) or not (2**-126 <= scale <= float.fromhex('0x1.fffffep127'))
+                or x is None or b is None or x.device != b.device or dim not in (-1, x.ndim - 1)
+                or not x.is_contiguous() or not b.is_contiguous()
+                or broadcast_rows(x.shape, b.shape) is None or not _on_p800(x.device)):
+            continue
+        soft.target = torch.ops.flagtree_p800.model_attention_probs.default
+        soft.args = (scores, float(scale), mask, None, short_softmax_revision(), True)
+        soft.kwargs = {}
+        graph.erase_node(add)
+        graph.erase_node(mul)
+        records.append(dict(kind='scaled_add_row_softmax', node=soft.name, shape=list(x.shape)))
+    if records:
+        graph.lint()
+        gm.recompile()
+    return records
 
 
 def _dense_permutation(node):
@@ -121,13 +169,19 @@ def rewrite(gm, preserve=()):
         if match is None:
             continue
         qk, scale, multiply, terms, dead = match
-        soft.op, soft.target = 'call_function', torch.ops.flagtree_p800.model_attention_probs.default
-        soft.args = (qk, scale, terms[0], terms[1] if len(terms)==2 else None, short_softmax_revision(), multiply)
-        soft.kwargs = {}
-        for n in dead:
-            gm.graph.erase_node(n)
-        records.append(dict(kind='native_attention_scores', node=soft.name, shape=list(_value(qk).shape),
-                            **({'multiplier': scale} if multiply else {'divisor': scale}), additive_terms=len(terms)))
+        from ._p800_row_fusion import mode
+        # Keep score arithmetic visible to the row pass. The layout work below
+        # remains applicable whichever implementation consumes the scores.
+        visible = (multiply and mode() in ('auto', 'auto-softmax', 'graph', 'global') and _value(qk).shape[-1] <= 256
+                   and all(_value(t).is_contiguous() for t in terms))
+        if not visible:
+            soft.op, soft.target = 'call_function', torch.ops.flagtree_p800.model_attention_probs.default
+            soft.args = (qk, scale, terms[0], terms[1] if len(terms)==2 else None, short_softmax_revision(), multiply)
+            soft.kwargs = {}
+            for n in dead:
+                gm.graph.erase_node(n)
+            records.append(dict(kind='native_attention_scores', node=soft.name, shape=list(_value(qk).shape),
+                                **({'multiplier': scale} if multiply else {'divisor': scale}), additive_terms=len(terms)))
 
         # A rank-four matmul internally flattens batch and heads for BMM. A
         # dense head permutation with these strides must copy when flattened.

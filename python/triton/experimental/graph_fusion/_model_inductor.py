@@ -547,7 +547,8 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             from ._p800_broadcast_trig import with_broadcast_trig
             from ._p800_projection_residual import with_projection_residual
             from ._p800_strided_max import with_strided_maxima
-            inner = with_projection_residual(with_broadcast_trig(with_strided_maxima(compile_inference_inner)))
+            from ._p800_graph_fusion import with_graph_fusion
+            inner = with_projection_residual(with_broadcast_trig(with_strided_maxima(with_graph_fusion(compile_inference_inner))))
             if reduction_candidate is not None:
                 from ._reduction_candidates import with_reduction_candidate
                 inner = with_reduction_candidate(inner, reduction_candidate)

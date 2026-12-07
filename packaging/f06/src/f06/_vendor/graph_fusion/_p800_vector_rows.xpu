@@ -119,9 +119,35 @@ static __device__ inline F probability(F scaled) {
     return select_lanes(subnormal, packed, scaled * 0x1p-64f);
 }
 
-extern "C" __device__ void kl3_row_softmax_f32(const _global_ptr_ float *input,
-        _global_ptr_ float *output, int pid, int programs, int rows, int cols) {
+static __device__ inline F row_exps(float *tile, int n, float peak) {
+    F partial = {};
+    for (int i = 0; i < n; i += 16) {
+        F ex = scaled_exp(vload_lm_float32x16(tile + i) - peak);
+        partial += ex;
+        vstore_lm_float32x16(tile + i, ex);
+    }
+    return partial;
+}
+static __device__ inline float row_inverse(F sums) {
+#pragma clang loop unroll(full)
+    for (int distance = 8; distance > 0; distance /= 2)
+        sums += vsrlp_float32x16(distance * 32, sums);
+    return vextracti_f<0>(reciprocal_positive(sums * 0x1p-64f));
+}
+static __device__ inline void store_probs(float *tile, _global_ptr_ float *dst, int n, float inv) {
+    for (int i = 0; i < n; i += 16)
+        vstore_lm_float32x16(tile + i, probability(vload_lm_float32x16(tile + i) * inv));
+    mfence_lm();
+    LM2GM(tile, dst, n * sizeof(float));
+    mfence();
+}
+
+template<bool ScaledAdd>
+static __device__ inline void row_softmax(const _global_ptr_ float *input,
+        const _global_ptr_ float *bias, _global_ptr_ float *output, int pid, int programs,
+        int rows, int cols, int repeat, int inner, float scale) {
     __simd__ float tile[row_tile];
+    __simd__ float addend[ScaledAdd ? row_tile : 1];
     const bool streaming = cols > row_tile;
     for (int64_t row = (int64_t)pid * core_num() + core_id(); row < rows;
          row += programs * core_num()) {
@@ -131,6 +157,21 @@ extern "C" __device__ void kl3_row_softmax_f32(const _global_ptr_ float *input,
         for (int64_t col = 0; col < cols; col += row_tile) {
             int n = cols - col < row_tile ? (int)(cols - col) : row_tile;
             load_scores(src + col, tile, n);
+            if (ScaledAdd) {
+                #pragma clang fp contract(off)
+                // This path admits only a single tile and a positive finite scale.
+                // A padded score stays -inf after multiplying and adding zero.
+                int bias_row = (row / (repeat * inner)) * inner + row % inner;
+                vstore_lm_float32x16(addend + ((n - 1) & ~15), (F)0.f);
+                mfence_lm();
+                GM2LM(bias + (int64_t)bias_row * cols, addend, n * sizeof(float));
+                mfence_lm();
+                for (int i = 0; i < n; i += 16) {
+                    F scores = vload_lm_float32x16(tile + i) * scale;
+                    vstore_lm_float32x16(tile + i, scores + vload_lm_float32x16(addend + i));
+                }
+                mfence_lm();
+            }
             for (int i = 0; i < n; i += 16)
                 maxima = vvmax_float32x16(maxima, vload_lm_float32x16(tile + i));
         }
@@ -140,12 +181,7 @@ extern "C" __device__ void kl3_row_softmax_f32(const _global_ptr_ float *input,
             int n = cols - col < row_tile ? (int)(cols - col) : row_tile;
             if (streaming)
                 load_scores(src + col, tile, n);
-            F partial = {};
-            for (int i = 0; i < n; i += 16) {
-                F ex = scaled_exp(vload_lm_float32x16(tile + i) - peak);
-                partial += ex;
-                vstore_lm_float32x16(tile + i, ex);
-            }
+            F partial = row_exps(tile, n, peak);
             if (streaming) {
                 // Compensate across tiles so long rows retain small contributions.
                 F delta = partial - correction;
@@ -159,10 +195,7 @@ extern "C" __device__ void kl3_row_softmax_f32(const _global_ptr_ float *input,
                 sums = partial;
             }
         }
-#pragma clang loop unroll(full)
-        for (int distance = 8; distance > 0; distance /= 2)
-            sums += vsrlp_float32x16(distance * 32, sums);
-        const float inv = vextracti_f<0>(reciprocal_positive(sums * 0x1p-64f));
+        const float inv = row_inverse(sums);
         mfence_lm();
         for (int64_t col = 0; col < cols; col += row_tile) {
             int n = cols - col < row_tile ? (int)(cols - col) : row_tile;
@@ -170,13 +203,18 @@ extern "C" __device__ void kl3_row_softmax_f32(const _global_ptr_ float *input,
                 GM2LM(dst + col, tile, n * sizeof(float));
                 mfence_lm();
             }
-            for (int i = 0; i < n; i += 16)
-                vstore_lm_float32x16(tile + i, probability(vload_lm_float32x16(tile + i) * inv));
-            mfence_lm();
-            LM2GM(tile, dst + col, n * sizeof(float));
-            mfence();
+            store_probs(tile, dst + col, n, inv);
         }
     }
+}
+extern "C" __device__ void kl3_row_softmax_f32(const _global_ptr_ float *input,
+        _global_ptr_ float *output, int pid, int programs, int rows, int cols) {
+    row_softmax<false>(input, input, output, pid, programs, rows, cols, 1, 1, 1.f);
+}
+extern "C" __device__ void kl3_scaled_add_softmax_f32(const _global_ptr_ float *input,
+        const _global_ptr_ float *bias, _global_ptr_ float *output, int pid, int programs,
+        int rows, int cols, int repeat, int inner, float scale) {
+    row_softmax<true>(input, bias, output, pid, programs, rows, cols, repeat, inner, scale);
 }
 static __device__ inline F activation(F x, int mode) {
     if (mode == 0)

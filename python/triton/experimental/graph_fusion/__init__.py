@@ -35,6 +35,12 @@ def whole_graph_tile_candidates(nodes, outputs, **kwargs):
     return generate(nodes, outputs, **kwargs)
 
 
+def primitive_fission(families=None):
+    """Expose selected composite inference operators as ATen primitives during FX capture."""
+    from ._primitive_fission import FAMILIES, primitive_fission as mode
+    return mode(FAMILIES if families is None else families)
+
+
 def stream_plan_selector(checkpoint, calibration):
     """Load a learned policy once and select among plans supplied by an Inductor scheduler."""
     from .stream_cost import DeviceCalibration, InductorStreamCostModel
@@ -78,6 +84,7 @@ __all__ = [
     "select_model_routes",
     "whole_graph_tile_candidates",
     "WholeTileGraph",
+    "primitive_fission",
     "stream_plan_selector",
     "model_candidate_routes",
     "p800_inductor_options",

@@ -486,7 +486,7 @@ def sdnn_pointwise_eligibility(source, signature):
 
 def preserve_short_softmax(gm, *, encoder_attention_only=False, attention_routes=None):
     from ._model_inductor import _value
-    from ._p800_attention_layout import rewrite as native_attention
+    from ._p800_attention_layout import fuse_scaled_row_softmax, rewrite as native_attention
     from ._p800_softmax_schema import softmax_args
     from ._p800_attention_route import _sites
     explicit = {s.name for s, _ in _sites(gm.graph)} if encoder_attention_only else set()
@@ -513,6 +513,7 @@ def preserve_short_softmax(gm, *, encoder_attention_only=False, attention_routes
         node.kwargs = {}
         kind = 'explicit_fp32_attention' if encoder_attention_only else 'short_softmax'
         records.append(dict(kind=kind, node=node.name, state='explicit_reduction_in_inductor_graph'))
+    records.extend(fuse_scaled_row_softmax(gm))
     gm.graph.lint()
     gm.recompile()
     return records
