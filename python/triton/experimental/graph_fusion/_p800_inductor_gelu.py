@@ -3,6 +3,8 @@ import hashlib
 import operator
 from pathlib import Path
 
+from ._native_candidate_scope import native_candidates_active
+
 import torch
 from torch._inductor import ir
 from torch._inductor.lowering import fallback_handler, register_lowering
@@ -212,6 +214,8 @@ def _on_p800(device):
 
 def rewrite(graph, *, small_only=False, vector_exact=False):
     """Lower adjacent, single-use BF16 Add/GELU pairs at compile time."""
+    if native_candidates_active():
+        return
     shapes = _SMALL if small_only and not vector_exact else _SMALL | {_LARGE}
     devices = {}
     for gelu in list(graph.nodes):

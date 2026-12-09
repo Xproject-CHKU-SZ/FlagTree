@@ -3,6 +3,8 @@ import hashlib
 import operator
 from pathlib import Path
 
+from ._native_candidate_scope import native_candidates_active
+
 import torch
 import torch.nn.functional as F
 from torch._inductor import ir
@@ -204,6 +206,8 @@ def _operation(node):
 
 
 def rewrite(graph):
+    if native_candidates_active():
+        return
     _rewrite_matmul(graph)
     for node in list(graph.nodes):
         op = _operation(node)

@@ -412,3 +412,103 @@ def test_prefix_and_segmented_pitched_product(width, pitch, holes):
     pitched_product[(triton.cdiv(limit,block),)](x.cuda(),packed.cuda(),dst[guard:],limit,width,pitch,block,holes,
                                                 num_warps=8,num_stages=1,is_sdnn=False)
     torch.testing.assert_close(dst.cpu(), expected, rtol=0, atol=0)
+
+
+@triton.jit
+def _periodic_dma(src, dst, limit: tl.constexpr, period: tl.constexpr,
+                  group: tl.constexpr, pitch: tl.constexpr, out_period: tl.constexpr,
+                  out_pitch: tl.constexpr, holes: tl.constexpr, block: tl.constexpr):
+    i = tl.program_id(0) * block + tl.arange(0, block)
+    rd = i < limit
+    wr = i < limit
+    if holes:
+        rd = rd & (i % 11 != 5)
+        wr = wr & (i % 7 != 3)
+    idx = i % period + (i // group) * pitch
+    value = tl.load(src + idx, rd, other=-99.)
+    tl.store(dst + i % out_period + (i // out_period) * out_pitch, value, wr)
+
+
+@pytest.mark.parametrize('period,repeat', [(17, 1), (65, 4), (195, 16)])
+@pytest.mark.parametrize('holes', [False, True])
+@pytest.mark.parametrize('packet_bytes', [512, 1024])
+def test_periodic_dma_across_rows_and_padding(period, repeat, holes, packet_bytes):
+    block = 32768
+    group = period * repeat
+    pitch = period + 3
+    out_period, out_pitch = 53, 71
+    n = block + period - 1
+    src = torch.arange((n // group + 1) * pitch, dtype=torch.float32)
+    x = src.cuda()
+    capacity = (n // out_period + 1) * out_pitch + 32
+    target = torch.full((capacity,), -111., dtype=torch.float32, device='cuda')
+    _periodic_dma[(triton.cdiv(n, block),)](x, target[16:], n, period, group, pitch,
+                                            out_period, out_pitch, holes, block,
+                                            num_warps=4, num_stages=1, is_sdnn=False,
+                                            buffer_size_limit=packet_bytes)
+    lane = torch.arange(n)
+    source = src[lane % period + (lane // group) * pitch]
+    write = torch.ones(n, dtype=torch.bool)
+    if holes:
+        source[lane % 11 == 5] = -99.
+        write = lane % 7 != 3
+    expected = torch.full((capacity,), -111., dtype=torch.float32)
+    expected[16 + lane[write] % out_period + lane[write] // out_period * out_pitch] = source[write]
+    assert torch.equal(target.cpu(), expected)
+
+
+@triton.jit
+def _periodic_store(dst, limit: tl.constexpr, period: tl.constexpr, group: tl.constexpr,
+                    pitch: tl.constexpr, block: tl.constexpr):
+    i = tl.program_id(0) * block + tl.arange(0, block)
+    offset = i % period + (i // group) * pitch
+    tl.store(dst + offset, i.to(tl.float32), i < limit)
+
+
+@pytest.mark.parametrize('group,pitch,segmented', [(53, 71, True), (106, 71, False),
+                                                  (53, 43, False), (77, 95, False)])
+def test_periodic_dma_store_requires_disjoint_rows(group, pitch, segmented):
+    import re
+    from pathlib import Path
+    from triton.runtime.cache import get_cache_manager
+
+    # Compile only. Some layouts map different logical lanes to the same
+    # destination and a concurrent write to these addresses has no defined value.
+    dst = torch.empty(16, dtype=torch.float32, device='cuda')
+    kernel = _periodic_store.warmup(dst, 32767, 53, group, pitch, 32768, grid=(1,),
+                                     num_warps=4, num_stages=1, is_sdnn=False,
+                                     buffer_size_limit=1024)
+    path = get_cache_manager(kernel.hash).get_file(kernel.name + '.dma.llir')
+    llvm = Path(path).read_text() if path else kernel.asm['llir']
+    # The dynamic fragment length is the minimum of lanes left and columns left.
+    fragments = re.findall(r'call i32 @llvm\.smin\.i32\(', llvm)
+    assert bool(fragments) == segmented
+
+
+@triton.jit
+def _periodic_read_with_store_hole(src, dst, limit: tl.constexpr, packet: tl.constexpr,
+                                   block: tl.constexpr):
+    i = tl.program_id(0) * block + tl.arange(0, block)
+    active = i < limit
+    value = tl.load(src + i % 195, active, other=-99.)
+    tl.store(dst + i, value, active & ((i % packet) != packet - 1))
+
+
+@pytest.mark.parametrize('packet_bytes', [512, 1024])
+def test_periodic_dma_true_packet_with_store_holes(packet_bytes):
+    block = 32768
+    n = block + 29
+    packet = packet_bytes // 4
+    data = torch.arange(195, dtype=torch.float32)
+    out = torch.full((n + 48,), -123., dtype=torch.float32, device='cuda')
+    k = _periodic_read_with_store_hole[(2,)](data.cuda(), out[16:], n, packet, block,
+                                             num_warps=4, num_stages=1, is_sdnn=False,
+                                             buffer_size_limit=packet_bytes)
+    i = torch.arange(n)
+    valid = i % packet != packet - 1
+    expected = torch.full((n + 48,), -123., dtype=torch.float32)
+    expected[16 + i[valid]] = data[i[valid] % 195]
+    assert torch.equal(out.cpu(), expected)
+    assert k.metadata.buffer_size_limit == packet_bytes
+    row_layout = 'sizePerCore = [' + str(packet) + ']'
+    assert row_layout in k.asm['ttxir'].splitlines()[0]

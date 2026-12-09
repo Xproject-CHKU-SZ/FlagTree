@@ -197,7 +197,8 @@ class ArithmeticSearchTests(unittest.TestCase):
                 'triton.experimental.graph_fusion._model_pipeline.compile_pipeline', build):
             routes = model_candidate_routes(model, prepare=lambda x: ((x,), {}),
                 output_template=torch.empty(2, 4).half(), validation_inputs=[((torch.randn(2, 4),), {})],
-                validate=lambda *a: None, record=record, tolerance=dict(atol=3e-4, rtol=3e-4))
+                validate=lambda *a: None, record=record, tolerance=dict(atol=3e-4, rtol=3e-4),
+                capture_source='original_dtype')
         self.assertEqual(len(routes), 6)
         self.assertEqual(record['precision_policies'], ['preserve_operator'])
         self.assertTrue(all(x['source_precision'] == 'float32' and

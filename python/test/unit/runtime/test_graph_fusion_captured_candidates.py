@@ -9,7 +9,19 @@ from triton.experimental.graph_fusion._model_inductor import inductor_backend
 
 
 class CapturedCandidateTests(unittest.TestCase):
-    def test_default_search_uses_original_dtype_without_fp32_discovery(self):
+    def test_default_routes_delegate_original_model_to_inductor(self):
+        model = torch.nn.Linear(3, 4).eval().requires_grad_(False)
+        record = {}
+        with torch.no_grad(), patch('triton.experimental.graph_fusion._model_pipeline.compile_pipeline') as compile:
+            routes = model_candidate_routes(model, prepare=lambda x: ((x,), {}), output_template=torch.empty(2, 4),
+                validation_inputs=[((torch.ones(2, 3),), {})], validate=None, record=record, tolerance={})
+        self.assertEqual(list(routes), ['inductor_native'])
+        self.assertIs(routes['inductor_native'].call, compile.return_value)
+        self.assertIs(compile.call_args.args[0], model)
+        self.assertNotIn('precision_options', compile.call_args.kwargs)
+        self.assertEqual(record['candidate_policy'], 'inductor_native')
+
+    def test_explicit_original_dtype_search_without_fp32_discovery(self):
         for dtype in (torch.float16, torch.bfloat16):
             model=torch.nn.Linear(3,4).to(dtype=dtype).eval().requires_grad_(False)
             original=model.weight.detach().clone();calls=[];record={}
@@ -22,7 +34,8 @@ class CapturedCandidateTests(unittest.TestCase):
                 routes=model_candidate_routes(model,prepare=lambda x:((x,),{}),
                     output_template=torch.empty(2,4,dtype=dtype),
                     validation_inputs=[((torch.ones(2,3,dtype=dtype),),{})],
-                    validate=lambda *a:None,record=record,tolerance=dict(atol=.003,rtol=.003))
+                    validate=lambda *a:None,record=record,tolerance=dict(atol=.003,rtol=.003),
+                    capture_source='original_dtype')
             self.assertEqual(len(routes),12)
             self.assertEqual(record['capture_source'],'original_dtype')
             self.assertFalse(record['forced_fp32_inputs'])

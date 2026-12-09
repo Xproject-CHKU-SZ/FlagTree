@@ -1,3 +1,5 @@
+from unittest.mock import Mock, patch
+
 import pytest
 import torch
 from torch._subclasses.fake_tensor import FakeTensorMode
@@ -6,6 +8,42 @@ from torch.fx import Graph, GraphModule
 from triton.experimental.graph_fusion._p800_projection_residual import route_projection_residual
 
 aten = torch.ops.aten
+
+
+def test_projection_uses_active_addmm_lowering():
+    from torch._inductor.lowering import lowerings
+    from triton.experimental.graph_fusion import _p800_projection_residual as projection
+    args = (object(), object(), object())
+    active = Mock(return_value=17)
+    with patch.dict(lowerings, {aten.addmm.default: active}):
+        assert projection._lower(*args) == 17
+    active.assert_called_once_with(*args)
+
+
+def test_residual_row_candidate_preserves_graph_and_mode(monkeypatch):
+    from triton.experimental.graph_fusion import _p800_row_fusion as row
+    monkeypatch.setenv('FLAGTREE_P800_TILE_FUSION', 'global')
+    monkeypatch.setattr(row, '_on_p800', lambda _: True)
+    monkeypatch.setattr(row, 'toolchain_available', lambda: True)
+    g = Graph()
+    with FakeTensorMode():
+        x, r = g.placeholder('x'), g.placeholder('r')
+        x.meta['val'] = r.meta['val'] = torch.empty(16, 64, device='cuda')
+        add = g.call_function(aten.add.Tensor, (x, r))
+        add.meta['val'] = x.meta['val']
+        norm = g.call_function(aten.layer_norm.default, (add, [64]))
+        norm.meta['val'] = x.meta['val']
+        g.output((norm, add))
+    gm = GraphModule({}, g)
+    original = gm.code
+    assert row.has_residual_norm_plan(gm) and gm.code == original
+    with pytest.raises(RuntimeError, match='abort'):
+        with row.prefer_row_producers():
+            assert row.mode() == 'auto'
+            assert row.discover(gm, 'layernorm')[0]['extra_output']
+            raise RuntimeError('abort')
+    assert row.mode() == 'global'
+    assert not row.has_residual_norm_plan(gm)
 
 
 @pytest.mark.parametrize('case', ['dense', 'matrix', 'shared', 'intervening', 'bias', 'scaled', 'narrow', 'expansion'])

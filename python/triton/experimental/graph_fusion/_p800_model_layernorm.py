@@ -139,29 +139,17 @@ def _lower(a, b, w, s, eps, dual, revision):
 
 
 def rewrite(gm, *, fp32_only=False):
-    from ._p800_row_fusion import discover, mode
-    route = mode()
-    graph = gm.graph
-    records = discover(gm, 'layernorm') if route == 'auto' else []
+    graph=gm.graph;records=[]
     for norm in list(graph.nodes):
-        if not _is_call(norm,(F.layer_norm,torch.ops.aten.layer_norm.default,torch.ops.flagtree_p800.vendor_layernorm.default)):
+        if not _is_call(norm,(F.layer_norm,torch.ops.aten.layer_norm.default)):
             continue
         names=('input','normalized_shape','weight','bias','eps','cudnn_enable')
-        if norm.target == torch.ops.flagtree_p800.vendor_layernorm.default:
-            # The marker uses x/shape/w/b; AOT may keep any of them as keywords.
-            marker = dict(zip(('x','shape','w','b','eps'), norm.args), **norm.kwargs)
-            args = dict(input=marker['x'], normalized_shape=marker['shape'],
-                        weight=marker['w'], bias=marker['b'], eps=marker['eps'])
-        else:
-            args = dict(zip(names, norm.args), **norm.kwargs)
-        add = args.get('input')
+        args=dict(zip(names,norm.args),**norm.kwargs);add=args.get('input')
         if not _is_call(add,(operator.add,torch.add,torch.ops.aten.add.Tensor)) or add.next is not norm:
             continue
         if len(add.args)!=2 or set(add.kwargs)-{'alpha'} or add.kwargs.get('alpha',1)!=1:
             continue
         a,b=add.args;av,bv=_value(a),_value(b);w,s=args.get('weight'),args.get('bias')
-        if route in ('off','auto','graph', 'global') and isinstance(av,torch.Tensor) and av.dtype == torch.float32:
-            continue
         if fp32_only and any(not isinstance(v,torch.Tensor) or v.dtype != torch.float32 for v in (av,bv)):
             continue
         if not all(isinstance(v,torch.Tensor) and v.device.type=='cuda' and v.layout==torch.strided

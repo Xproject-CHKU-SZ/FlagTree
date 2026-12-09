@@ -422,9 +422,7 @@ def _mutation_reason(node: fx.Node) -> Optional[str]:
         return "mutable_operator"
     name = _call_name(node.target)
     short = name.split(".", 1)[0]
-    # Python adds a trailing underscore to keyword-named operators such as
-    # operator.and_. The actual in-place operators (iand, ior) are checked above.
-    if short.endswith("_") and node.target not in (operator.and_, operator.or_, operator.not_, operator.is_):
+    if short.endswith("_"):
         return "inplace_call"
     if node.kwargs.get("inplace") is True:
         return "inplace_keyword"

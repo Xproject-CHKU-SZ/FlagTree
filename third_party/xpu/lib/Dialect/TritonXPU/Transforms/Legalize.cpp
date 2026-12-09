@@ -872,7 +872,48 @@ struct TritonXPULegalizePass
       auto step =
           builder.create<mlir::arith::ConstantOp>(loc, builder.getIndexAttr(1));
       // Control elem_size per Loop To Avoid the Mem Overflow
-      auto forLoopOp = builder.create<scf::ForOp>(loc, low, upper, step);
+      // When a 2-D column scan is tiled into one whole row per iteration,
+      // each column owns an independent prefix carried by the tile loop.
+      // Only handle a single pure binary elementwise combiner here. More
+      // complex layouts or combine regions retain their original lowering.
+      llvm::DenseMap<Operation *, unsigned> columnCarries;
+      SmallVector<Value> initialPrefixes;
+      for (Operation *candidate : sortedOpTree) {
+        auto scan = dyn_cast<triton::ScanOp>(candidate);
+        if (!scan || scan.getAxis() != 0 || scan.getReverse() ||
+            scan.getNumResults() != 1 || iterCount.size() != 2 ||
+            outIterCount <= 1 || iterCount[1] != 1)
+          continue;
+        auto tensor = cast<RankedTensorType>(scan->getResult(0).getType());
+        if (tensor.getRank() != 2 || tensor.getDimSize(0) != outIterCount)
+          continue;
+        auto &body = scan.getCombineOp().front();
+        Operation &combine = body.front();
+        if (!llvm::hasSingleElement(body.without_terminator()) ||
+            !combine.hasTrait<OpTrait::Elementwise>() ||
+            combine.getName().getDialectNamespace() != "arith" ||
+            combine.getNumResults() != 1 || combine.getNumOperands() != 2 ||
+            combine.getResult(0).getType() != tensor.getElementType() ||
+            combine.getOperand(0) != body.getArgument(0) ||
+            combine.getOperand(1) != body.getArgument(1) ||
+            body.getTerminator()->getOperand(0) != combine.getResult(0))
+          continue;
+        auto sliced = cast<RankedTensorType>(getSlicedType(tensor, iterCount, false));
+        if (sliced.getDimSize(0) != 1 ||
+            sliced.getDimSize(1) != tensor.getDimSize(1))
+          continue;
+        auto zero = builder.getZeroAttr(sliced.getElementType());
+        if (!zero)
+          continue;
+        columnCarries[candidate] = initialPrefixes.size();
+        initialPrefixes.push_back(builder.create<arith::ConstantOp>(
+            loc, sliced, DenseElementsAttr::get(sliced, cast<TypedAttr>(zero))));
+      }
+      auto forLoopOp = builder.create<scf::ForOp>(
+          loc, low, upper, step, initialPrefixes,
+          [](OpBuilder &b, Location l, Value, ValueRange args) {
+            b.create<scf::YieldOp>(l, args);
+          });
       builder.setInsertionPointToStart(forLoopOp.getBody());
 
       // Create loop body
@@ -1304,6 +1345,27 @@ struct TritonXPULegalizePass
           }
           op->erase();
         } else if (auto scanOp = dyn_cast<triton::ScanOp>(op)) {
+          if (auto entry = columnCarries.find(op); entry != columnCarries.end()) {
+            // A single-row slice has no intra-tile scan. Use each incoming
+            // value unchanged on row zero, irrespective of the identity.
+            unsigned slot = entry->second;
+            Value prefix = forLoopOp.getRegionIterArgs()[slot];
+            Value input = scanOp.getSrcs().front();
+            Block &body = scanOp.getCombineOp().front();
+            IRMapping map;
+            map.map(body.getArgument(0), prefix);
+            map.map(body.getArgument(1), input);
+            Operation *combine = builder.clone(body.front(), map);
+            combine->getResult(0).setType(input.getType());
+            auto first = builder.create<arith::CmpIOp>(
+                loc, arith::CmpIPredicate::eq, forLoopOp.getInductionVar(), low);
+            Value next = builder.create<arith::SelectOp>(
+                loc, first, input, combine->getResult(0));
+            yieldOp->setOperand(slot, next);
+            scanOp->getResult(0).replaceAllUsesWith(next);
+            op->erase();
+            continue;
+          }
           //   LLVM_DEBUG(llvm::dbgs() << "\nbefore modify reduceOp\n" << m);
           auto newScanIdxOp = builder.create<triton::xpu::ScanOp>(
               loc, scanOp->getResultTypes(), scanOp.getSrcs(), scanOp.getAxis(),

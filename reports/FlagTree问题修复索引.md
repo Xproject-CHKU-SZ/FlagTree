@@ -606,6 +606,8 @@ F15 是输入地址变化导致重复准备，N09/N10 是命中后的调用与�
 
 缩小 grid 是有意义的独立语义检查，不能因常规工作负载完整覆盖就宣称该行为正确。
 
+2026-12-09，BGE-M3 评分尾批的 `2×8` 整数位置扫描命中 D05。实际每行分配 64 个物理核，旧内存降低只验证行谓词。现按逻辑分块限制全局读写，同时补齐多列搬运的本地指针合流、沿列分片的前缀累积。原生库 `c7165486e621` 在 P800 用原尾批独立发射 24 次，384 个位置编号和两端保护区逐项正确。46 项搬运、扫描及周期回归均通过。[D05 设备与编译回归](issue-fixes/P800-窄扫描无效核心与跨行写回-20261209.md) · [原模型复测](issue-fixes/P800-BGE-M3-通用候选与周期访存覆盖-20261209.md)
+
 关联条目：[D03](#d03)。
 
 证据与复现：[最小复现](</home/f/Documents/FlagTree/work/2026-11-19/flaggems-repair/debug_grid.py>) · [旧运行时结果](</home/f/Documents/FlagTree/work/2026-11-19/flaggems-repair/debug-grid-before.log>) · [修正版结果](</home/f/Documents/FlagTree/work/2026-11-19/flaggems-repair/debug-grid.log>) · [本地源码 work/2026-11-19/flaggems-repair/debug_grid.py](</home/f/Documents/FlagTree/work/2026-11-19/flaggems-repair/debug_grid.py>)。
@@ -749,6 +751,8 @@ p800fix4 首次合并回归超时；随后 128 pass/4 既有 xfail（单独复�
 **修补位置：** `python/triton/experimental/graph_fusion/_model_inductor.py:expose_linear/inductor_backend`；`python/triton/experimental/graph_fusion/_model.py`；`packaging/f06/src/f06/__init__.py`。
 
 显式入口生效，未把所有 torch.compile 默认后端改为 F06。限定静态形状推理。
+
+2026-12-09，PIXIE 的原生候选能处理厂商 `linear` 的 overload packet 与默认 overload，固定调优候选却在解开它们之前就推导 FX 元数据。原输入的第一层 QKV 在 `FakeTensorProp` 中进入 `hydra_linear`，随后在符号张量上调用 `numel()` 退出；这一层还未产生调优机器码。原 wheel 两个独占计时窗口均回落到约 817 ms 的原生候选。[首个失败的 FX 节点和 Python 栈](../work/2026-12-09/issue-coverage/layout/capture-probe/1796803480960900274/results.json) · [通用选路与复测](issue-fixes/P800-BGE-M3-通用候选与周期访存覆盖-20261209.md)
 
 2026-11-20 负优化复核补充边界：当前original候选是捕获后的FX GraphModule.forward，_SelectGraph只按子图32次同步中位数选路，最终adapter按3/10算术均值没有二次全路径选择。Jina reranker-v3 FP32主图original仍49.904→55.685ms，binary发射1839→2076；固定Transformers捕获时显式causal mask使带bias注意力及broadcast/pad增加。18项慢例已走开头FP32/出口低精度且权重缓存的packed路径，不能重复建议其已有方案作为已修复。需要真正原生FP32候选和整模型择优验证；本次未更换固定wheel，未声称已消除回退。
 
@@ -3430,6 +3434,8 @@ GME-7B 的 routes1 独立 FP32 入口沿用原 CPU 文件、固定检查点和 1
 
 **P800整图默认短行归约和逐点分块产生过细搬运与跨核同步**
 
+2026-12-09，BGE-M3 的原生候选没有使用已验收的 LayerNorm、GELU、偏置写回和跨层掩码复用。将两条候选放回相同的整模精度及计时入口；对必须显式执行的周期广播，按真实行尾分段搬运。原 195-token 分数与掩码的同源修前 / 修后为 6.491 / 0.743 ms，全部 19,468,800 项逐位通过。[源码、实发设备指令与整模复测](issue-fixes/P800-BGE-M3-通用候选与周期访存覆盖-20261209.md)
+
 2026-12-01，正式组合包 `.15` 的 UForm3 FP32 原输入实发 12 次视觉向量 GELU，文本 8 次 SDNN 激活写回。图像和文本各 8,192 项均通过独立 FP32 校验，同进程 eager 131.042 ms、F06 124.807 ms。固定编译图只切换 GELU，厂商和向量路径分别为 131.136 和 124.680 ms。FP16 两路精度通过，eager 124.678 ms、F06 172.168 ms。[机器码、原输入及跨模型回归](issue-fixes/P800-UForm3修后剩余延迟归因-20261201.md)
 
 2026-12-02，其他 316 个模型在主批次或修复后发射过与 UForm3 相同的 FP32 GELU 镜像。通用选路加入同图正反顺序计时，补全布尔掩码和配对的静态 autocast 关闭区间。39 个模型的 52 个精度用例中，44 个选择向量、8 个保留厂商，独立 FP32 共 0/766,848 超差，51 个整模快于 eager。正式 wheel 为 `0.3.90+v51e.inductor64.gelufp32.21`。[逐模型耗时与补测来源](issue-fixes/P800-UForm3修后剩余延迟归因-20261201.md#52-个精度用例的最终结果)
@@ -4746,6 +4752,8 @@ EVIE-Preview-4.5B 再次在编译前的 FP32 参考检查退出。首次副本�
 ### M75
 
 **P800 长度 512 的显式注意力基线在批量矩阵乘 JIT 失败**
+
+2026-12-09，PIXIE 的完整 FP32 检索任务在第 93 批首个 Q@Kᵀ 命中同一 OneLoop 实例化遗漏。按原 SDK、dtype 和步幅隔离了全部 139 种任务几何，其中 6 种 Q@Kᵀ 需要在 P800 上逐矩阵执行，P@V 的 139 种都可沿用厂商原核。仅对实证失败签名启用兼容，配合稀疏特征评分入口后完成 320 批，得分 0.37635。A100 同批缺分。[实际 Q/K、适用范围与整模回执](issue-fixes/P800-BGE-M3-通用候选与周期访存覆盖-20261209.md)
 
 状态：基准归因与替代对照已实测；厂商批量乘 JIT 待修。归属：XPyTorch 批量矩阵乘与 XFA 对照基准。最新记录：2026-11-26。
 
@@ -9165,6 +9173,8 @@ colSmol 500M 沿用原输入和配置，在 M135 与 M130 修复下越过同一�
 ### M131
 
 **严格 FP32 图中的显式注意力经 Inductor 融合后使 RobBERT 最终 embedding 超差**
+
+2026-12-09，定位 BGE-M3 的相邻问题。早于 Inductor 的布局替换截断了原图中可融合的 P@V，另一个候选因池化前的全部隐藏状态差异被提前淘汰。现先探测原图的 SDPA 匹配，并在原输入上按完整公开输出验证独立候选。旧 wheel 的原输入复放定位首个分歧在首层 efficient SDPA，同操作数有 170,846/6,389,760 项超差。换回该长段并执行原 CLS 池化和归一化后，公开输出 0/65,536 超差。[候选边界、精度对象与 A100 任务得分](issue-fixes/P800-BGE-M3-通用候选与周期访存覆盖-20261209.md)
 
 2026-12-02 在冻结失败清单中确认函数式多头注意力的另一处入口。对池化头的原 Q/K/V，设备注意力与显式 FP32 已在池化阶段出现分歧。沿用原配置并保留显式 softmax 后，16 个定长图像模型中有 9 个在该步通过全部输出，另外 7 个在补齐 M132 后通过。运行器只在隔离候选中启用该变更。[原输入、候选及逐模型回执](issue-fixes/P800-223个未通过模型共性归因与原配置补测-20261202.md)
 

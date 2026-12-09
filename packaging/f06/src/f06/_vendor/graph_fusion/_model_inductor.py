@@ -163,6 +163,32 @@ def refresh_graph_metadata(gm, example_inputs=None):
         mode = FakeTensorMode(allow_non_fake_inputs=True)
 
     class Values(FakeTensorProp):
+        def call_function(self, target, args, kwargs):
+            if target == torch.ops.aten.linear.default:
+                values = dict(zip(('input', 'weight', 'bias'), args), **kwargs)
+                x, w, bias = (values.get(k) for k in ('input', 'weight', 'bias'))
+                from torch._subclasses.fake_tensor import FakeTensor
+                from ._p800_inductor_gelu import _on_p800
+                if (isinstance(x, FakeTensor) and isinstance(w, FakeTensor) and x.ndim >= 1 and w.ndim == 2
+                        and x.device.type == 'cuda' and x.device == w.device and _on_p800(x.device)
+                        and x.layout == w.layout == torch.strided and x.dtype == torch.float32
+                        and not torch.is_autocast_enabled('cuda')
+                        and (bias is None or isinstance(bias, FakeTensor) and bias.ndim == 1
+                             and bias.device == x.device and bias.layout == torch.strided)
+                        and any(isinstance(n, torch.SymInt) for t in (x, w) for n in (*t.shape, *t.stride()))):
+                    # The installed backend's composite linear calls native matmul.numel()
+                    # on a symbolic FakeTensor. Reuse the FP32 linear fake result contract.
+                    # This interpreter runs only to refresh metadata after an FX rewrite.
+                    torch._check(x.dtype == w.dtype and (bias is None or bias.dtype == x.dtype),
+                                 lambda: 'linear input, weight and bias must have the same dtype')
+                    torch._check(x.shape[-1] == w.shape[1], lambda: 'linear contraction dimension mismatch')
+                    if bias is not None:
+                        torch._check((bias.shape[0] == w.shape[0]) | (bias.shape[0] == 1),
+                                     lambda: 'linear bias dimension mismatch')
+                    from ._operator_precision import _linear_fake
+                    return _linear_fake(x, w, bias)
+            return super().call_function(target, args, kwargs)
+
         def fetch_attr(self, target):
             value = super().fetch_attr(target)
             return mode.from_tensor(value) if isinstance(value, torch.Tensor) else value
@@ -346,7 +372,7 @@ class _ParameterPack:
             return self.fn(*values)
 
 
-def _calibration_writes(graph, *, recognize_fresh_add=False):
+def _calibration_writes(graph):
     """Find candidate writes that can reach a lifted input or module state."""
     from torch.utils._pytree import tree_leaves
     from ._inference import _mutation_reason
@@ -377,11 +403,6 @@ def _calibration_writes(graph, *, recognize_fresh_add=False):
             indices.add(placeholders[node])
         elif node.op == 'get_attr':
             state.add(str(node.target))
-        elif (recognize_fresh_add and node.op == 'call_function' and node.target is operator.add
-              and isinstance(_value(node), torch.Tensor)):
-            # Tensor + tensor allocates a new output. An in-place add on
-            # this fresh buffer cannot write its operands' storages.
-            continue
         elif not (node.op == 'call_method' and node.target == 'clone' or
                   node.op == 'call_function' and node.target == torch.clone):
             schema = getattr(node.target, '_schema', None)
@@ -411,7 +432,9 @@ def _isolated_calibration_inputs(args, indices):
 
 
 class _SelectGraph:
-    def __init__(self, candidates, reference, tolerance, record, deferred=None, cache_path=None, retry=None):
+    def __init__(self, candidates, reference, tolerance, record, deferred=None, cache_path=None, retry=None,
+                 propose=None):
+        self.propose = propose
         self.cache_path, self.retry = cache_path, retry
         self.deferred = deferred
         self.candidates, self.reference = candidates, reference
@@ -434,12 +457,20 @@ class _SelectGraph:
         def private_args():
             return _isolated_calibration_inputs(args, writes) if writes else args
         expected = self.reference(*private_args())
+        if self.propose is not None:
+            self.candidates.update(self.propose(private_args()))
+            self.record['compiled_candidates'] = sorted(self.candidates)
+            self.propose = None
         valid = {}
         def validate(functions):
             for name, fn in functions.items():
                 self.record['preparing'] = 'validate:' + name
                 try:
-                    _compare(fn(*private_args()), expected, self.tolerance)
+                    result = fn(*private_args())
+                    _compare(result, expected, self.tolerance)
+                    if name in self.record.get('layout_candidate_audits', {}):
+                        from ._p800_consumer_layout import check_output_storage
+                        check_output_storage(result, expected)
                 except Exception as exc:
                     self.record['rejected'].append(dict(route=name, reason='FP32 validation', error=str(exc)))
                 else:
@@ -506,10 +537,232 @@ class _SelectGraph:
         self.reference = None
 
 
+def compile_native_inductor(graph, examples, *, on_p800, config_patches=None):
+    """Pass the captured graph to Inductor's own lowering, scheduler and choice generator."""
+    from torch._inductor.compile_fx import compile_fx
+    # Keep Dynamo metadata and the identity of bound module tensors, including
+    # buffers written by a graph which must execute exactly once per user call.
+    bindings = {id(t): t for t in (*graph.parameters(), *graph.buffers())}
+    captured = copy.deepcopy(graph, bindings)
+    options = {}
+    if on_p800:
+        # M01: the vendor Dynamo alias touches data_ptr under FakeTensor.
+        # Expose the equivalent ATen operator before AOT traces its implementation.
+        expose_linear(captured)
+        from ._native_candidate_scope import native_candidate_scope
+        from ._p800_native_embedding import embedding_compile_options
+        options = embedding_compile_options(captured)
+    scope = native_candidate_scope(captured, checked_embedding=bool(options)) if on_p800 else nullcontext()
+    if config_patches:
+        options['config_patches'] = config_patches
+    with scope:
+        return compile_fx(captured, examples, **options)
+
+
+def native_inductor_backend(*, audit, environment_key, dynamic=False):
+    """Let Inductor generate and select kernels for each Dynamo graph."""
+    def backend(graph, examples, *, mode=None, options=None):
+        devices = [x.device for x in examples if isinstance(x, torch.Tensor)]
+        cuda_devices = {d for d in devices if d.type == 'cuda'}
+        on_p800 = False
+        if cuda_devices:
+            from ._p800_inductor_gelu import _on_p800
+            on_p800 = any(_on_p800(d) for d in cuda_devices)
+        route = 'inductor_cpu' if devices and all(d.type == 'cpu' for d in devices) else 'inductor_native'
+        record = dict(backend='inductor', environment_key=environment_key, route=route,
+                      p800_inputs=on_p800, state='compiling', regions=[])
+        audit.append(record)
+        try:
+            patches = None
+            if mode not in (None, 'default') or options:
+                patches = torch._TorchCompileInductorWrapper(mode, options, dynamic).config
+            compiled = compile_native_inductor(graph, examples, on_p800=on_p800, config_patches=patches)
+        except Exception as exc:
+            record.update(state='failed', error=str(exc))
+            raise
+        record['state'] = 'compiled'
+        return compiled
+
+    def wrap(compiled):
+        compiled._f06_audit = audit
+        return compiled
+
+    backend._flagtree_wrap_module = wrap
+    return backend
+
+
+DEFAULT_P800_INDUCTOR_CANDIDATES = (
+    'inductor_native', 'inductor_p800_tuned', 'inductor_p800_consumer_layout', 'inductor_p800_joint_projection',
+    'inductor_p800_row_producers',
+)
+
+
+def _tuned_compiler(tolerance, environment_key, producer_kinds=()):
+    def compile_tuned(gm, examples, log):
+        backend = inductor_backend(tolerance=tolerance, environment_key=environment_key, audit=log,
+            precision_policy='fuse_fp32_internals', resource_policy='cluster',
+            precision_options=dict(linear_schedule='inductor', pointwise_policy='generated', matmul_policy='tuned',
+                                   pointwise_buffer_bytes=2048, require_compiled=True, producer_kinds=producer_kinds))
+        return backend(gm, examples)
+    return compile_tuned
+
+
+def guarded_row_backend(*, tolerance, environment_key, audit, fallback=None):
+    """Time legal producer choices independently for each capture and input geometry."""
+    def backend(gm, examples):
+        baseline_log = []
+        baseline = fallback if fallback is not None else _tuned_compiler(tolerance, environment_key)(
+            gm, examples, baseline_log)
+        baseline_record = baseline_log if fallback is None else audit
+        kinds = {kind for entry in baseline_record for kind in entry.get('row_producer_kinds', ())}
+        writes, state = _calibration_writes(gm.graph)
+        if not kinds or state:
+            if fallback is None:
+                audit.extend(baseline_log)
+            return baseline
+        record = dict(rejected=[], candidate_regions={}, row_producer_attempts={}, layout_changed=False,
+                      route='tuned', state='compiled', baseline_graphs=baseline_log,
+                      p800_inputs=any(entry.get('p800_inputs') for entry in baseline_record))
+        if writes:
+            record['calibration_writable_inputs'] = writes
+        audit.append(record)
+        candidates = {'tuned': baseline}
+        for active in [('softmax',), ('weighted_max',), ('softmax', 'weighted_max')]:
+            if not set(active) <= kinds:
+                continue
+            name = '+'.join(active)
+            attempt = record['row_producer_attempts'][name] = []
+            try:
+                candidates[name] = _tuned_compiler(tolerance, environment_key, active)(gm, examples, attempt)
+            except Exception as exc:
+                record['rejected'].append(dict(route=name, reason='compile', error=str(exc)))
+        if len(candidates) == 1:
+            return baseline
+        choice = _SelectGraph(candidates, baseline, tolerance, record)
+
+        def run(*args):
+            result = choice(*args)
+            record['validated_against'] = 'same-input tuned segment outputs'
+            record['layout_changed'] = record['route'] != 'tuned'
+            return result
+        return run
+    return backend
+
+
+def _layout_proposals(gm, examples, requested, record, attention_routes=None):
+    from ._p800_layout_candidates import discover
+    opportunities, protected = discover(gm, examples, requested, attention_routes)
+    record['layout_proposals'] = list(opportunities)
+    record['protected_product_boundaries'] = protected
+    return opportunities
+
+
+def guarded_layout_backend(*, tolerance, environment_key, audit, route, fallback, prepare_graph=None,
+                           compile_tuned=None):
+    """Build one layout family for an outer complete-model validator, retaining untouched segments."""
+    from ._p800_layout_candidates import ROUTES, compile_plans
+    from ._p800_inductor_gelu import _on_p800
+    if route not in ROUTES:
+        raise ValueError('Unknown P800 layout route: ' + str(route))
+    if compile_tuned is None:
+        compile_tuned = _tuned_compiler(tolerance, environment_key)
+
+    def backend(gm, examples):
+        if not any(isinstance(x, torch.Tensor) and x.device.type == 'cuda' and _on_p800(x.device) for x in examples):
+            return fallback(gm, examples)
+        writes, state = _calibration_writes(gm.graph)
+        record = dict(route=route, layout_changed=False, candidate_regions={}, rejected=[])
+        audit.append(record)
+        if state:
+            record['calibration_mutable_attributes'] = state
+            return fallback(gm, examples)
+        graph = prepare_graph(gm) if prepare_graph else gm
+        sites = _layout_proposals(graph, examples, (route,), record)
+        if not sites:
+            return fallback(gm, examples)
+        lock = threading.RLock()
+        selected = None
+
+        def run(*args):
+            nonlocal selected
+            if selected is None:
+                with lock:
+                    if selected is None:
+                        isolated = _isolated_calibration_inputs(args, writes) if writes else args
+                        choices = compile_plans(graph, examples, isolated, sites, compile_tuned, tolerance, record,
+                                                primary_only=True)
+                        selected = choices.get(route)
+                        record['layout_changed'] = selected is not None
+                        if selected is None:
+                            selected = fallback(gm, examples)
+            return selected(*args)
+        return run
+    return backend
+
+
+def _select_p800_graph(gm, examples, requested, tolerance, environment_key, audit, on_p800, prepare_graph):
+    from ._p800_layout_candidates import ROUTES, compile_plans
+    writes, state = _calibration_writes(gm.graph)
+    record = dict(backend='inductor_whole_graph', environment_key=environment_key, p800_inputs=on_p800,
+                  requested_candidates=sorted(requested), candidate_regions={}, rejected=[], regions=[])
+    audit.append(record)
+    candidates = {}
+    if 'inductor_native' in requested:
+        try:
+            candidates['inductor_native'] = compile_native_inductor(gm, examples, on_p800=on_p800)
+            record['candidate_regions']['inductor_native'] = []
+        except Exception as exc:
+            record['rejected'].append(dict(route='inductor_native', reason='compile', error=str(exc)))
+    if state or requested == {'inductor_native'}:
+        if 'inductor_native' not in candidates:
+            raise RuntimeError('Native Inductor did not compile or the graph mutates captured state: ' + str(record))
+        record.update(state='compiled', route='inductor_native', compiled_candidates=['inductor_native'])
+        if state:
+            record['calibration_mutable_attributes'] = state
+        return candidates['inductor_native']
+    propose = None
+    if on_p800:
+        graph = prepare_graph(gm) if prepare_graph else gm
+        compile_tuned = _tuned_compiler(tolerance, environment_key)
+        tuned_log = []
+        if 'inductor_p800_tuned' in requested:
+            record['tuned_candidate_audit'] = tuned_log
+            try:
+                candidates['inductor_p800_tuned'] = compile_tuned(graph, examples, tuned_log)
+                record['candidate_regions']['inductor_p800_tuned'] = []
+            except Exception as exc:
+                record['rejected'].append(dict(route='inductor_p800_tuned', reason='compile', error=str(exc)))
+        from ._p800_row_producers import ROUTE as producer_route
+        if producer_route in requested:
+            baseline = candidates.get('inductor_p800_tuned')
+            if baseline is None and not tuned_log:
+                baseline = compile_tuned(graph, examples, tuned_log)
+            if baseline is not None and any(r.get('row_producer_kinds') for r in tuned_log):
+                row_log = list(tuned_log)
+                candidates[producer_route] = guarded_row_backend(tolerance=tolerance, environment_key=environment_key,
+                    audit=row_log, fallback=baseline)(graph, examples)
+                record['row_producer_audits'] = row_log
+        layouts = requested.intersection(ROUTES)
+        # The tuned graph's audit can rule out both layouts without a second AOT probe.
+        if layouts and (not tuned_log or any('layout_proposals' not in r or
+                        layouts.intersection(r['layout_proposals']) for r in tuned_log)):
+            sites = _layout_proposals(graph, examples, layouts, record)
+            if sites:
+                def propose(args):
+                    return compile_plans(graph, examples, args, sites, compile_tuned, tolerance, record)
+        elif layouts:
+            record['layout_proposals'] = []
+    if not candidates and propose is None:
+        raise RuntimeError('No requested Inductor candidate compiled: ' + str(record))
+    record['compiled_candidates'] = sorted(candidates)
+    if writes:
+        record['calibration_writable_inputs'] = writes
+    return _SelectGraph(candidates, _fp32_reference(gm), tolerance, record, propose=propose)
+
+
 def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp32_reference',
                      precision_options=None, resource_policy='auto', graph_choice=None, candidate_names=None,
-                     _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None,
-                     reduction_candidate=None):
+                     _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None, _prepare_tuned_graph=None):
     """Compile whole-graph candidates, optionally restricted to an outer selector's routes."""
     if precision_policy not in ('fp32_reference', 'preserve_operator', 'fuse_fp32_internals', 'source_fp32_mixed'):
         raise ValueError('Unknown operator precision policy: ' + str(precision_policy))
@@ -520,10 +773,6 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         raise ValueError('Cost capture requires an observer and an explicit precision policy')
     if resource_policy not in ('auto','cluster','sdnn'):
         raise ValueError('Unknown whole-graph pointwise resource policy')
-    if reduction_candidate is not None:
-        from ._reduction_candidates import CANDIDATES
-        if reduction_candidate not in CANDIDATES:
-            raise ValueError('Unknown reduction candidate')
     if graph_choice is not None and (precision_policy != 'fp32_reference' or resource_policy == 'auto'):
         raise ValueError('An explicit resource candidate is required for a fixed graph choice')
     requested = None if candidate_names is None else frozenset(candidate_names)
@@ -532,7 +781,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             or precision_policy != 'fp32_reference' or graph_choice is not None):
         raise ValueError('Expected a nonempty set of candidates for FP32 reference selection')
 
-    def backend(gm, example_inputs, *, retry_record=None):
+    def backend(gm, example_inputs, *, retry_record=None, attention_retry_audit=None):
         from torch._inductor.compile_fx import compile_fx
         from torch._inductor.lowering import make_fallback
         # XPU's embedding bounds assertion currently has no __assert_fail device
@@ -541,18 +790,15 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         from ._p800_inductor_gelu import _on_p800
         on_p800 = any(isinstance(x, torch.Tensor) and x.device.type == 'cuda' and _on_p800(x.device)
                        for x in example_inputs)
+        direct = set(DEFAULT_P800_INDUCTOR_CANDIDATES)
+        fp32_inputs = [x for x in example_inputs if isinstance(x, torch.Tensor) and x.is_floating_point()]
+        default_direct = (on_p800 and requested is None and precision_policy == 'fp32_reference'
+                          and resource_policy == 'auto' and graph_choice is None and fp32_inputs
+                          and all(x.dtype == torch.float32 for x in fp32_inputs))
+        if default_direct or requested is not None and requested <= direct:
+            return _select_p800_graph(gm, example_inputs, direct if requested is None else requested,
+                                      tolerance, environment_key, audit, on_p800, _prepare_tuned_graph)
         if on_p800:
-            from functools import partial
-            from ._resource_runtime import compile_inference_inner
-            from ._p800_broadcast_trig import with_broadcast_trig
-            from ._p800_projection_residual import with_projection_residual
-            from ._p800_strided_max import with_strided_maxima
-            from ._p800_graph_fusion import with_graph_fusion
-            inner = with_projection_residual(with_broadcast_trig(with_strided_maxima(with_graph_fusion(compile_inference_inner))))
-            if reduction_candidate is not None:
-                from ._reduction_candidates import with_reduction_candidate
-                inner = with_reduction_candidate(inner, reduction_candidate)
-            compile_fx = partial(compile_fx, inner_compile=inner)
             make_fallback(torch.ops.aten.embedding.default, warn=False)
             make_fallback(torch.ops.aten.index.Tensor, warn=False)
             # Indexed writes also emit bounds checks that require __assert_fail.
@@ -560,14 +806,6 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             make_fallback(torch.ops.aten.index_put_.default, warn=False, override_decomp=True)
             # Noncontiguous transpose + cat is miscompiled by this XPU backend.
             make_fallback(torch.ops.aten.cat.default, warn=False, override_decomp=True)
-        if reduction_candidate is not None and not on_p800:
-            from functools import partial
-            from torch._inductor.compile_fx import compile_fx_inner
-            from ._reduction_candidates import with_reduction_candidate
-            compile_fx = partial(compile_fx, inner_compile=with_reduction_candidate(compile_fx_inner, reduction_candidate))
-        if reduction_candidate is not None:
-            from ._reduction_candidates import with_candidate_cache_key
-            compile_fx = with_candidate_cache_key(compile_fx, reduction_candidate)
         if resource_policy == 'sdnn' and not on_p800:
             raise ValueError('SDNN whole-graph candidates require a P800 device')
         original = copy.deepcopy(gm)
@@ -585,9 +823,6 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 copy.deepcopy(gm), example_inputs, **options)
             from ._p800_projection_precision import preserve_projection_order
             regions = preserve_projection_order(mixed) if on_p800 else []
-            if on_p800:
-                from ._p800_bucket_boundaries import preserve_bucket_boundaries
-                regions += preserve_bucket_boundaries(mixed)
             regions += rewrite(mixed, fp32_only=True)
             refresh_graph_metadata(mixed, examples)
             preserve_unmatched_norms(mixed)
@@ -653,9 +888,10 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             if _capture_cost_graph or _execution_plans is None:
                 return build_mixed()
             schedule_key = ('source_fp32_mixed', resource_policy, 2048, True, packs, groups, indices,
-                            len(example_inputs), patches, reduction_candidate)
+                            len(example_inputs), patches)
             return _execution_plans.compile(mixed, examples, schedule_key, build_mixed, record)
         if precision_policy in ('preserve_operator', 'fuse_fp32_internals'):
+            proposal_audit = {}
             # This is a separate original-dtype candidate, never a renamed
             # FP32-source graph. Protected operator semantics are tested
             # separately; original-FP32 accuracy and timing are evaluated at the
@@ -664,6 +900,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             from ._p800_model_layernorm import preserve_unmatched_norms, preserve_vendor_gelu, preserve_vendor_tanh
             options = dict(precision_options or {})
             pointwise_policy = options.pop('pointwise_policy', 'generated')
+            producer_kinds = options.pop('producer_kinds', ())
+            if not isinstance(producer_kinds, (tuple, list)) or not set(producer_kinds) <= {'softmax', 'weighted_max'}:
+                raise ValueError('Unknown row producer kinds')
             require_compiled = options.pop('require_compiled', False)
             fp32_arithmetic_only = options.pop('fp32_arithmetic_only', False)
             arithmetic_boundaries = options.pop('arithmetic_boundaries', None)
@@ -683,6 +922,11 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             if options:
                 raise ValueError('Unknown captured-precision options: ' + str(sorted(options)))
             protected = copy.deepcopy(gm)
+            # The vendor capture alias invokes its actual linear implementation
+            # even during fake propagation. Normalize it before any precision or
+            # layout analysis replays a symbolic input through that operator.
+            capture_aliases = (expose_linear(protected) if on_p800 and linear_schedule == 'inductor'
+                               and precision_policy == 'fuse_fp32_internals' else [])
             arithmetic_boundary_audit = None
             if arithmetic_boundaries is not None:
                 from ._arithmetic_boundaries import check_arithmetic_boundaries
@@ -705,19 +949,35 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 if unresolved:
                     raise ValueError('FP32-only graph gained unreviewed arithmetic: ' + ', '.join(unresolved))
                 promote_whole_graph(protected, example_inputs)
-            fp32_regions = []
+            fp32_regions = list(capture_aliases)
             if on_p800:
-                from ._p800_bucket_boundaries import preserve_bucket_boundaries
                 from ._p800_model_schedule import preserve_short_softmax
                 from ._p800_attention_route import choose
                 from ._p800_projection_precision import preserve_projection_order
-                fp32_regions += preserve_bucket_boundaries(protected)
                 fp32_regions += preserve_projection_order(protected)
                 attention_routes = choose(protected, example_inputs) if (precision_policy == 'fuse_fp32_internals'
                     and linear_schedule == 'inductor' and not _capture_cost_graph) else {}
                 fp32_regions.extend(attention_routes.values())
+                if precision_policy == 'fuse_fp32_internals' and linear_schedule == 'inductor' and not _capture_cost_graph:
+                    from ._p800_layout_candidates import ROUTES
+                    _layout_proposals(protected, example_inputs, ROUTES, proposal_audit, attention_routes)
                 fp32_regions += preserve_short_softmax(protected, encoder_attention_only=True,
                                                        attention_routes=attention_routes)
+                if precision_policy == 'fuse_fp32_internals' and linear_schedule == 'inductor' and not _capture_cost_graph:
+                    from ._p800_row_producers import ROUTE, find_sites, rewrite as rewrite_rows
+                    from ._p800_weighted_rectified_max import has_weighted_rectified_log_max
+                    sites = find_sites(protected.graph)
+                    kinds = []
+                    if sites:
+                        kinds.append('softmax')
+                    if has_weighted_rectified_log_max(protected):
+                        kinds.append('weighted_max')
+                    if kinds:
+                        proposal_audit['layout_proposals'].append(ROUTE)
+                    proposal_audit.update(row_producer_kinds=kinds, row_producer_targets=[n.name for n, _ in sites])
+                    if 'softmax' in producer_kinds and sites:
+                        rewrite_rows(protected, sites)
+                        fp32_regions += [dict(kind='scaled_add_row_softmax', node=node.name) for node, _ in sites]
             if precision_policy == 'fuse_fp32_internals':
                 from ._fp32_compute_regions import fuse_fp32_compute_regions
                 fp32_regions += fuse_fp32_compute_regions(protected, example_inputs)
@@ -795,13 +1055,14 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                           linear_schedule=linear_schedule, exposed_linears=exposed,
                           matmul_policy=matmul_policy, matrix_candidates=[],
                           layout_regions=layout_regions)
+            record.update(proposal_audit)
             if arithmetic_boundary_audit is not None:
                 record['arithmetic_boundaries'] = arithmetic_boundary_audit
             if fp32_arithmetic_only:
                 record.update(execution_precision='fp32_arithmetic_only',
                     capture_source='verified_fp32_arithmetic', forced_fp32_inputs=True)
             record['graph_cleanup'] = cleanup
-            audit.append(record)
+            (audit if attention_retry_audit is None else attention_retry_audit).append(record)
             prepared = original.forward
             record.update(state='awaiting_complete_model_validation', route='original')
             try:
@@ -821,8 +1082,13 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 if on_p800 and linear_schedule == 'inductor' and precision_policy == 'fuse_fp32_internals':
                     from ._p800_encoder_io import SharedAttentionPadding
                     from torch._inductor import config as inductor_config
-                    if inductor_config.post_grad_custom_pre_pass is None:
-                        patches['post_grad_custom_pre_pass'] = SharedAttentionPadding()
+                    previous = inductor_config.post_grad_custom_pre_pass
+                    if 'weighted_max' in producer_kinds:
+                        from ._p800_row_producers import RowProducerPass
+                        parent = previous.previous if type(previous) is SharedAttentionPadding else previous
+                        patches['post_grad_custom_pre_pass'] = RowProducerPass(parent)
+                    elif not isinstance(previous, SharedAttentionPadding):
+                        patches['post_grad_custom_pre_pass'] = SharedAttentionPadding(previous)
 
                 from ._p800_gemm_candidates import public_matrix_choice
                 matrix_validation = public_matrix_choice.get()
@@ -853,7 +1119,21 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                         matrix_scope = p800_gemm_candidates(device, record['matrix_candidates'],
                             full_k=matmul_policy == 'full_k', native_bias=linear_schedule == 'grouped')
                     with schedule, matrix_scope:
-                        body = compile_fx(protected, example_inputs, config_patches=patches)
+                        kwargs = {}
+                        if on_p800 and linear_schedule == 'inductor' and precision_policy == 'fuse_fp32_internals':
+                            from torch._inductor.compile_fx import compile_fx_inner
+                            from ._p800_broadcast_trig import with_broadcast_trig
+                            from ._p800_strided_max import with_strided_maxima
+                            # Run on functional ATen before Inductor fuses the per-token producer chain.
+                            inner = compile_fx_inner
+                            if 'weighted_max' in producer_kinds:
+                                from ._p800_weighted_rectified_max import optimize_weighted_rectified_log_max
+                                def inner(gm, example_inputs, **options):
+                                    if options.get('is_inference') and not options.get('is_backward'):
+                                        record['weighted_max_rewrites'] = optimize_weighted_rectified_log_max(gm)
+                                    return compile_fx_inner(gm, example_inputs, **options)
+                            kwargs['inner_compile'] = with_broadcast_trig(with_strided_maxima(inner))
+                        body = compile_fx(protected, example_inputs, config_patches=patches, **kwargs)
                     return wrap(body)
 
                 if _capture_cost_graph:
@@ -868,7 +1148,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                                     packs, groups, patches)
                     if matrix_validation:
                         schedule_key += (matrix_validation,)
-                    prepared = _execution_plans.compile(protected, example_inputs, (*schedule_key, reduction_candidate), build, record)
+                    prepared = _execution_plans.compile(protected, example_inputs, schedule_key, build, record)
                 record['pointwise_schedule'] = 'p800_lm' if on_p800 else 'default'
                 record['route'] = candidate_name
             except Exception as exc:
@@ -880,8 +1160,15 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             # subgraph timing: that could hide a faster FP32-accurate candidate.
             if on_p800 and attention_routes:
                 from ._p800_attention_route import checked_segment
-                return checked_segment(prepared, original.forward, lambda: backend(gm, example_inputs),
-                                       attention_routes.values(), tolerance)
+                from ._p800_candidate_capture import deferred_compiler
+                compile_later = deferred_compiler(example_inputs)
+
+                def explicit(args):
+                    retry_audit = record.setdefault('explicit_attention_compile', [])
+                    return compile_later(lambda xs: backend(gm, xs, attention_retry_audit=retry_audit), args)
+
+                return checked_segment(prepared, gm.forward, explicit, attention_routes.values(), tolerance,
+                                       graph=gm.graph, record=record)
             return prepared
         if on_p800 and _cost_graph_observer is None:
             separated = split_output_allocations(gm, example_inputs, backend, audit)
@@ -901,9 +1188,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         native = copy.deepcopy(gm)
         linear = expose_linear(native)
         if on_p800:
-            from ._p800_bucket_boundaries import preserve_bucket_boundaries
             from ._p800_model_schedule import preserve_short_softmax
-            linear += preserve_bucket_boundaries(native)
             linear += preserve_short_softmax(native, encoder_attention_only=True)
         optimized = copy.deepcopy(native)
         from ._p800_model_layernorm import rewrite as rewrite_layernorm, preserve_unmatched_norms, preserve_vendor_gelu, preserve_vendor_tanh
@@ -993,9 +1278,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                 x.dtype == torch.float32 for x in fp32_inputs):
             from ._p800_route_cache import route_file, read_route
             device = next(x.device for x in example_inputs if isinstance(x, torch.Tensor) and x.device.type == 'cuda')
-            route_environment = (environment_key if reduction_candidate is None else
-                                 (environment_key, 'reduction_candidate', reduction_candidate))
-            cache_path = route_file(gm, example_inputs, device, tolerance, route_environment)
+            cache_path = route_file(gm, example_inputs, device, tolerance, environment_key)
             if retry_record is None:
                 replay = read_route(cache_path)
             record['route_cache'] = dict(state='miss' if cache_path else 'ineligible',
@@ -1178,10 +1461,4 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             return _SelectGraph(replay_candidates, reference, tolerance, record, cache_path=cache_path,
                                 retry=lambda: backend(gm, example_inputs, retry_record=record))
         return _SelectGraph(candidates, reference, tolerance, record, deferred, cache_path=cache_path)
-    def select_activation(graph, examples):
-        prepared = backend(graph, examples)
-        if not any(isinstance(x,torch.Tensor) and x.device.type=='cuda' for x in examples):
-            return prepared
-        from ._p800_gelu_plan import select_on_graph
-        return select_on_graph(prepared, graph, audit[-1] if audit else {})
-    return select_activation
+    return backend

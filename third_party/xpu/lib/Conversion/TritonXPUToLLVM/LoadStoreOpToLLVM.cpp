@@ -19,6 +19,82 @@ struct LoadStoreConversionBase {
     isBf16Fast = mlir::triton::tools::getBoolEnvXPU("TRITONXPU_BF16_FAST");
   }
 
+  // A ceiling-based cluster layout can assign more cores than a logical
+  // tensor dimension contains. A source predicate (for example, row < rows)
+  // need not test the arange extent along the other dimension. Guard the DMA
+  // itself so that those cores cannot access an adjacent tile. The predicate
+  // is uniform across this core's registers; user lane masks remain in force.
+  struct LogicalTileBranches {
+    LLVM::CondBrOp ownerCheck;
+    LLVM::BrOp completed;
+
+    Value localView(Location loc, Value activeView, Value originalView,
+                    ConversionPatternRewriter &rewriter) {
+      if (!ownerCheck || activeView == originalView)
+        return activeView;
+
+      // The active path can reorder the LM view to represent repeated or
+      // strided input. Carry that view through the merge. Inactive cores
+      // still need a valid LM pointer even though their DMA was skipped.
+      Block *merge = completed.getDest();
+      auto view = merge->addArgument(activeView.getType(), loc);
+      rewriter.modifyOpInPlace(ownerCheck, [&] {
+        ownerCheck.getFalseDestOperandsMutable().append(originalView);
+      });
+      rewriter.modifyOpInPlace(completed, [&] {
+        completed.getDestOperandsMutable().append(activeView);
+      });
+      return view;
+    }
+  };
+
+  static LogicalTileBranches guardLogicalTileDMA(ConversionPatternRewriter &rewriter,
+                                  Operation *op, Value ptr, bool reading) {
+    auto type = dyn_cast<RankedTensorType>(ptr.getType());
+    if (!type || !type.hasStaticShape())
+      return {};
+    auto layout = dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(type.getEncoding());
+    if (!layout)
+      return {};
+    auto loc = op->getLoc();
+    auto shape = type.getShape();
+    auto perCore = layout.getSizePerCore();
+    auto perGroup = layout.getCoresPerGroup();
+    auto groups = layout.getGroupsPerCluster();
+    unsigned coreStride = 1, groupStride = product<unsigned>(perGroup);
+    Value thread, valid;
+    for (unsigned axis : layout.getOrder()) {
+      unsigned owners = llvm::divideCeil(uint64_t(shape[axis]), uint64_t(perCore[axis]));
+      // An input with a singleton broadcast dimension may deliberately supply
+      // the same local value to every replica. Stores need one owner only.
+      if (owners < perGroup[axis] * groups[axis] && !(reading && shape[axis] == 1)) {
+        if (!thread)
+          thread = mlir::LLVM::XPU::getThreadId(rewriter, loc);
+        Value core = urem(udiv(thread, i32_val(coreStride)), i32_val(perGroup[axis]));
+        if (groups[axis] > 1) {
+          Value group = urem(udiv(thread, i32_val(groupStride)), i32_val(groups[axis]));
+          core = add(core, mul(group, i32_val(perGroup[axis])));
+        }
+        Value owned = icmp_ult(core, i32_val(owners));
+        valid = valid ? and_(valid, owned) : owned;
+      }
+      coreStride *= perGroup[axis];
+      groupStride *= groups[axis];
+    }
+    if (!valid)
+      return {};
+
+    Block *entry = op->getBlock();
+    Block *transfer = rewriter.splitBlock(entry, op->getIterator());
+    Block *resume = rewriter.splitBlock(transfer, std::next(op->getIterator()));
+    rewriter.setInsertionPointToEnd(entry);
+    auto ownerCheck = rewriter.create<LLVM::CondBrOp>(loc, valid, transfer, resume);
+    rewriter.setInsertionPointToEnd(transfer);
+    auto completed = rewriter.create<LLVM::BrOp>(loc, ValueRange{}, resume);
+    rewriter.setInsertionPoint(op);
+    return {ownerCheck, completed};
+  }
+
   unsigned getContiguity(Value ptr) const {
     auto tensorTy = dyn_cast<RankedTensorType>(ptr.getType());
     if (!tensorTy)
@@ -771,9 +847,61 @@ struct LoadStoreConversionBase {
     return true;
   }
 
-  // Direct linear addresses under a prefix mask need at most one DMA when
-  // neither the signed GEP index nor the comparison interval wraps. Keep
-  // exceptional lane addresses in a loop, avoiding a live LM pointer per lane.
+  struct PeriodicAddress {
+    int32_t period, group, pitch;
+  };
+
+  // i % period + (i / group) * pitch advances by one until the next
+  // period boundary when group is a multiple of period. This also describes
+  // broadcast rows (group > period) and padded rows (pitch > period).
+  static std::optional<PeriodicAddress>
+  matchPeriodicAddress(Value offset, Value index, Value bound, bool toLocal) {
+    auto divisor = [&](Value v, bool remainder) -> int32_t {
+      Operation *op = v.getDefiningOp();
+      if (!op || op->getNumOperands() != 2 || op->getOperand(0) != index ||
+          (remainder ? !isa<arith::RemSIOp, arith::RemUIOp>(op)
+                     : !isa<arith::DivSIOp, arith::DivUIOp>(op)))
+        return 0;
+      auto d = integerSplat(op->getOperand(1));
+      return d && d->isStrictlyPositive() ? d->getSExtValue() : 0;
+    };
+    if (int32_t period = divisor(offset, true); period > 1 && toLocal)
+      return PeriodicAddress{period, period, 0};
+    auto sum = offset.getDefiningOp<arith::AddIOp>();
+    if (!sum)
+      return std::nullopt;
+    for (unsigned side : {0u, 1u}) {
+      int32_t period = divisor(sum->getOperand(side), true);
+      auto mul = sum->getOperand(1 - side).getDefiningOp<arith::MulIOp>();
+      if (period < 2 || !mul)
+        continue;
+      for (unsigned k : {0u, 1u}) {
+        int32_t group = divisor(mul->getOperand(k), false);
+        auto pitch = integerSplat(mul->getOperand(1 - k));
+        if (group < period || group % period || !pitch ||
+            !pitch->isStrictlyPositive())
+          continue;
+        int64_t step = pitch->getSExtValue();
+        // Overlapping writes stay on the existing exact store path.
+        if (!toLocal && (group != period || step < period))
+          continue;
+        // GEP sign-extends the original i32 expression. For nonnegative i
+        // the offset is <= i when step <= group. Otherwise prove that every
+        // active offset fits before widening one transfer across its lanes.
+        if (step > group) {
+          auto limit = integerSplat(bound);
+          if (!limit || !limit->isStrictlyPositive() ||
+              (limit->getSExtValue() - 1) / group * step + period - 1 > INT32_MAX)
+            continue;
+        }
+        return PeriodicAddress{period, group, static_cast<int32_t>(step)};
+      }
+    }
+    return std::nullopt;
+  }
+
+  // Direct linear addresses use one DMA. Proven periodic addresses use one
+  // per contiguous fragment, including a final prefix shorter than a row.
   bool emitLinearPrefixDMA(ConversionPatternRewriter &rewriter, Location loc,
                            Value ptr, Value local, Value len, ArrayRef<Value> gm,
                            ArrayRef<Value> lm, ArrayRef<Value> mask,
@@ -783,7 +911,6 @@ struct LoadStoreConversionBase {
     if (!addPtr || !cmp || !local ||
         !local.getDefiningOp<triton::xpu::AllocaOp>() || gm.size() < 4 ||
         gm.size() != mask.size() || gm.size() != lm.size() ||
-        addPtr.getOffset() != cmp.getLhs() ||
         (cmp.getPredicate() != arith::CmpIPredicate::slt &&
          cmp.getPredicate() != arith::CmpIPredicate::ult))
       return false;
@@ -797,6 +924,15 @@ struct LoadStoreConversionBase {
         !getElementTypeOrSelf(cmp.getLhs().getType()).isInteger(32) ||
         (!limit.getDefiningOp<triton::SplatOp>() && !integerSplat(limit)))
       return false;
+    std::optional<PeriodicAddress> periodic;
+    if (addPtr.getOffset() != cmp.getLhs()) {
+      if (addPtr.getOffset().getType() != cmp.getLhs().getType())
+        return false;
+      periodic = matchPeriodicAddress(addPtr.getOffset(), cmp.getLhs(), limit,
+                                      toLocal);
+      if (!periodic)
+        return false;
+    }
     Type elem = cast<triton::PointerType>(layout.getElementType()).getPointeeType();
     if (!elem.isIntOrFloat() || elem.getIntOrFloatBitWidth() != bytes * 8 ||
         cast<triton::PointerType>(localTy.getElementType()).getPointeeType() != elem)
@@ -814,6 +950,8 @@ struct LoadStoreConversionBase {
     Value ordered = icmp_sle(first, last);
     if (!isSigned)
       ordered = and_(ordered, icmp_ule(first, last));
+    if (periodic)
+      ordered = and_(ordered, icmp_sge(first, zero));
     auto transfer = [&](Value global, Value slot, Value n) {
       if (toLocal)
         createGM2LMOp(rewriter, ctx, loc, global, slot, zero, n);
@@ -834,15 +972,39 @@ struct LoadStoreConversionBase {
     rewriter.create<LLVM::CondBrOp>(loc, mask.front(), bulk, done);
     rewriter.setInsertionPointToEnd(bulk);
     Value count = select(mask.back(), size, sub(bound, first));
-    transfer(gm.front(), lm.front(), mul(count, i32_val(bytes)));
-    rewriter.create<LLVM::BrOp>(loc, done);
+    if (!periodic) {
+      transfer(gm.front(), lm.front(), mul(count, i32_val(bytes)));
+      rewriter.create<LLVM::BrOp>(loc, done);
+    } else {
+      Block *fragment = rewriter.createBlock(done, TypeRange{i32_ty}, {loc});
+      rewriter.setInsertionPointToEnd(bulk);
+      rewriter.create<LLVM::BrOp>(loc, ValueRange{zero}, fragment);
+      rewriter.setInsertionPointToEnd(fragment);
+      Value at = fragment->getArgument(0), idx = add(first, at);
+      Value column = urem(idx, i32_val(periodic->period));
+      Value offset = column;
+      if (periodic->pitch)
+        offset = add(column, mul(udiv(idx, i32_val(periodic->group)),
+                                 i32_val(periodic->pitch)));
+      Value take = smin(sub(count, at), sub(i32_val(periodic->period), column));
+      transfer(gep(ptr_ty(ctx, 1), elem, rewriter.getRemappedValue(base.getSrc()), offset),
+               gep(ptr_ty(ctx, 0), elem, lm.front(), at), mul(take, i32_val(bytes)));
+      Value end = add(at, take);
+      rewriter.create<LLVM::CondBrOp>(loc, icmp_eq(end, count), done, ValueRange{},
+                                      fragment, ValueRange{end});
+    }
     rewriter.setInsertionPointToEnd(slow);
     Value lane = slow->getArgument(0);
     Value index = add(first, lane);
     Value valid = rewriter.create<LLVM::ICmpOp>(loc, pred.getPredicate(), index, bound);
     rewriter.create<LLVM::CondBrOp>(loc, valid, active, next);
     rewriter.setInsertionPointToEnd(active);
-    transfer(gep(ptr_ty(ctx, 1), elem, rewriter.getRemappedValue(base.getSrc()), index),
+    Value offset = index;
+    if (periodic) {
+      llvm::DenseMap<Value, Value> values{{cmp.getLhs(), index}};
+      offset = scalarRowOffset(addPtr.getOffset(), rewriter, values);
+    }
+    transfer(gep(ptr_ty(ctx, 1), elem, rewriter.getRemappedValue(base.getSrc()), offset),
              gep(ptr_ty(ctx, 0), elem, lm.front(), lane), i32_val(bytes));
     rewriter.create<LLVM::BrOp>(loc, next);
     rewriter.setInsertionPointToEnd(next);
@@ -3644,6 +3806,8 @@ struct XPUGM2LMOpConversion
       resultStruct = llLMPtr;
     }
 
+    auto owners = guardLogicalTileDMA(rewriter, op, ptr, true);
+
     // Boolean len is an exact element predicate, not a transfer count. Do not
     // replace invalid addresses with lane zero: false lanes issue no DMA and
     // keep the value initialized by OtherSim.
@@ -3662,7 +3826,7 @@ struct XPUGM2LMOpConversion
                                 getMaskedDMARun(ptr, op.getRowLen(), llGMPtrs.size()));
       if (!async)
         createMfenceLMOp(rewriter, loc);
-      rewriter.replaceOp(op, {resultStruct});
+      rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
       return success();
     }
 
@@ -3711,7 +3875,7 @@ struct XPUGM2LMOpConversion
       }
       if (!async)
         createMfenceLMOp(rewriter, loc);
-      rewriter.replaceOp(op, {resultStruct});
+      rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
       return success();
     }
     // Unmasked parameter loads can be continuous or have periodic gaps.
@@ -3728,7 +3892,7 @@ struct XPUGM2LMOpConversion
                                 true, run);
         if (!async)
           createMfenceLMOp(rewriter, loc);
-        rewriter.replaceOp(op, {resultStruct});
+        rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
         return success();
       }
     }
@@ -3804,7 +3968,7 @@ struct XPUGM2LMOpConversion
 
         resultStruct = packLLElements(loc, typeConverter, llLMPtrs, rewriter,
                                       llvmResultStructTy);
-        rewriter.replaceOp(op, {resultStruct});
+        rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
         return success();
       }
     } else if (offsetState == OffsetState::Discrete) {
@@ -3847,7 +4011,7 @@ struct XPUGM2LMOpConversion
         createMfenceLMOp(rewriter, loc);
       resultStruct = packLLElements(loc, typeConverter, newLmBufPtrs, rewriter,
                                     llvmResultStructTy);
-      rewriter.replaceOp(op, {resultStruct});
+      rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
       return success();
     } else if (offsetState == OffsetState::LocallyContinuous) {
       int64_t _rowLen = op.getRowLen();
@@ -3887,7 +4051,7 @@ struct XPUGM2LMOpConversion
 
         resultStruct = packLLElements(loc, typeConverter, llLMPtrs, rewriter,
                                       llvmResultStructTy);
-        rewriter.replaceOp(op, {resultStruct});
+        rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
         rewriter.create<LLVM::BrOp>(loc, ValueRange{}, newBlock);
         return success();
       }
@@ -3915,7 +4079,7 @@ struct XPUGM2LMOpConversion
       if (!async)
         createMfenceLMOp(rewriter, loc);
 
-      rewriter.replaceOp(op, {resultStruct});
+      rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
       return success();
     }
 
@@ -3925,7 +4089,7 @@ struct XPUGM2LMOpConversion
     if (!async)
       createMfenceLMOp(rewriter, loc);
 
-    rewriter.replaceOp(op, {resultStruct});
+    rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
     return success();
   }
 };
@@ -4029,6 +4193,8 @@ struct XPULM2GMOpConversion
                              : elemTy.getIntOrFloatBitWidth();
     Value elemBytes = i32_val(elemNbits / 8u);
     unsigned numElems = getTotalElemsPerThread(ptrTy);
+
+    guardLogicalTileDMA(rewriter, op, ptr, false);
 
     // Get base, readBytes and offsetBytes
     auto llPtrs = unpackLLElements(loc, llPtr, rewriter);
@@ -4259,6 +4425,8 @@ struct XPUGM2LMMaskOpConversion
     auto llLMPtrs = unpackLLElements(loc, llLMPtr, rewriter);
     llvm::SmallVector<Value> llLens;
 
+    auto owners = guardLogicalTileDMA(rewriter, op, ptr, true);
+
     Value elemBytes = i32_val(elemNbits / 8u);
     Value offsetBytes = i32_val(0);
 
@@ -4463,7 +4631,7 @@ struct XPUGM2LMMaskOpConversion
     if (!async)
       createMfenceLMOp(rewriter, loc);
 
-    rewriter.replaceOp(op, {resultStruct});
+    rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
     return success();
   }
 };
@@ -4523,6 +4691,8 @@ struct XPULM2GMMaskOpConversion
                              : elemTy.getIntOrFloatBitWidth();
     Value elemBytes = i32_val(elemNbits / 8u);
     unsigned numElems = getTotalElemsPerThread(ptrTy);
+
+    guardLogicalTileDMA(rewriter, op, ptr, false);
 
     // Get base, readBytes and offsetBytes
     auto llPtrs = unpackLLElements(loc, llPtr, rewriter);

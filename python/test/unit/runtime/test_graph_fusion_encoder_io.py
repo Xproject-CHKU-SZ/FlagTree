@@ -25,6 +25,24 @@ def test_prepare_runs_for_every_batch_before_tensor_forward():
     assert events == [('prepare', 2), ('forward', 2), ('prepare', 7), ('forward', 7)]
 
 
+def test_shared_padding_preserves_prior_graph_pass_and_cache_identity():
+    calls = []
+
+    class Existing(io.CustomGraphPass):
+        def __call__(self, graph):
+            calls.append(graph)
+
+        def uuid(self):
+            return 'existing-pass-v2'
+
+    graph = Graph()
+    combined = io.SharedAttentionPadding(Existing())
+    combined(graph)
+    assert calls == [graph]
+    assert combined.uuid() == ('existing-pass-v2', io.SharedAttentionPadding().uuid())
+    assert io.SharedAttentionPadding(lambda graph: None).uuid() is None
+
+
 def test_padding_shares_only_read_only_values_in_the_same_mutation_region():
     aten = torch.ops.aten
     def graph_for(mode):

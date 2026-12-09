@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+from unittest.mock import patch
 import zipfile
 
 
@@ -123,7 +124,8 @@ def check_wheel(wheel):
         from triton.experimental.graph_fusion import _p800_model_layernorm as norm
         if site not in Path(norm.__file__).resolve().parents or not norm._on_p800(torch.device('cuda:0')):
             raise RuntimeError('Release check requires the packaged matcher and a P800')
-        with torch.inference_mode():
+        # Exercise the local row matcher directly. Global plans run after AOT.
+        with patch.dict(os.environ, FLAGTREE_P800_TILE_FUSION='auto'), torch.inference_mode():
             cases = run_cases(norm)
         kernel = Path(norm.__file__).with_name('_p800_layernorm.xpu')
         return dict(wheel_sha256=sha256(wheel), version=f06.__version__, kernel_source_sha256=sha256(kernel),

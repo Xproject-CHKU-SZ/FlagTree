@@ -22,7 +22,7 @@ def exhaustive(options, outputs):
             if opt.needs & ~available:
                 break
             available |= (1 << i) | opt.extra
-            score += opt.charge.score
+            score += opt.score
         else:
             if not outputs & ~available and (best is None or score < best):
                 best = score
@@ -30,6 +30,16 @@ def exhaustive(options, outputs):
 
 
 class TileCoverTests(unittest.TestCase):
+    def test_measured_region_competes_with_entire_materialized_path(self):
+        source = Region(0, 0, Charge(read=64), 'write')
+        reader = Region(1, 0, Charge(read=32), 'read')
+        materialized = source.score + reader.score
+        for difference in (-1, 1):
+            fused = Region(0, 0, Charge(), 'inline', calibrated_score=materialized + difference)
+            chosen, stats = solve([[source], [reader, fused]], 2)
+            self.assertEqual(chosen[1], fused if difference < 0 else reader)
+            self.assertEqual(stats['score'], min(materialized, fused.score))
+
     def test_frontier_matches_complete_plan_enumeration(self):
         rng = random.Random(392)
         for i in range(250):

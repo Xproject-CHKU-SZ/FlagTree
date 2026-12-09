@@ -2,6 +2,8 @@
 import copy
 import operator
 
+from ._native_candidate_scope import native_candidates_active
+
 import torch
 import torch.nn.functional as F
 from torch.fx import GraphModule, Node
@@ -296,6 +298,8 @@ def rewrite(graph, *, native=False, shared=False):
 
 
 def rewrite_native(graph):
+    if native_candidates_active():
+        return False
     if any(_CAST in n.meta for n in graph.nodes):
         return False
     from ._p800_inductor_gelu import _on_p800

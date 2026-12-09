@@ -1,5 +1,6 @@
 """Inference boundaries for host inputs, shared attention padding and column affine output."""
 import operator
+from pathlib import Path
 
 import torch
 from torch._inductor.custom_graph_pass import CustomGraphPass, get_hash_for_files
@@ -10,7 +11,8 @@ aten = torch.ops.aten
 
 def compile_prepared_inference(model, prepare, backend, *, dynamic=False):
     """Run the adapter's declared preparation, including device copies, on every call."""
-    compiled = torch.compile(model, backend=backend, fullgraph=False, dynamic=dynamic)
+    from ._p800_candidate_capture import compile_forward
+    compiled = compile_forward(model, backend=backend, fullgraph=False, dynamic=dynamic)
 
     def forward(batch):
         args, kwargs = prepare(batch)
@@ -52,10 +54,22 @@ def _only_attention_bias_users(node):
 
 
 class SharedAttentionPadding(CustomGraphPass):
+    def __init__(self, previous=None):
+        self.previous = previous
+
     def uuid(self):
-        return get_hash_for_files((__file__,))
+        # This pass and both tuned inner-compile rewrites are installed together.
+        # Invalidate warm AOT entries even before a new inner graph is materialized.
+        own_key = get_hash_for_files((__file__, *(str(Path(__file__).with_name(name)) for name in (
+            '_p800_broadcast_trig.py', '_p800_strided_max.py', '_p800_strided_max_kernel.py', '_p800_strided_max.xpu'))))
+        if self.previous is None:
+            return own_key
+        previous_key = self.previous.uuid() if isinstance(self.previous, CustomGraphPass) else None
+        return (previous_key, own_key) if previous_key is not None else None
 
     def __call__(self, graph):
+        if self.previous is not None:
+            self.previous(graph)
         groups = {}
         for node in list(graph.nodes):
             if is_mutation_op(node):

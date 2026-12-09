@@ -1,0 +1,39 @@
+#include "xpu/kernel/xtdk.h"
+#include "xpu/kernel/xtdk_simd.h"
+using F = float32x16_t;
+using U = uint32x16_t;
+
+// Reduce nonnegative FP32 words. Canonicalize rectified zeros and propagate
+// NaNs as in the device ReLU. log1p is applied by the original vendor routine.
+extern "C" __device__ void kl3_weighted_rectified_max(const _global_ptr_ float *x,
+        const _global_ptr_ float *weights,_global_ptr_ float *out,
+        int outer,int rows,int cols,int pid,int programs){
+    __simd__ float xs[256], best[256], w[1024];
+    int blocks=(cols+255)/256;
+    for(int task=pid*core_num()+core_id();task<outer*blocks;task+=programs*core_num()){
+        int b=task/blocks,col=task%blocks*256,n=cols-col<256?cols-col:256;
+        GM2LM(weights+b*rows,w,rows*sizeof(float));
+        for(int i=0;i<n;i+=16)vstore_lm_float32x16(best+i,(F)0.f);
+        mfence();
+        for(int r=0;r<rows;++r){
+            GM2LM(x+((int64_t)b*rows+r)*cols+col,xs,n*sizeof(float));
+            mfence();
+            for(int i=0;i<n;i+=16){
+                F v=vload_lm_float32x16(xs+i)*(F)w[r];
+                U bits=(U)v;
+                int neg=svlt_uint32x16(0x7fffffffu,bits);
+                U rect=svor_uint32x16_mh(0u,(U)0u,bits,neg);
+                int nan=svlt_uint32x16(0x7f800000u,bits & 0x7fffffffu);
+                rect=svor_uint32x16_mh(0u,bits,rect,nan);
+                U prev=(U)vload_lm_float32x16(best+i);
+                U ra=rect & 0x7fffffffu, rb=prev & 0x7fffffffu;
+                int take=vvlt_uint32x16(rb,ra);
+                take &= ~svlt_uint32x16(0x7f800000u,rb);
+                vstore_lm_float32x16(best+i,(F)svor_uint32x16_mh(0u,rect,prev,take));
+            }
+            mfence_lm();
+        }
+        LM2GM(best,out+(int64_t)b*cols+col,n*sizeof(float));
+        mfence();
+    }
+}

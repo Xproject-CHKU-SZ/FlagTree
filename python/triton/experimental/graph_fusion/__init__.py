@@ -8,7 +8,6 @@ from ._patterns import (
     default_registry,
 )
 from ._runtime import compile
-from ._whole_graph_tiles import WholeTileGraph
 from ._resource_runtime import resource_backend
 from ._resource_autotune import autotune_resource_backend, calibrate_resources
 
@@ -27,30 +26,6 @@ def select_model_routes(routes, **kwargs):
     """Select complete prepared call paths, including the caller's adapter."""
     from ._whole_model_selection import select_whole_model
     return select_whole_model(routes, **kwargs)
-
-
-def whole_graph_tile_candidates(nodes, outputs, **kwargs):
-    """Enumerate complete tile DAGs from the observed ATen trace and public output bindings."""
-    from ._whole_graph_tiles import whole_graph_tile_candidates as generate
-    return generate(nodes, outputs, **kwargs)
-
-
-def primitive_fission(families=None):
-    """Expose selected composite inference operators as ATen primitives during FX capture."""
-    from ._primitive_fission import FAMILIES, primitive_fission as mode
-    return mode(FAMILIES if families is None else families)
-
-
-def stream_plan_selector(checkpoint, calibration):
-    """Load a learned policy once and select among plans supplied by an Inductor scheduler."""
-    from .stream_cost import DeviceCalibration, InductorStreamCostModel
-    model = InductorStreamCostModel.load(checkpoint)
-    profile = DeviceCalibration(**calibration)
-
-    def select(scheduler_groups, legal_plans):
-        return model.rank(scheduler_groups, legal_plans, profile)[0][0]
-
-    return select
 
 
 def model_candidate_routes(model, **kwargs):
@@ -82,10 +57,6 @@ __all__ = [
     "compile_model",
     "compile_pipeline",
     "select_model_routes",
-    "whole_graph_tile_candidates",
-    "WholeTileGraph",
-    "primitive_fission",
-    "stream_plan_selector",
     "model_candidate_routes",
     "p800_inductor_options",
     "composition_candidates",

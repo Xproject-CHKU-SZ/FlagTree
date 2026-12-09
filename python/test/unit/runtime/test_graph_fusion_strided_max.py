@@ -70,6 +70,36 @@ def test_only_inference_enters_the_pass(monkeypatch):
     assert calls == ['predict']
 
 
+def test_tuned_backend_installs_inference_passes_and_native_keeps_own_lowering(monkeypatch):
+    from torch._inductor import compile_fx as fx_compiler
+    from triton.experimental.graph_fusion import _model_inductor, _p800_broadcast_trig, _p800_inductor_gelu
+
+    with FakeTensorMode():
+        value = torch.empty(4, device='cuda')
+    graph = torch.fx.symbolic_trace(torch.nn.Identity())
+    calls = []
+    def compile_graph(gm, inputs, *, inner_compile=None, **kwargs):
+        if inner_compile is not None:
+            inner_compile(gm, inputs, is_inference=True)
+        return gm.forward
+
+    monkeypatch.setattr(fx_compiler, 'compile_fx', compile_graph)
+    monkeypatch.setattr(fx_compiler, 'compile_fx_inner', lambda *args, **kwargs: calls.append('inner'))
+    monkeypatch.setattr(_p800_broadcast_trig, 'route_broadcast_trig', lambda gm: calls.append('broadcast'))
+    monkeypatch.setattr(routing, 'route_strided_maxima', lambda gm: calls.append('max'))
+    monkeypatch.setattr(_p800_inductor_gelu, '_on_p800', lambda device: True)
+    monkeypatch.setattr(torch._inductor.lowering, 'make_fallback', lambda *args, **kwargs: None)
+
+    tuned = _model_inductor.inductor_backend(tolerance={'atol': .0003, 'rtol': .0003}, environment_key='test',
+        audit=[], precision_policy='fuse_fp32_internals', resource_policy='cluster',
+        precision_options={'linear_schedule': 'inductor', 'require_compiled': True})
+    tuned(graph, [value])
+    assert calls == ['broadcast', 'max', 'inner']
+    calls.clear()
+    _model_inductor.compile_native_inductor(graph, [value], on_p800=True)
+    assert not calls
+
+
 def device_case(variant):
     from torch._inductor.compile_fx import compile_fx, compile_fx_inner
 

@@ -23,6 +23,237 @@ def trace(model, args):
 
 
 class WholeGraphTests(unittest.TestCase):
+    def test_default_and_explicit_native_delegate_candidate_generation(self):
+        from unittest.mock import patch
+        from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
+        from triton.experimental.graph_fusion import _model_inductor as lowering
+
+        self.assertEqual(lowering.DEFAULT_P800_INDUCTOR_CANDIDATES, ('inductor_native',))
+        graph = fx.symbolic_trace(lambda x: (F.gelu(x),))
+        for dtype in (torch.float16, torch.float32):
+            mode = FakeTensorMode()
+            x = FakeTensor(mode, torch.empty(4, dtype=dtype, device='meta'), torch.device('cuda', 0))
+            for requested in (None, ('inductor_native',)):
+                with self.subTest(dtype=dtype, requested=requested):
+                    audit = []
+                    # No inner compiler, config patch, cold benchmark or resource lowering
+                    # can be injected along the native path.
+                    with patch('torch._inductor.compile_fx.compile_fx', autospec=True) as stock, \
+                            patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800', return_value=True), \
+                            patch('torch._inductor.lowering.make_fallback') as fallback, \
+                            patch.object(lowering, '_SelectGraph') as select:
+                        compiled = lowering.inductor_backend(
+                            tolerance={'rtol': 0., 'atol': 0.}, environment_key='native-default',
+                            candidate_names=requested, audit=audit)(graph, [x])
+                    self.assertIs(compiled, stock.return_value)
+                    stock.assert_called_once()
+                    original, examples = stock.call_args.args
+                    self.assertEqual(original.code, graph.code)
+                    self.assertIs(examples[0], x)
+                    self.assertEqual(stock.call_args.kwargs, {})
+                    fallback.assert_not_called()
+                    select.assert_not_called()
+                    self.assertEqual(audit[-1]['route'], 'inductor_native')
+
+    def test_native_inductor_exposes_only_vendor_linear_on_private_graph(self):
+        from unittest.mock import patch
+        from triton.experimental.graph_fusion import _model_inductor as lowering
+
+        library = torch.library.Library('_dynamo_workaround', 'FRAGMENT')
+        if not hasattr(torch.ops._dynamo_workaround, 'linear'):
+            library.define('linear(Tensor input, Tensor weight, Tensor? bias=None) -> Tensor')
+        x, weight, bias = torch.randn(2, 3), torch.randn(4, 3), torch.randn(4)
+        for target in (torch.ops._dynamo_workaround.linear, torch.ops._dynamo_workaround.linear.default):
+            with self.subTest(target=target):
+                graph = fx.Graph()
+                args = [graph.placeholder(name) for name in ('x', 'weight', 'bias')]
+                linear = graph.call_function(target, tuple(args))
+                gelu = graph.call_function(F.gelu, (linear,))
+                graph.output((gelu,))
+                captured = fx.GraphModule(torch.nn.Module(), graph)
+                with patch('torch._inductor.compile_fx.compile_fx', side_effect=lambda gm, xs: gm.forward) as stock:
+                    compiled = lowering.compile_native_inductor(captured, [x, weight, bias], on_p800=True)
+                torch.testing.assert_close(compiled(x, weight, bias), (F.gelu(F.linear(x, weight, bias)),))
+                prepared = stock.call_args.args[0]
+                self.assertEqual([n.target for n in prepared.graph.nodes if n.op == 'call_function'],
+                                 [torch.ops.aten.linear.default, F.gelu])
+                self.assertIs(linear.target, target)
+
+    def test_native_compile_failure_propagates_without_replaying_model(self):
+        from unittest.mock import patch
+        from triton.experimental.graph_fusion._model_inductor import native_inductor_backend
+
+        graph = fx.symbolic_trace(lambda x: x.add_(1))
+        input_tensor = torch.zeros(1)
+        error = RuntimeError('stock compile failed')
+        backend = native_inductor_backend(audit=[], environment_key='native-error')
+        with patch('torch._inductor.compile_fx.compile_fx', side_effect=error) as stock:
+            with self.assertRaises(RuntimeError) as caught:
+                backend(graph, [input_tensor])
+        self.assertIs(caught.exception, error)
+        stock.assert_called_once()
+        torch.testing.assert_close(input_tensor, torch.zeros_like(input_tensor))
+
+    def test_native_candidate_scope_isolates_installed_p800_hooks(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from triton.experimental.graph_fusion import (
+            _p800_fp32_region, _p800_inductor_gelu, _p800_inductor_layernorm, _p800_inductor_vector_rows,
+        )
+        from triton.experimental.graph_fusion._native_candidate_scope import native_candidate_scope
+
+        class GraphProbe:
+            owning_module = None
+
+            @property
+            def nodes(self):
+                raise AssertionError('rewrite scanned the graph')
+
+        hooks = (_p800_fp32_region.rewrite_native, _p800_inductor_vector_rows.rewrite,
+                 _p800_inductor_gelu.rewrite, _p800_inductor_layernorm.rewrite)
+
+        def check_rewrites_enabled():
+            for hook in hooks:
+                with self.assertRaisesRegex(AssertionError, 'rewrite scanned the graph'):
+                    hook(GraphProbe())
+
+        captured = fx.symbolic_trace(lambda x: x.sin())
+        with self.assertRaisesRegex(ValueError, 'interrupted'):
+            with native_candidate_scope(captured):
+                with native_candidate_scope(captured):
+                    self.assertEqual([hook(GraphProbe()) for hook in hooks], [False, None, None, None])
+                with ThreadPoolExecutor(1) as pool:
+                    pool.submit(check_rewrites_enabled).result(timeout=10)
+                self.assertIs(_p800_fp32_region.rewrite_native(GraphProbe()), False)
+                raise ValueError('interrupted')
+        check_rewrites_enabled()
+
+    def test_native_checked_embedding_isolated_in_warm_aot_and_fx_caches(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from torch._dynamo.utils import counters
+        from torch._functorch import config as aot_config
+        from torch._inductor import codecache, config as inductor_config
+        from torch._inductor.compile_fx import compile_fx, compile_fx_inner
+        from triton.experimental.graph_fusion._native_candidate_scope import native_candidate_scope
+        from triton.experimental.graph_fusion._p800_native_embedding import _checked_target
+
+        def lookup(weight, ids):
+            return F.embedding(ids, weight)
+
+        def checked_inner(gm, inputs, **kwargs):
+            # Exercise the same checked ATen binding on CPU, with real caches.
+            node, = [n for n in gm.graph.nodes if n.target is torch.ops.aten.embedding.default]
+            node.target = _checked_target()
+            gm.recompile()
+            return compile_fx_inner(gm, inputs, **kwargs)
+
+        inputs = (torch.randn(11, 7), torch.tensor([9, 3, 9], dtype=torch.int64))
+        expected = lookup(*inputs)
+        fx_hash = codecache.compiled_fx_graph_hash
+        fx_keys = []
+        def observe_fx(gm, *args, **kwargs):
+            result = fx_hash(gm, *args, **kwargs)
+            fx_keys.append(result[0])
+            return result
+
+        aot = counters['aot_autograd']
+        with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ, TORCHINDUCTOR_CACHE_DIR=cache), \
+                aot_config.patch(enable_autograd_cache=True), inductor_config.patch(fx_graph_cache=True), \
+                patch.object(codecache, 'compiled_fx_graph_hash', observe_fx), torch.no_grad():
+            for checked, expected_counts in ((False, (1, 0)), (True, (1, 0)), (True, (0, 1))):
+                # Start a fresh Dynamo capture and reuse only the disk caches.
+                torch._dynamo.reset_code(lookup.__code__)
+                before = (aot['autograd_cache_miss'], aot['autograd_cache_hit'])
+                def backend(gm, args):
+                    private = copy.deepcopy(gm)
+                    options = {'inner_compile': checked_inner} if checked else {}
+                    with native_candidate_scope(private, checked_embedding=checked):
+                        return compile_fx(private, args, **options)
+                compiled = torch.compile(lookup, backend=backend, fullgraph=True, dynamic=False)
+                torch.testing.assert_close(compiled(*inputs), expected)
+                self.assertEqual((aot['autograd_cache_miss'] - before[0],
+                                  aot['autograd_cache_hit'] - before[1]), expected_counts)
+        self.assertEqual(len(set(fx_keys)), 2)
+
+    def test_native_scope_preserves_empty_graph_with_unused_embedding(self):
+        from triton.experimental.graph_fusion._native_candidate_scope import native_candidate_scope
+        from triton.experimental.graph_fusion._p800_native_embedding import embedding_compile_options
+
+        gm = fx.symbolic_trace(lambda x: x)
+        gm.add_module('unused_embedding', torch.nn.Embedding(5, 3))
+        self.assertIn('inner_compile', embedding_compile_options(gm))
+        previous = gm.code
+        with native_candidate_scope(gm, checked_embedding=True):
+            self.assertEqual(gm.code, previous)
+
+    def test_native_inductor_forwards_caller_options(self):
+        from unittest.mock import patch
+        from triton.experimental.graph_fusion._model_inductor import native_inductor_backend
+
+        graph = fx.symbolic_trace(lambda x: x + 1)
+        backend = native_inductor_backend(audit=[], environment_key='native-options')
+        options = {'max_autotune': True}
+        with patch('torch._inductor.compile_fx.compile_fx') as stock:
+            backend(graph, [torch.zeros(1)], options=options)
+        self.assertEqual(stock.call_args.kwargs, {'config_patches': options})
+
+    def test_public_native_entry_points_compile_with_stock_cpu_inductor(self):
+        import importlib.util
+        from unittest.mock import patch
+        from torch._inductor.compile_fx import compile_fx
+
+        if importlib.util.find_spec('f06') is None:
+            self.skipTest('the public package entry points require an installed F06 wheel')
+        import f06
+
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return x.sin() + x.square(), x < 0
+
+        x = torch.linspace(-1, 1, 37)
+        model = Model().eval()
+        for entry, kwargs in ((f06.compile_model, {'vendor_capture': False}), (f06.compile, {}),
+                              (f06.compile, {'mode': 'max-autotune-no-cudagraphs'}),
+                              (f06.compile, {'options': {'layout_optimization': False}})):
+            with self.subTest(entry=entry.__name__, kwargs=kwargs), torch.no_grad():
+                audit = []
+                # Wrap the stock compiler to observe the exact user options while
+                # still lowering, generating and executing real CPU code.
+                with patch('torch._inductor.compile_fx.compile_fx', wraps=compile_fx) as stock:
+                    compiled = entry(model, fullgraph=True, tolerance=dict(atol=1e-5, rtol=1e-5),
+                                     audit=audit, **kwargs)
+                    torch.testing.assert_close(compiled(x), model(x))
+                self.assertTrue(audit)
+                self.assertTrue(all(item['route'] == 'inductor_cpu' and item['state'] == 'compiled'
+                                    for item in audit))
+                self.assertTrue(stock.called)
+                expected = torch._TorchCompileInductorWrapper(kwargs.get('mode'), kwargs.get('options'), False).config
+                self.assertEqual(stock.call_args_list[0].kwargs, {'config_patches': expected} if expected else {})
+
+    def test_native_no_replay_on_mutated_module_state(self):
+        from unittest.mock import patch
+        from triton.experimental.graph_fusion import _model_inductor as lowering
+
+        root = torch.nn.Module()
+        root.register_buffer('counter', torch.zeros(1))
+        graph = fx.Graph()
+        x = graph.placeholder('x')
+        counter = graph.get_attr('counter')
+        updated = graph.call_method('add_', (counter, x))
+        graph.output((updated,))
+        gm = fx.GraphModule(root, graph)
+        with patch('torch._inductor.compile_fx.compile_fx', side_effect=lambda g, xs, **kw: g.forward), torch.no_grad():
+            audit = []
+            lower = lowering.inductor_backend(tolerance={'rtol': 0., 'atol': 0.}, environment_key='test',
+                                               candidate_names=('inductor_native', 'inductor_p800_tuned'), audit=audit)
+            x = torch.ones(1)
+            call = lower(gm, [x])
+            self.assertEqual(gm.counter.item(), 0)
+            call(x)
+            self.assertEqual(gm.counter.item(), 1)
+            self.assertEqual(audit[-1]['calibration_mutable_attributes'], ['counter'])
+
     def test_calibration_preserves_mutable_inputs_and_views(self):
         from unittest.mock import patch
         from triton.experimental.graph_fusion import _model_inductor as lowering
@@ -81,6 +312,75 @@ class WholeGraphTests(unittest.TestCase):
             self.assertEqual(state, [])
         for fn in (lambda a, b: a.clone().add_(b), lambda a, b: a + b):
             self.assertEqual(_calibration_writes(fx.symbolic_trace(fn).graph), ([], []))
+
+    def test_row_boundary_challenges_only_fastest_valid_parent(self):
+        from unittest.mock import patch
+        from triton.experimental.graph_fusion._model_inductor import _SelectGraph
+
+        x = torch.tensor([1.0])
+        built = []
+        def identity(value):
+            return value
+        def builder(name):
+            def build():
+                built.append(name)
+                return lambda value: value
+            return build
+        parents = {'plain': identity, 'layout': lambda value: value, 'invalid': lambda value: value + 1}
+        record = dict(rejected=[], candidate_regions={})
+        selector = _SelectGraph(parents.copy(), identity, dict(atol=0, rtol=0), record,
+                                row_builders={name: builder(name) for name in parents})
+        def measure(functions, args, *, count, **settings):
+            self.assertNotIn('invalid', functions)
+            times = {'plain': 4., 'layout': 3., 'layout_row_producers': 2.}
+            return {name: [times[name]] * count for name in functions}
+        with torch.no_grad(), patch('triton.experimental.graph_fusion._resource_benchmark.paired_end_to_end', measure):
+            torch.testing.assert_close(selector(x), x)
+            torch.testing.assert_close(selector(x), x)
+        self.assertEqual(built, ['layout'])
+        self.assertEqual(record['route'], 'layout_row_producers')
+        self.assertEqual(record['row_boundary_search']['shortlisted'], ['layout'])
+
+    def test_nearby_layout_can_win_after_moving_residual(self):
+        from unittest.mock import patch
+        from triton.experimental.graph_fusion._model_inductor import _SelectGraph
+
+        x = torch.tensor([1.0])
+        def identity(value):
+            return value
+        for row_latency, expected in ((99., ['first', 'second']), (109., ['first'])):
+            with self.subTest(row_latency=row_latency):
+                record = dict(rejected=[], candidate_regions={})
+                parents = {'first': identity, 'second': lambda value: value, 'distant': lambda value: value}
+                selector = _SelectGraph(parents, identity, dict(atol=0, rtol=0), record,
+                                        row_builders={name: lambda: (lambda value: value) for name in parents})
+                def measure(functions, args, **settings):
+                    times = {'first': 100., 'second': 101., 'distant': 130.,
+                             'first_row_producers': row_latency, 'second_row_producers': 93.}
+                    return {name: [times[name]] for name in functions}
+                with torch.no_grad(), patch('triton.experimental.graph_fusion._resource_benchmark.paired_end_to_end', measure):
+                    torch.testing.assert_close(selector(x), x)
+                self.assertEqual(record['row_boundary_search']['shortlisted'], expected)
+                self.assertEqual(record['route'], 'second_row_producers' if row_latency == 99. else 'first')
+
+    def test_row_boundaries_recover_when_base_layouts_fail(self):
+        from unittest.mock import patch
+        from triton.experimental.graph_fusion._model_inductor import _SelectGraph
+
+        x = torch.tensor([2.0])
+        record = dict(rejected=[], candidate_regions={})
+        def fail():
+            raise RuntimeError('unavailable')
+        selector = _SelectGraph({'first': lambda value: value + 1}, lambda value: value,
+                                dict(atol=0, rtol=0), record,
+                                row_builders={'first': fail, 'second': lambda: (lambda value: value)})
+        def measure(functions, args, **settings):
+            return {name: [1.] for name in functions}
+        with torch.no_grad(), patch('triton.experimental.graph_fusion._resource_benchmark.paired_end_to_end', measure):
+            torch.testing.assert_close(selector(x), x)
+        self.assertEqual(record['route'], 'second_row_producers')
+        self.assertEqual(record['row_boundary_search']['screened_us'], {})
+        self.assertIn('first_row_producers', [r['route'] for r in record['rejected']])
 
     def test_outer_selector_compiles_only_requested_graph(self):
         from unittest.mock import patch
@@ -325,7 +625,14 @@ class WholeGraphTests(unittest.TestCase):
         self.assertEqual(audit[0]['state'],'awaiting_complete_model_validation')
         self.assertTrue(audit[0]['requires_original_fp32_model_validation'])
 
-    def test_default_search_prunes_only_standalone_2k_schedules(self):
+    def test_explicit_cluster_search_prunes_only_standalone_2k_schedules(self):
+        import os
+        from unittest.mock import patch
+        for mode in ('auto', 'global'):
+            with self.subTest(mode=mode), patch.dict(os.environ, FLAGTREE_P800_TILE_FUSION=mode):
+                self._check_pruned_schedules(mode)
+
+    def _check_pruned_schedules(self, mode):
         from unittest.mock import patch
         from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
         from triton.experimental.graph_fusion._model_inductor import inductor_backend
@@ -336,7 +643,11 @@ class WholeGraphTests(unittest.TestCase):
 
         x = FakeTensor(FakeTensorMode(), torch.empty(2, 64, device="meta"), torch.device("cuda", 0))
         graph = fx.symbolic_trace(Model())
-        next(iter(graph.graph.nodes)).meta["example_value"] = x
+        # Both x+x and its layer norm preserve the input shape and layout.
+        # Real Dynamo graphs annotate these intermediates for the auto row matcher.
+        for node in graph.graph.nodes:
+            if node.op in ('placeholder', 'call_function'):
+                node.meta['example_value'] = x
         audit = []
 
         def packed(graph, inputs):
@@ -345,22 +656,30 @@ class WholeGraphTests(unittest.TestCase):
         with patch('torch._inductor.compile_fx.compile_fx', side_effect=lambda graph, *a, **kw: graph.forward), \
              patch('triton.experimental.graph_fusion._p800_route_cache.route_file', return_value=None), \
              patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800', return_value=True), \
+             patch('triton.experimental.graph_fusion._p800_row_fusion._on_p800', return_value=True), \
+             patch('triton.experimental.graph_fusion._p800_row_fusion.toolchain_available', return_value=True), \
              patch('triton.experimental.graph_fusion._p800_model_layernorm._on_p800', return_value=True), \
              patch('triton.experimental.graph_fusion._p800_model_layernorm.toolchain_available', return_value=True), \
              patch('triton.experimental.graph_fusion._p800_model_gemm.packed_weight_candidate', side_effect=packed), \
              patch('triton.experimental.graph_fusion._model_inductor._SelectGraph',
                    side_effect=lambda candidates, *args, **kwargs: candidates):
             candidates = inductor_backend(tolerance=dict(atol=.0003, rtol=.0003),
-                                          environment_key='prune-2k', audit=audit)(graph, (x,))
+                                          environment_key='prune-2k', audit=audit, resource_policy='cluster')(graph, (x,))
             requested = 'inductor_p800_lm_sdk_norm_packed_gemm2048'
             limited_audit = []
             limited = inductor_backend(tolerance={'atol': .0003, 'rtol': .0003}, environment_key='test-subset',
                                        audit=limited_audit, candidate_names=[requested])(graph, (x,))
-            self.assertEqual(set(limited), {requested})
+            self.assertEqual(set(limited), {requested}, limited_audit[0]['rejected'])
             self.assertEqual(limited_audit[0]['compiled_candidates'], [requested])
             self.assertEqual(limited_audit[0]['candidate_regions'][requested][-1]['kind'], 'packed_test')
 
-        for base in ('inductor_p800_lm', 'inductor_p800_lm_sdk_norm'):
+        bases = ['inductor_p800_lm']
+        if mode == 'auto':
+            bases.append('inductor_p800_lm_sdk_norm')
+        else:
+            # Global leaves this row for post-AOT fusion. Both base FX graphs are identical.
+            self.assertNotIn('inductor_p800_lm_sdk_norm', candidates)
+        for base in bases:
             self.assertIn(base, candidates)
             self.assertNotIn(base + '2048', candidates)
             self.assertNotIn(base + '2048', audit[0]['graph_cleanup'])

@@ -1,0 +1,43 @@
+// Loaded after the common vector softmax math. A complete row stays in local memory.
+extern "C" __device__ void $SYMBOL(const _global_ptr_ float *scores,
+        const _global_ptr_ float *bias, _global_ptr_ float *output, int pid) {
+    #pragma clang fp contract(off)
+    __simd__ float tile[$PADDED], addend[$PADDED];
+    for (int row = pid * core_num() + core_id(); row < $ROWS; row += $PROGS * core_num()) {
+        if ($COLS != $PADDED) {
+            vstore_lm_float32x16(tile + $PADDED - 16, (F)0.0f);
+            vstore_lm_float32x16(addend + $PADDED - 16, (F)0.0f);
+            mfence_lm();
+        }
+        GM2LM(scores + row * $COLS, tile, $COLS * sizeof(float));
+        GM2LM(bias + ($BIAS_ROW) * $COLS, addend, $COLS * sizeof(float));
+        mfence_lm();
+        for (int k = 0; k < $COLS; k += 16) {
+            F scaled = vload_lm_float32x16(tile + k) * (F)$SCALE;
+            vstore_lm_float32x16(tile + k, scaled + vload_lm_float32x16(addend + k));
+        }
+        mfence_lm();
+        for (int k = $COLS; k < $PADDED; k++) tile[k] = -__builtin_inff();
+        mfence_lm();
+        F peak = (F)-__builtin_inff();
+        for (int k = 0; k < $COLS; k += 16)
+            peak = vvmax_float32x16(peak, vload_lm_float32x16(tile + k));
+        const float maximum = vrmax_float32x16(peak);
+        F sums = {};
+        for (int k = 0; k < $COLS; k += 16) {
+            F ex = scaled_exp(vload_lm_float32x16(tile + k) - maximum);
+            sums += ex;
+            vstore_lm_float32x16(tile + k, ex);
+        }
+        mfence_lm();
+        #pragma clang loop unroll(full)
+        for (int distance = 8; distance > 0; distance /= 2)
+            sums += vsrlp_float32x16(distance * 32, sums);
+        const float inv = vextracti_f<0>(reciprocal_positive(sums * 0x1p-64f));
+        for (int k = 0; k < $COLS; k += 16)
+            vstore_lm_float32x16(tile + k, probability(vload_lm_float32x16(tile + k) * inv));
+        mfence_lm();
+        LM2GM(tile, output + row * $COLS, $COLS * sizeof(float));
+        mfence();
+    }
+}

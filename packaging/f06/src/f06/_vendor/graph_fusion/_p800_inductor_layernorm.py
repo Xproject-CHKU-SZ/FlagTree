@@ -3,6 +3,8 @@ import hashlib
 import operator
 from pathlib import Path
 
+from ._native_candidate_scope import native_candidates_active
+
 import torch
 from torch._inductor import ir
 from torch._inductor.lowering import register_lowering
@@ -91,6 +93,8 @@ def _lower(matrix, bias, weight, shift, eps, revision):
 
 
 def rewrite(graph):
+    if native_candidates_active():
+        return
     import torch.nn.functional as F
     for norm in list(graph.nodes):
         if norm.op != 'call_function' or norm.target not in (F.layer_norm, torch.ops.aten.layer_norm.default):

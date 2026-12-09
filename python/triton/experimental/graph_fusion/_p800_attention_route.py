@@ -63,7 +63,6 @@ def _fused_producer(node):
 
 
 def choose(gm, examples):
-    from torch._inductor.compile_fx import compile_fx
     sites = _sites(gm.graph)
     rows = {}
     for soft, _ in sites:
@@ -72,48 +71,56 @@ def choose(gm, examples):
                                stride=list(score.stride()), decision='explicit')
     if _validation.get() == 'explicit' or not any(p is not None for _,p in sites):
         return rows
+    products = {product.name: soft.name for soft, product in sites if product is not None}
+    try:
+        observed = probe_products(gm, examples, products)
+    except Exception as error:
+        for row in rows.values():
+            row['probe_error'] = repr(error)[:512]
+    else:
+        for name, (kernel, producer) in observed.items():
+            row = rows[products[name]]
+            row['product'] = name
+            if kernel:
+                row.update(decision='original_fused', target=kernel)
+            else:
+                row['producer'] = producer
+    return rows
+
+
+def probe_products(gm, examples, names):
+    """Observe the original AOT producer of each terminal product before changing its users."""
+    from torch._inductor.compile_fx import compile_fx
+
     probe = copy.deepcopy(gm)
-    # The vendor Dynamo linear shim has no FakeTensor implementation. Use the
-    # same aten.linear exposure as the real FP32 Inductor schedule.
     expose_linear(probe)
     marked = []
-    for soft, product in _sites(probe.graph):
-        if product is None:
+    for product in list(probe.graph.nodes):
+        if product.name not in names:
             continue
         users = list(product.users)
         with probe.graph.inserting_after(product):
-            marker = probe.graph.call_function(_marker._opoverload, (product,len(marked)))
+            marker = probe.graph.call_function(_marker._opoverload, (product, len(marked)))
         marker.meta = product.meta.copy()
         for user in users:
             user.replace_input_with(product, marker)
-        marked.append(soft.name)
+        marked.append(product.name)
     probe.recompile()
-    hits = {}
+    observed = {}
 
     def inspect(graph, inputs, **kwargs):
-        for n in graph.graph.nodes:
-            if n.target is _marker._opoverload:
-                kernel = _fused_producer(n.args[0])
-                if kernel:
-                    hits[marked[n.args[1]]] = kernel
-                else:
-                    rows[marked[n.args[1]]]['producer'] = str(n.args[0].target)
+        for node in graph.graph.nodes:
+            if node.target is _marker._opoverload:
+                producer, index = node.args
+                observed[marked[index]] = (_fused_producer(producer), str(producer.target))
+
         def unused(args):
             raise AssertionError('metadata probe cannot execute')
         unused._boxed_call = True
         return unused
 
-    try:
-        # AOT and the installed joint-graph pattern matcher see the full capture.
-        # Stop before code generation, timing or device execution.
-        compile_fx(probe, examples, inner_compile=inspect, config_patches={'fx_graph_cache':False})
-    except Exception as error:
-        for row in rows.values():
-            row['probe_error'] = repr(error)[:512]
-    else:
-        for name, kernel in hits.items():
-            rows[name].update(decision='original_fused', target=kernel)
-    return rows
+    compile_fx(probe, examples, inner_compile=inspect, config_patches={'fx_graph_cache': False})
+    return observed
 
 
 def has_fusion(records):
@@ -179,35 +186,78 @@ def calibrate(build, inputs, validate, sync, audit, history):
             _validation.reset(token)
 
 
-def checked_segment(candidate, reference, fallback, rows, tolerance):
+def _symbolic_inputs(graph):
+    """Use Dynamo's static guard for fixed inputs and distinguish variable dimensions."""
+    slots = []
+    for i, node in enumerate(n for n in graph.nodes if n.op == 'placeholder'):
+        val = _value(node)
+        if isinstance(val, torch.SymInt):
+            slots.append((i, 'scalar', None))
+        elif isinstance(val, torch.Tensor):
+            for kind, dims in (('size', val.shape), ('stride', val.stride())):
+                slots.extend((i, kind, j) for j, d in enumerate(dims) if isinstance(d, torch.SymInt))
+    return slots
+
+
+def checked_segment(candidate, reference, fallback, rows, tolerance, *, graph, record):
     if _validation.get() != 'segment' or not has_fusion(rows):
         return candidate
-    from ._model_inductor import _compare
+    from ._model_inductor import _calibration_writes, _compare, _isolated_calibration_inputs
+    from torch.utils._pytree import tree_leaves
+    writes, mutable_state = _calibration_writes(graph)
+    checks = record['attention_segment_validation'] = []
+    compiled_route = record['route']
+    if mutable_state:
+        # Replaying this graph to compare outputs would also update live state.
+        checks.append(dict(selected='original_fx', reason='mutable_module_state', attributes=mutable_state))
+        record.update(compiled_route=compiled_route, route='original')
+        return reference
+    slots = _symbolic_inputs(graph)
+    plans = {}
     lock = Lock()
-    selected = None
 
     @wraps(candidate)
     def first_call(*args):
-        nonlocal selected
-        if selected is not None:
-            return selected(*args)
+        key = tuple(args[i] if kind == 'scalar' else
+                    (args[i].shape if kind == 'size' else args[i].stride())[axis]
+                    for i, kind, axis in slots)
+        if key in plans:
+            return plans[key](*args)
         with lock:
-            if selected is not None:
-                return selected(*args)
-            expected = reference(*args)
-            result = candidate(*args)
+            if key in plans:
+                return plans[key](*args)
+            def operands():
+                return _isolated_calibration_inputs(args, writes) if writes else args
+
+            expected = reference(*operands())
+            check = dict(guard_values=list(key),
+                         output_shapes=[list(x.shape) for x in tree_leaves(expected) if isinstance(x, torch.Tensor)],
+                         rejected=[])
+            checks.append(check)
+            chosen = candidate
+            route = 'original_fused'
+            result = candidate(*operands())
             try:
                 _compare(result, expected, tolerance)
-            except AssertionError:
+            except AssertionError as error:
+                check['rejected'].append(dict(route=route, error=str(error)[:1000]))
                 token = _validation.set('explicit')
                 try:
-                    explicit = fallback()
-                    result = explicit(*args)
-                    _compare(result, expected, tolerance)
+                    explicit = fallback(args)
                 finally:
                     _validation.reset(token)
-                selected = explicit
-            else:
-                selected = candidate
-            return result
+                chosen, route = explicit, 'explicit'
+                result = explicit(*operands())
+                try:
+                    _compare(result, expected, tolerance)
+                except AssertionError as error:
+                    check['rejected'].append(dict(route=route, error=str(error)[:1000]))
+                    chosen, route, result = reference, 'original_fx', expected
+            check['selected'] = route
+            record['compiled_route'] = compiled_route
+            record['route'] = ('guarded_attention' if slots else
+                               'original' if route == 'original_fx' else
+                               'explicit_attention' if route == 'explicit' else compiled_route)
+            plans[key] = chosen
+            return chosen(*args) if writes else result
     return first_call

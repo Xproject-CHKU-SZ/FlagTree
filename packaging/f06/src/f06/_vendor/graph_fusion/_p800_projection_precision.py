@@ -9,8 +9,7 @@ from ._operator_precision import _linear, _lower_reviewed, _value
 from ._source_precision import from_transformer_module
 
 
-_SIGLIP_LAYERS = ('transformers.models.siglip.modeling_siglip.SiglipEncoderLayer',
-                 'transformers.models.siglip2.modeling_siglip2.Siglip2EncoderLayer')
+_SIGLIP_LAYER = 'transformers.models.siglip.modeling_siglip.SiglipEncoderLayer'
 _MODERN_ATTN = 'transformers.models.modernbert.modeling_modernbert.ModernBertAttention'
 
 
@@ -59,11 +58,7 @@ def _encoder_projection(node):
     if any(type(s) is not int for s in weight.shape):
         return None
     n, k = weight.shape
-    # Vendor Linear preserves the source accumulation order independently of the
-    # encoder width. Verify the actual contraction and bias axes for this node.
-    if (b is not None and n > 0 and k > 0 and type(a.shape[-1]) is int and a.shape[-1] == k
-            and _value(b).shape == (n,) and a.device == weight.device == _value(b).device
-            and from_transformer_module(node, *_SIGLIP_LAYERS)):
+    if b is not None and (n, k) in ((768, 768), (3072, 768), (768, 3072)) and from_transformer_module(node, _SIGLIP_LAYER):
         return 'siglip_encoder', (x, w, b)
     if b is None and (n, k) == (768, 768) and from_transformer_module(node, _MODERN_ATTN):
         return 'modernbert_attention_output', (x, w, b)

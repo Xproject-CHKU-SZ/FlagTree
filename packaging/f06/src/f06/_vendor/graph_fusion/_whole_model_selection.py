@@ -14,6 +14,49 @@ class ModelRoute:
     activate: object = lambda: None
 
 
+def select_p800_inference_paths(prepare, inputs, validate, record):
+    """Compare independent inference paths with the caller's public-output oracle.
+
+    A graph boundary can expose hidden states with different rounding than the
+    model's public result. Keep the native graph and the covered graph separate
+    through compilation and apply the same complete-output check to each.
+    """
+    from torch._dynamo.exc import BackendCompilerFailed, Unsupported
+    from ._resource_benchmark import end_to_end
+
+    native = 'inductor_native'
+    tuned = 'inductor_p800_tuned'
+    candidates = [native, tuned]
+    prepared = {}
+    preparation = record['preparation'] = {}
+    for name in candidates:
+        candidate = preparation[name] = {}
+        try:
+            call, proposals, changed = prepare(name)
+        except (AssertionError, ValueError, BackendCompilerFailed, Unsupported) as exc:
+            candidate.update(state='rejected', error=str(exc)[:2000])
+            continue
+        if name == tuned:
+            candidates.extend(sorted(proposals - set(candidates)))
+        if call is None or (name not in (native, tuned) and not changed):
+            candidate['state'] = 'no_distinct_compiled_path'
+            continue
+        prepared[name] = ModelRoute(call)
+        candidate['state'] = 'prepared'
+    if not prepared:
+        raise RuntimeError('No validated P800 inference path was available: ' + str(preparation))
+
+    def measure(call):
+        return [us / 1e6 for us in end_to_end(call, (inputs,), count=3)]
+
+    winner = select_whole_model(prepared, validation_inputs=[((inputs,), {})],
+                                validate=lambda name, out, args, kwargs: validate(out),
+                                measure=measure, record=record, minimum_gain=0.0)
+    # Publish the selected path's output in callers that keep a named receipt.
+    validate(winner(inputs))
+    return winner, record['route']
+
+
 def select_whole_model(routes, *, validation_inputs, validate, measure,
                        record, rounds=4, preferred=None, minimum_gain=0.01,
                        max_remeasurements=1, expanded_routes=None, measure_on_validation_inputs=False):

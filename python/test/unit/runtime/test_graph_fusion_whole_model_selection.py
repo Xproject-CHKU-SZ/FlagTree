@@ -1,10 +1,55 @@
 """Whole-output admission and bounded noisy-block remeasurement."""
 import unittest
+from unittest.mock import patch
 
-from triton.experimental.graph_fusion._whole_model_selection import ModelRoute, select_whole_model
+from triton.experimental.graph_fusion._whole_model_selection import (
+    ModelRoute, select_p800_inference_paths, select_whole_model,
+)
 
 
 class SelectionTests(unittest.TestCase):
+    def test_public_paths_validate_auxiliary_output_and_skip_unchanged_layout(self):
+        native = 'inductor_native'
+        tuned = 'inductor_p800_tuned'
+        layout = 'inductor_p800_consumer_layout'
+        unchanged = 'inductor_p800_joint_projection'
+        calls = {native: lambda x: (x, x + 1), tuned: lambda x: (x, x + 1),
+                 layout: lambda x: (x, x), unchanged: lambda x: (x, x + 1)}
+        timings = {calls[native]: 200, calls[tuned]: 90}
+        prepared, measured, record = [], [], {}
+
+        def prepare(name):
+            prepared.append(name)
+            return calls[name], {layout, unchanged} if name == tuned else set(), name == layout
+
+        def measure(call, args, count):
+            measured.append(call)
+            return [timings[call]] * count
+
+        def validate(output):
+            self.assertEqual(output, (5, 6))
+
+        with patch('triton.experimental.graph_fusion._resource_benchmark.end_to_end', measure):
+            call, route = select_p800_inference_paths(prepare, 5, validate, record)
+        self.assertEqual(route, tuned)
+        self.assertIs(call, calls[tuned])
+        self.assertEqual(set(prepared), set(calls))
+        self.assertEqual(set(measured), {calls[native], calls[tuned]})
+        self.assertEqual(record['preparation'][unchanged]['state'], 'no_distinct_compiled_path')
+        self.assertEqual(record['rejected'][0]['route'], layout)
+
+    def test_failed_fast_path_keeps_native(self):
+        def prepare(name):
+            if name == 'inductor_p800_tuned':
+                raise AssertionError('independent public reference failed')
+            return lambda x: x, set(), False
+
+        record = {}
+        with patch('triton.experimental.graph_fusion._resource_benchmark.end_to_end', return_value=[100]):
+            _, route = select_p800_inference_paths(prepare, 4, lambda out: self.assertEqual(out, 4), record)
+        self.assertEqual(route, 'inductor_native')
+        self.assertEqual(record['preparation']['inductor_p800_tuned']['state'], 'rejected')
+
     def test_buffer_variants_require_full_outputs_and_complete_latency(self):
         good = lambda value: (value, value)
         bad = lambda value: (value, value + 1)
