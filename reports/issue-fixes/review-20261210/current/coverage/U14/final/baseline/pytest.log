@@ -1,0 +1,309 @@
+.FFF                                                                     [100%]
+=================================== FAILURES ===================================
+_________________ test_bf16_tle_global_boundary[dma_out-gm_in] _________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:54: in test_bf16_tle_global_boundary
+    bf16_gelu[(m // r,)](xd, bd, yd, src, dst, n, r, global_input,
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("x"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py":22:20)): 'tt.load' op failed to verify that result matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py":11:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLEDtypeConvert` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:22:20: error: 'tt.load' op failed to verify that result matches ptr type
+        x = tl.load(raw + (row + rows) * N + cols)
+                   ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#shared1 = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @bf16_gelu(%arg0: !tt.tensordesc<tensor<4x1024xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<1024xbf16>>, %arg6: i32, %arg7: i64, %arg8: !tt.tensordesc<tensor<4x1024xbf16>>, %arg9: i32, %arg10: i32, %arg11: i64, %arg12: i64, %arg13: !tt.ptr<bf16> {tt.divisibility = 16 : i32}, %arg14: !tt.ptr<bf16> {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<1024> : tensor<4x1xi32>
+    %cst_0 = arith.constant dense<0.000000e+00> : tensor<4x1024xf32>
+    %cst_1 = arith.constant dense<1.000000e+00> : tensor<4x1024xf32>
+    %cst_2 = arith.constant dense<2.000000e+00> : tensor<4x1024xf32>
+    %cst_3 = arith.constant dense<0.797884583> : tensor<4x1024xf32>
+    %cst_4 = arith.constant dense<4.471500e-02> : tensor<4x1024xf32>
+    %c0_i32 = arith.constant 0 : i32
+    %c4_i32 = arith.constant 4 : i32
+    %0 = tt.get_program_id x : i32
+    %1 = arith.muli %0, %c4_i32 : i32
+    %2 = ttg.local_alloc : () -> !ttg.memdesc<4x1024xbf16, #shared, #smem, mutable>
+    %3 = ttg.local_alloc : () -> !ttg.memdesc<1024xbf16, #shared1, #smem, mutable>
+    %4 = tt.make_range {end = 4 : i32, start = 0 : i32} : tensor<4xi32>
+    %5 = tt.expand_dims %4 {axis = 1 : i32} : tensor<4xi32> -> tensor<4x1xi32>
+    %6 = tt.broadcast %5 : tensor<4x1xi32> -> tensor<4x1024xi32>
+    %7 = tt.make_range {end = 1024 : i32, start = 0 : i32} : tensor<1024xi32>
+    %8 = tt.expand_dims %7 {axis = 0 : i32} : tensor<1024xi32> -> tensor<1x1024xi32>
+    %9 = tt.broadcast %8 : tensor<1x1024xi32> -> tensor<4x1024xi32>
+    %10 = "triton_xpu.tle_local_ptr"(%2, %6, %9) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<4x1024xbf16, #shared, #smem, mutable>, tensor<4x1024xi32>, tensor<4x1024xi32>) -> tensor<4x1024x!tt.ptr<bf16, 0>>
+    %11 = "triton_xpu.tle_local_ptr"(%3, %7) <{operandSegmentSizes = array<i32: 1, 1, 0>}> : (!ttg.memdesc<1024xbf16, #shared1, #smem, mutable>, tensor<1024xi32>) -> tensor<1024x!tt.ptr<bf16, 0>>
+    "triton_xpu.tle_copy_g2l"(%arg5, %c0_i32, %3, %arg7, %arg6) <{is_sync = true, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1>}> : (!tt.tensordesc<tensor<1024xbf16>>, i32, !ttg.memdesc<1024xbf16, #shared1, #smem, mutable>, i64, i32) -> ()
+    %12 = tt.splat %1 : i32 -> tensor<4x1xi32>
+    %13 = arith.addi %12, %5 : tensor<4x1xi32>
+    %14 = arith.muli %13, %cst : tensor<4x1xi32>
+    %15 = tt.splat %arg13 : !tt.ptr<bf16> -> tensor<4x1x!tt.ptr<bf16>>
+    %16 = tt.addptr %15, %14 : tensor<4x1x!tt.ptr<bf16>>, tensor<4x1xi32>
+    %17 = tt.broadcast %16 : tensor<4x1x!tt.ptr<bf16>> -> tensor<4x1024x!tt.ptr<bf16>>
+    %18 = tt.addptr %17, %9 : tensor<4x1024x!tt.ptr<bf16>>, tensor<4x1024xi32>
+    %19 = tt.load %18 : tensor<4x1024x!tt.ptr<bf16>>
+    %20 = arith.extf %19 : tensor<4x1024xbf16> to tensor<4x1024xf32>
+    %21 = tt.load %11 : tensor<1024x!tt.ptr<bf16, 0>>
+    %22 = tt.expand_dims %21 {axis = 0 : i32} : tensor<1024xbf16> -> tensor<1x1024xbf16>
+    %23 = arith.extf %22 : tensor<1x1024xbf16> to tensor<1x1024xf32>
+    %24 = tt.broadcast %23 : tensor<1x1024xf32> -> tensor<4x1024xf32>
+    %25 = arith.addf %20, %24 : tensor<4x1024xf32>
+    %26 = arith.truncf %25 : tensor<4x1024xf32> to tensor<4x1024xbf16>
+    tt.store %10, %26 : tensor<4x1024x!tt.ptr<bf16, 0>>
+    %27 = tt.load %10 : tensor<4x1024x!tt.ptr<bf16, 0>>
+    %28 = arith.extf %27 : tensor<4x1024xbf16> to tensor<4x1024xf32>
+    %29 = arith.mulf %28, %cst_4 : tensor<4x1024xf32>
+    %30 = arith.mulf %29, %28 : tensor<4x1024xf32>
+    %31 = arith.mulf %30, %28 : tensor<4x1024xf32>
+    %32 = arith.addf %28, %31 : tensor<4x1024xf32>
+    %33 = arith.mulf %32, %cst_3 : tensor<4x1024xf32>
+    %34 = arith.mulf %33, %cst_2 : tensor<4x1024xf32>
+    %35 = arith.subf %cst_0, %34 : tensor<4x1024xf32>
+    %36 = math.exp %35 : tensor<4x1024xf32>
+    %37 = arith.addf %36, %cst_1 : tensor<4x1024xf32>
+    %38 = arith.divf %cst_1, %37 : tensor<4x1024xf32>
+    %39 = arith.mulf %28, %38 : tensor<4x1024xf32>
+    %40 = arith.truncf %39 : tensor<4x1024xf32> to tensor<4x1024xbf16>
+    tt.store %10, %40 : tensor<4x1024x!tt.ptr<bf16, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg8, %1, %c0_i32, %2, %arg11, %arg12, %arg9, %arg10) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<4x1024xbf16>>, i32, i32, !ttg.memdesc<4x1024xbf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=256 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=256}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:11:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:11:0: note: Pipeline failed while executing [`TritonXPUTLEDtypeConvert` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+_________________ test_bf16_tle_global_boundary[gm_out-dma_in] _________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:54: in test_bf16_tle_global_boundary
+    bf16_gelu[(m // r,)](xd, bd, yd, src, dst, n, r, global_input,
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py":32:48): 'tt.store' op failed to verify that value type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py":11:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLEDtypeConvert` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:32:48: error: 'tt.store' op failed to verify that value type matches ptr type
+        tl.store(out + (row + rows) * N + cols, y.to(tl.bfloat16))
+                                               ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#shared1 = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @bf16_gelu(%arg0: !tt.tensordesc<tensor<4x1024xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<1024xbf16>>, %arg6: i32, %arg7: i64, %arg8: !tt.tensordesc<tensor<4x1024xbf16>>, %arg9: i32, %arg10: i32, %arg11: i64, %arg12: i64, %arg13: !tt.ptr<bf16> {tt.divisibility = 16 : i32}, %arg14: !tt.ptr<bf16> {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<1024> : tensor<4x1xi32>
+    %cst_0 = arith.constant dense<0.000000e+00> : tensor<4x1024xf32>
+    %cst_1 = arith.constant dense<1.000000e+00> : tensor<4x1024xf32>
+    %cst_2 = arith.constant dense<2.000000e+00> : tensor<4x1024xf32>
+    %cst_3 = arith.constant dense<0.797884583> : tensor<4x1024xf32>
+    %cst_4 = arith.constant dense<4.471500e-02> : tensor<4x1024xf32>
+    %c0_i32 = arith.constant 0 : i32
+    %c4_i32 = arith.constant 4 : i32
+    %0 = tt.get_program_id x : i32
+    %1 = arith.muli %0, %c4_i32 : i32
+    %2 = ttg.local_alloc : () -> !ttg.memdesc<4x1024xbf16, #shared, #smem, mutable>
+    %3 = ttg.local_alloc : () -> !ttg.memdesc<1024xbf16, #shared1, #smem, mutable>
+    %4 = tt.make_range {end = 4 : i32, start = 0 : i32} : tensor<4xi32>
+    %5 = tt.expand_dims %4 {axis = 1 : i32} : tensor<4xi32> -> tensor<4x1xi32>
+    %6 = tt.broadcast %5 : tensor<4x1xi32> -> tensor<4x1024xi32>
+    %7 = tt.make_range {end = 1024 : i32, start = 0 : i32} : tensor<1024xi32>
+    %8 = tt.expand_dims %7 {axis = 0 : i32} : tensor<1024xi32> -> tensor<1x1024xi32>
+    %9 = tt.broadcast %8 : tensor<1x1024xi32> -> tensor<4x1024xi32>
+    %10 = "triton_xpu.tle_local_ptr"(%2, %6, %9) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<4x1024xbf16, #shared, #smem, mutable>, tensor<4x1024xi32>, tensor<4x1024xi32>) -> tensor<4x1024x!tt.ptr<bf16, 0>>
+    %11 = "triton_xpu.tle_local_ptr"(%3, %7) <{operandSegmentSizes = array<i32: 1, 1, 0>}> : (!ttg.memdesc<1024xbf16, #shared1, #smem, mutable>, tensor<1024xi32>) -> tensor<1024x!tt.ptr<bf16, 0>>
+    "triton_xpu.tle_copy_g2l"(%arg5, %c0_i32, %3, %arg7, %arg6) <{is_sync = true, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1>}> : (!tt.tensordesc<tensor<1024xbf16>>, i32, !ttg.memdesc<1024xbf16, #shared1, #smem, mutable>, i64, i32) -> ()
+    "triton_xpu.tle_copy_g2l"(%arg0, %1, %c0_i32, %2, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<4x1024xbf16>>, i32, i32, !ttg.memdesc<4x1024xbf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %12 = tt.load %10 : tensor<4x1024x!tt.ptr<bf16, 0>>
+    %13 = arith.extf %12 : tensor<4x1024xbf16> to tensor<4x1024xf32>
+    %14 = tt.load %11 : tensor<1024x!tt.ptr<bf16, 0>>
+    %15 = tt.expand_dims %14 {axis = 0 : i32} : tensor<1024xbf16> -> tensor<1x1024xbf16>
+    %16 = arith.extf %15 : tensor<1x1024xbf16> to tensor<1x1024xf32>
+    %17 = tt.broadcast %16 : tensor<1x1024xf32> -> tensor<4x1024xf32>
+    %18 = arith.addf %13, %17 : tensor<4x1024xf32>
+    %19 = arith.truncf %18 : tensor<4x1024xf32> to tensor<4x1024xbf16>
+    tt.store %10, %19 : tensor<4x1024x!tt.ptr<bf16, 0>>
+    %20 = tt.load %10 : tensor<4x1024x!tt.ptr<bf16, 0>>
+    %21 = arith.extf %20 : tensor<4x1024xbf16> to tensor<4x1024xf32>
+    %22 = arith.mulf %21, %cst_4 : tensor<4x1024xf32>
+    %23 = arith.mulf %22, %21 : tensor<4x1024xf32>
+    %24 = arith.mulf %23, %21 : tensor<4x1024xf32>
+    %25 = arith.addf %21, %24 : tensor<4x1024xf32>
+    %26 = arith.mulf %25, %cst_3 : tensor<4x1024xf32>
+    %27 = arith.mulf %26, %cst_2 : tensor<4x1024xf32>
+    %28 = arith.subf %cst_0, %27 : tensor<4x1024xf32>
+    %29 = math.exp %28 : tensor<4x1024xf32>
+    %30 = arith.addf %29, %cst_1 : tensor<4x1024xf32>
+    %31 = arith.divf %cst_1, %30 : tensor<4x1024xf32>
+    %32 = arith.mulf %21, %31 : tensor<4x1024xf32>
+    %33 = tt.splat %1 : i32 -> tensor<4x1xi32>
+    %34 = arith.addi %33, %5 : tensor<4x1xi32>
+    %35 = arith.muli %34, %cst : tensor<4x1xi32>
+    %36 = tt.splat %arg14 : !tt.ptr<bf16> -> tensor<4x1x!tt.ptr<bf16>>
+    %37 = tt.addptr %36, %35 : tensor<4x1x!tt.ptr<bf16>>, tensor<4x1xi32>
+    %38 = tt.broadcast %37 : tensor<4x1x!tt.ptr<bf16>> -> tensor<4x1024x!tt.ptr<bf16>>
+    %39 = tt.addptr %38, %9 : tensor<4x1024x!tt.ptr<bf16>>, tensor<4x1024xi32>
+    %40 = arith.truncf %32 : tensor<4x1024xf32> to tensor<4x1024xbf16>
+    tt.store %39, %40 : tensor<4x1024x!tt.ptr<bf16>>
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=256 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=256}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:11:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:11:0: note: Pipeline failed while executing [`TritonXPUTLEDtypeConvert` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+_________________ test_bf16_tle_global_boundary[gm_out-gm_in] __________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:54: in test_bf16_tle_global_boundary
+    bf16_gelu[(m // r,)](xd, bd, yd, src, dst, n, r, global_input,
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("x"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py":22:20)): 'tt.load' op failed to verify that result matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py":11:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLEDtypeConvert` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:22:20: error: 'tt.load' op failed to verify that result matches ptr type
+        x = tl.load(raw + (row + rows) * N + cols)
+                   ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#shared1 = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @bf16_gelu(%arg0: !tt.tensordesc<tensor<4x1024xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<1024xbf16>>, %arg6: i32, %arg7: i64, %arg8: !tt.tensordesc<tensor<4x1024xbf16>>, %arg9: i32, %arg10: i32, %arg11: i64, %arg12: i64, %arg13: !tt.ptr<bf16> {tt.divisibility = 16 : i32}, %arg14: !tt.ptr<bf16> {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<1024> : tensor<4x1xi32>
+    %cst_0 = arith.constant dense<0.000000e+00> : tensor<4x1024xf32>
+    %cst_1 = arith.constant dense<1.000000e+00> : tensor<4x1024xf32>
+    %cst_2 = arith.constant dense<2.000000e+00> : tensor<4x1024xf32>
+    %cst_3 = arith.constant dense<0.797884583> : tensor<4x1024xf32>
+    %cst_4 = arith.constant dense<4.471500e-02> : tensor<4x1024xf32>
+    %c0_i32 = arith.constant 0 : i32
+    %c4_i32 = arith.constant 4 : i32
+    %0 = tt.get_program_id x : i32
+    %1 = arith.muli %0, %c4_i32 : i32
+    %2 = ttg.local_alloc : () -> !ttg.memdesc<4x1024xbf16, #shared, #smem, mutable>
+    %3 = ttg.local_alloc : () -> !ttg.memdesc<1024xbf16, #shared1, #smem, mutable>
+    %4 = tt.make_range {end = 4 : i32, start = 0 : i32} : tensor<4xi32>
+    %5 = tt.expand_dims %4 {axis = 1 : i32} : tensor<4xi32> -> tensor<4x1xi32>
+    %6 = tt.broadcast %5 : tensor<4x1xi32> -> tensor<4x1024xi32>
+    %7 = tt.make_range {end = 1024 : i32, start = 0 : i32} : tensor<1024xi32>
+    %8 = tt.expand_dims %7 {axis = 0 : i32} : tensor<1024xi32> -> tensor<1x1024xi32>
+    %9 = tt.broadcast %8 : tensor<1x1024xi32> -> tensor<4x1024xi32>
+    %10 = "triton_xpu.tle_local_ptr"(%2, %6, %9) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<4x1024xbf16, #shared, #smem, mutable>, tensor<4x1024xi32>, tensor<4x1024xi32>) -> tensor<4x1024x!tt.ptr<bf16, 0>>
+    %11 = "triton_xpu.tle_local_ptr"(%3, %7) <{operandSegmentSizes = array<i32: 1, 1, 0>}> : (!ttg.memdesc<1024xbf16, #shared1, #smem, mutable>, tensor<1024xi32>) -> tensor<1024x!tt.ptr<bf16, 0>>
+    "triton_xpu.tle_copy_g2l"(%arg5, %c0_i32, %3, %arg7, %arg6) <{is_sync = true, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1>}> : (!tt.tensordesc<tensor<1024xbf16>>, i32, !ttg.memdesc<1024xbf16, #shared1, #smem, mutable>, i64, i32) -> ()
+    %12 = tt.splat %1 : i32 -> tensor<4x1xi32>
+    %13 = arith.addi %12, %5 : tensor<4x1xi32>
+    %14 = arith.muli %13, %cst : tensor<4x1xi32>
+    %15 = tt.splat %arg13 : !tt.ptr<bf16> -> tensor<4x1x!tt.ptr<bf16>>
+    %16 = tt.addptr %15, %14 : tensor<4x1x!tt.ptr<bf16>>, tensor<4x1xi32>
+    %17 = tt.broadcast %16 : tensor<4x1x!tt.ptr<bf16>> -> tensor<4x1024x!tt.ptr<bf16>>
+    %18 = tt.addptr %17, %9 : tensor<4x1024x!tt.ptr<bf16>>, tensor<4x1024xi32>
+    %19 = tt.load %18 : tensor<4x1024x!tt.ptr<bf16>>
+    %20 = arith.extf %19 : tensor<4x1024xbf16> to tensor<4x1024xf32>
+    %21 = tt.load %11 : tensor<1024x!tt.ptr<bf16, 0>>
+    %22 = tt.expand_dims %21 {axis = 0 : i32} : tensor<1024xbf16> -> tensor<1x1024xbf16>
+    %23 = arith.extf %22 : tensor<1x1024xbf16> to tensor<1x1024xf32>
+    %24 = tt.broadcast %23 : tensor<1x1024xf32> -> tensor<4x1024xf32>
+    %25 = arith.addf %20, %24 : tensor<4x1024xf32>
+    %26 = arith.truncf %25 : tensor<4x1024xf32> to tensor<4x1024xbf16>
+    tt.store %10, %26 : tensor<4x1024x!tt.ptr<bf16, 0>>
+    %27 = tt.load %10 : tensor<4x1024x!tt.ptr<bf16, 0>>
+    %28 = arith.extf %27 : tensor<4x1024xbf16> to tensor<4x1024xf32>
+    %29 = arith.mulf %28, %cst_4 : tensor<4x1024xf32>
+    %30 = arith.mulf %29, %28 : tensor<4x1024xf32>
+    %31 = arith.mulf %30, %28 : tensor<4x1024xf32>
+    %32 = arith.addf %28, %31 : tensor<4x1024xf32>
+    %33 = arith.mulf %32, %cst_3 : tensor<4x1024xf32>
+    %34 = arith.mulf %33, %cst_2 : tensor<4x1024xf32>
+    %35 = arith.subf %cst_0, %34 : tensor<4x1024xf32>
+    %36 = math.exp %35 : tensor<4x1024xf32>
+    %37 = arith.addf %36, %cst_1 : tensor<4x1024xf32>
+    %38 = arith.divf %cst_1, %37 : tensor<4x1024xf32>
+    %39 = arith.mulf %28, %38 : tensor<4x1024xf32>
+    %40 = tt.splat %arg14 : !tt.ptr<bf16> -> tensor<4x1x!tt.ptr<bf16>>
+    %41 = tt.addptr %40, %14 : tensor<4x1x!tt.ptr<bf16>>, tensor<4x1xi32>
+    %42 = tt.broadcast %41 : tensor<4x1x!tt.ptr<bf16>> -> tensor<4x1024x!tt.ptr<bf16>>
+    %43 = tt.addptr %42, %9 : tensor<4x1024x!tt.ptr<bf16>>, tensor<4x1024xi32>
+    %44 = arith.truncf %39 : tensor<4x1024xf32> to tensor<4x1024xbf16>
+    tt.store %43, %44 : tensor<4x1024x!tt.ptr<bf16>>
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=256 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=256}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:11:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py:11:0: note: Pipeline failed while executing [`TritonXPUTLEDtypeConvert` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py::test_bf16_tle_global_boundary[dma_out-dma_in]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py::test_bf16_tle_global_boundary[dma_out-gm_in]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py::test_bf16_tle_global_boundary[gm_out-dma_in]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U14/test_bf16_tle_global_boundary.py::test_bf16_tle_global_boundary[gm_out-gm_in]
+3 failed, 1 passed in 3.43s

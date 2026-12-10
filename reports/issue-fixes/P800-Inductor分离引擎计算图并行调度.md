@@ -630,3 +630,45 @@ telepix/PIXIE-Splade-Preview 的 182/182 个整模组合通过独立 FP32 回归
 PIXIE 的新方案当中，长图仅关闭第 20 层比默认多 0.016 ms，25 轮的配对差异区间跨过零。该模型的初筛曾在公开稀疏输出停滞，续跑按同卡已保存的生产校准和实际发射序列核验。只合并完整初筛轮次，21 个入围计划的最后 25 轮在同一进程内完成。
 
 [逐计划对照与覆盖分析](../../work/2026-12-04/tilegraph-749/primitive-comparisons/row-plan-search/results.md) · [实际默认选择与回执索引](../../work/2026-12-04/tilegraph-749/primitive-comparisons/row-plan-search/verification.json) · [冻结的行块候选](../../work/2026-12-04/tilegraph-749/primitive-comparisons/row-plan-search/frozen.json)
+
+## 2026-12-10　恢复默认候选与物理输出缓冲覆盖
+
+从归档候选 `5da17771fc19` 取回行块搜索、按可执行代码与提交顺序去重的实现，接入 `gelu3` 源码和整模运行器。原生 Inductor 路径独立参加整模选优。FP16 可按实际图提出厂商 LayerNorm、以及保留当前算子与舍入语义的物理调度候选。对 `out=` 矩阵调用，编译器解析内联视图的基底、偏移、步幅及实际读写，核查复用缓冲的最后读者。能证明按行独立的矩阵输出允许和另一行块的逐元素消费者重叠，存在未知别名和未证明写区的窗口被排除。分块代价按实际元素宽度估算。[构建指纹与源码清单](../../work/2026-12-10/engine-default-retest/build-engine1.json)
+
+两款 SPLADE 的原 wrapper 在相同参数下逐个重放，每个长短图均保留 22 个合法窗口。BGE-M3 的 195/34-token 正式与厂商 LayerNorm 两条路径共四份 wrapper，每份从零增加到 24 个行块窗口，覆盖矩阵写入原缓冲、逐元素函数读取连续视图的组合。另有 6 个独立分叉。该静态计数表示可提交的方案，实际采用的窗口须由设备回执核对。负例覆盖外部或未知存储、重叠读写、视图偏移与不对齐块。厂商 Python 3.10 上的打包代码回归共 98 项、3 个子测试通过。[逐 wrapper 哈希、窗口及负例](../../work/2026-12-10/engine-default-retest/wrapper-replay.json) · [打包代码回归](../../work/2026-12-10/engine-default-retest/wheel-regression-engine1.log)
+
+第一版在 PIXIE 实机上通过全部 3,200,000 个固定输入输出位置和 16,326 个 COO 坐标，却没有实际进入跨引擎搜索。设备捕获揭示两个独立缺口。其一，已知确定性的投影加残差在 FX 图中表现为 `projection_residual`，重放检查拒绝整图。其二，本次 Inductor 发出的两张编码图使用模块级 `call(args)`，矩阵写入原缓冲，GELU 只读取每行的一段；旧分析只处理类方法入口和紧凑视图。这解释了为何仅回放早期存档会高估覆盖。[第一版 PIXIE 实机回执](../../work/2026-12-10/engine-default-retest/device/runs/fcf058f49de6/pixie/1796856558302951649/verified.json)
+
+`engine2` 将确定性重放与允许跨流移动的判断独立处理，识别两种 wrapper 入口，按真实行距、偏移和复用关系切分输出。未知别名与不安全写入继续走原执行顺序。用第一版实机捕获的两张编码图回放，在 230 和 40 token 下各提出 22 个窗口、44 种窗口与切法组合。打包后的代码对 43 类、1,912 次算子的真实 FX 图重放检查通过；厂商 Python 环境下 102 个测试及 3 个子测试通过。这里的窗口数是静态候选数。[构建与源码指纹](../../work/2026-12-10/engine-default-retest/build.json) · [实际发射图回放](../../work/2026-12-10/engine-default-retest/engine1-pixie-boxed-replay.json) · [重放准入核对](../../work/2026-12-10/engine-default-retest/pixie-replay-admission-wheel.json) · [测试记录](../../work/2026-12-10/engine-default-retest/wheel-regression.log)
+
+对归档 wrapper 的逐调用校验保留矩阵的全部 K 维、权重、偏置、标量系数与目标缓冲，仅沿 M 切行。PIXIE 长短图中的带行距 GELU 按同一批 M 行读写，行尾不跨界。独立的 `bmm(out=…)` 在读写集合可证无冲突时也可参与分叉；二维行切分只用于经证明的二维投影。[发射代码、视图与原标量系数校验](../../work/2026-12-10/engine-default-retest/engine2-original-matrix-contracts.json)
+
+```mermaid
+flowchart LR
+    G["原输入及其形状"] --> I["原生 Inductor"]
+    G --> F["按图提出厂商算子、布局和调度候选"]
+    F --> V["检查物理缓冲、视图、读写依赖"]
+    V --> S["原顺序、独立分叉、分块流水"]
+    S --> D["按代码与提交次序去重"]
+    D --> C["用实际张量检查输出并按形状计时"]
+    I --> W["同一整模入口选优"]
+    C --> W
+    W --> T["独立 FP32 核对、同进程交错计时"]
+```
+
+### 两款 SPLADE 的默认搜索实测
+
+原 64 条输入、模型修订和发布者 eager 注意力配置逐项一致，FP32。每款的 8 个整模候选均参与计时，包含原生 Inductor。最终都选 `inductor_p800_subgraph_layout`。以下热态为同卡同进程 32 对交错前向中位数，冷启动从空编译缓存开始选择候选，到选定后首次设备同步为止。模型权重与设备工具链已就绪，冷启动包含候选编译、校验、校准与审计记录。[原配置及历史实验差别](../../work/2026-12-10/engine-default-retest/device/splade-comparability.json)
+
+| 模型 | eager | F06 | 加速比 | 冷启动 | 固定输入公开输出 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| yjoonjang/splade-ko-v1 | 155.340 ms | 128.813 ms | 1.2059× | 1,546.44 s | 0/3,200,000 超差，最大绝对差 3.22759e-5，77,443 个 COO 坐标同序 |
+| telepix/PIXIE-Splade-Preview | 154.423 ms | 128.116 ms | 1.2053× | 1,538.29 s | 0/3,200,000 超差，最大绝对差 1.34483e-5，16,326 个 COO 坐标同序 |
+
+两个模型各自的 230-token 编码图都选择 `global`，实际前向读取行块掩码 `0x3fffff`，22/22 个窗口均启用双流。每种 global 布局各提出 107 个执行计划，物理签名与顺序均有区别，107 个通过输出校准。40-token 编码图各自选择 `tuned+softmax+weighted_max` 并按原顺序执行；这个形状的两种 global 布局分别把 7 个逻辑计划去重至 4 个，都通过，内部选择单流。对应的旧版最快组合也是长图 22 个窗口双流、短图原单流。[KO 整模、计时与实发记录](../../work/2026-12-10/engine-default-retest/ledger-engine2-ko.json) · [PIXIE 整模、计时与实发记录](../../work/2026-12-10/engine-default-retest/ledger-engine2-pixie.json)
+
+KO 本轮短图的 22 次投影由固定 `M=1280`、网格 `45×1×1` 的原生 Triton 矩阵模板发射。GELU 仍读带行距的视图。原模板没有提供按新行数重生成网格和尾掩码的契约，所以这里能比较原单流与独立分叉，不能直接用窄视图重放这个矩阵核。历史短图曾使用可按行切分的 `precision_linear`。当前短图未知的切块方案是否可能更快，尚无实测。[短图实际机器入口与归档对照](../../work/2026-12-10/engine-default-retest/engine2-short-producer.json)
+
+两次 SPLADE 运行核对了全部公开输出和原始、合并后的稀疏索引。此次未重跑完整任务评分。历史约 539 s 的首次默认前向使用冻结的原生调优种子与 12 个预校准阶段；本次从空缓存比较多套整模候选，两个耗时的差额不能归因到单项改动。
+
+BGE-M3 FP16 的两个形状在修正同前端 Dynamo 捕获复用后也都进入默认物理搜索。每图 28 个计划通过，最终两个形状均采用单流。固定输入 0/65,536 项超差，两组交错整模仍慢于 eager 2.29–2.32 ms，正式任务 nDCG@10 与 A100 同为 0.62086。[BGE-M3 逐候选、两窗计时与任务验收](P800-BGE-M3-FP16候选与LayerNorm退化归因-20261210.md#修后两个固定形状均参与竞选)

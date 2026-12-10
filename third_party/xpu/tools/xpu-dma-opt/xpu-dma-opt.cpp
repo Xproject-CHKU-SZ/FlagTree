@@ -1,5 +1,6 @@
 // Structural scheduling of KL3 local-memory DMA. No arithmetic replacement.
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/PostDominators.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -7,6 +8,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -496,6 +498,7 @@ static bool pipelineLoop(Loop *L, Function &F, LoopInfo &LI, ScalarEvolution &SE
 #include "SDNNReuse.h"
 #include "EmptyRow.h"
 #include "LoopReadCache.h"
+#include "InvariantPacket.h"
 #include "OrderedRowReuse.h"
 
 class XPUDmaPipelinePass : public PassInfoMixin<XPUDmaPipelinePass> {
@@ -511,7 +514,8 @@ public:
       bool Changed=orderedRowReuse(F,AM,Pipeline);
       return Changed?PreservedAnalyses::none():PreservedAnalyses::all();
     }
-    bool Changed=cacheLoopReads(F,AM);if(Changed)AM.invalidate(F,PreservedAnalyses::none());
+    bool Changed=cacheInvariantPacket(F,AM);if(Changed)AM.invalidate(F,PreservedAnalyses::none());
+    Changed|=cacheLoopReads(F,AM);if(Changed)AM.invalidate(F,PreservedAnalyses::none());
     Changed|=groupLoads(F);if(Changed)AM.invalidate(F,PreservedAnalyses::none());
     Changed|=hoistStores(F,AM);AM.invalidate(F,PreservedAnalyses::none());
     Changed|=skipEmptyRows(F,AM);AM.invalidate(F,PreservedAnalyses::none());
@@ -565,6 +569,8 @@ int main(int argc,char **argv) {
   bool Bad=verifyModule(*M,&errs());for(auto [F,ID]:CC)F->setCallingConv(ID);
   if(Bad)return 3;
   for(const auto &Name:KernelNames)if(auto *F=M->getFunction(Name))F->setCallingConv(CallingConv::AMDGPU_Gfx_WholeWave);
-  errs()<<"{\"grouped_load_waits\":"<<stats.loads<<",\"hoisted_store_waits\":"<<stats.stores<<",\"pipelined_loops\":"<<stats.pipelines<<",\"skipped_empty_rows\":"<<stats.emptyRows<<",\"sdnn_cached_dma\":"<<SDNNPackets<<",\"sdnn_cached_ds\":"<<SDNNShuffles<<",\"loop_cached_reads\":"<<LoopCachedReads<<",\"ordered_resident_rows\":"<<OrderedRows<<",\"ordered_compact_rounds\":"<<OrderedRoundPacks<<"}\n";
-  if(stats.loads+stats.stores+stats.pipelines+stats.emptyRows+SDNNPackets+SDNNShuffles+LoopCachedReads+OrderedRows)M->print(outs(),nullptr);else outs()<<(*Input)->getBuffer();
+  errs()<<"{\"grouped_load_waits\":"<<stats.loads<<",\"hoisted_store_waits\":"<<stats.stores<<",\"pipelined_loops\":"<<stats.pipelines<<",\"skipped_empty_rows\":"<<stats.emptyRows<<",\"sdnn_cached_dma\":"<<SDNNPackets<<",\"sdnn_cached_ds\":"<<SDNNShuffles<<",\"loop_cached_reads\":"<<LoopCachedReads;
+  if (InvariantPackets) errs()<<",\"invariant_packets\":"<<InvariantPackets;
+  errs()<<",\"ordered_resident_rows\":"<<OrderedRows<<",\"ordered_compact_rounds\":"<<OrderedRoundPacks<<"}\n";
+  if(stats.loads+stats.stores+stats.pipelines+stats.emptyRows+SDNNPackets+SDNNShuffles+LoopCachedReads+OrderedRows+InvariantPackets)M->print(outs(),nullptr);else outs()<<(*Input)->getBuffer();
 }

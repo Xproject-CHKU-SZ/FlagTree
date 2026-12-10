@@ -13,24 +13,29 @@ def pack_column_major(weight):
     return weight.t().contiguous().t()
 
 
-def packed_weight_candidate(gm, example_inputs):
-    from ._model_inductor import _value, refresh_graph_metadata
-    from torch._guards import detect_fake_mode
-    from torch._subclasses.fake_tensor import FakeTensorMode
+def column_major_weight_sites(gm, example_inputs, *, include_native=False):
+    """Find frozen FP32 weights whose layout is private to their contractions."""
+    from ._model_inductor import _value
+
     placeholders = [n for n in gm.graph.nodes if n.op == 'placeholder']
-    indices, records = set(), []
+    positions = {node: index for index, node in enumerate(placeholders)}
+    records = []
     linear = (F.linear, torch.ops.aten.linear.default)
+    if include_native:
+        from ._operator_precision import _linear
+        linear += (_linear._opoverload,)
     for node in gm.graph.nodes:
         if node.op != 'call_function' or node.target not in linear or len(node.args) < 2:
             continue
         x, w = node.args[:2]
-        if w not in placeholders:
+        if w not in positions:
             continue
-        index = placeholders.index(w)
+        index = positions[w]
         parameter = example_inputs[index]
         if (not isinstance(parameter, torch.nn.Parameter) or parameter.requires_grad
                 or any(u.op != 'call_function' or u.target not in linear
-                       or len(u.args) < 2 or u.args[1] is not w for u in w.users)):
+                       or len(u.args) < 2 or u.args[1] is not w or u.args[0] is w
+                       or any(arg is w for arg in (*u.args[2:], *u.kwargs.values())) for u in w.users)):
             continue
         a, b = _value(x), _value(w)
         if not all(isinstance(v, torch.Tensor) and v.dtype == torch.float32
@@ -41,11 +46,23 @@ def packed_weight_candidate(gm, example_inputs):
         m, k, n = math.prod(a.shape[:-1]), a.shape[-1], b.shape[0]
         if b.shape[1] != k or m < 4096 or n < 128 or k < 4 * n or m < 4 * n:
             continue
-        indices.add(index)
         records.append(dict(kind='fp32_column_major_weight', node=node.name,
-                            m=m, n=n, k=k, parameter_index=index, state='candidate_in_inductor_graph'))
-    if not indices:
+                            m=m, n=n, k=k, parameter_index=index, weight=w.name,
+                            original_stride=tuple(b.stride()), packed_stride=(1, n)))
+    return records
+
+
+def packed_weight_candidate(gm, example_inputs, *, include_native=False):
+    from ._model_inductor import refresh_graph_metadata
+    from torch._guards import detect_fake_mode
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    records = column_major_weight_sites(gm, example_inputs, include_native=include_native)
+    if not records:
         return None
+    for record in records:
+        record['state'] = 'candidate_in_inductor_graph'
+    indices = {r['parameter_index'] for r in records}
     mode = detect_fake_mode(example_inputs) or FakeTensorMode(allow_non_fake_inputs=True)
     with mode:
         examples = [torch.empty_strided(x.shape, (1, x.shape[0]), dtype=x.dtype, device=x.device)

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import math
 import statistics
 
+from ._resource_benchmark import raise_if_device_fault
+
 
 @dataclass
 class ModelRoute:
@@ -14,7 +16,7 @@ class ModelRoute:
     activate: object = lambda: None
 
 
-def select_p800_inference_paths(prepare, inputs, validate, record):
+def select_p800_inference_paths(prepare, inputs, validate, record, *, dtype='float32', validate_named=None):
     """Compare independent inference paths with the caller's public-output oracle.
 
     A graph boundary can expose hidden states with different rounding than the
@@ -26,16 +28,43 @@ def select_p800_inference_paths(prepare, inputs, validate, record):
 
     native = 'inductor_native'
     tuned = 'inductor_p800_tuned'
-    candidates = [native, tuned]
+    from ._model_inductor import (FP16_ENGINE_ROUTE, FP16_GELU_ROUTE, FP16_ISLAND_ROUTE, FP16_LOCAL_ROUTE,
+                                  FP16_NORM_ROUTE, FP16_SOFTMAX_ROUTE)
+    half_routes = (FP16_LOCAL_ROUTE, FP16_ISLAND_ROUTE, FP16_GELU_ROUTE, FP16_NORM_ROUTE, FP16_SOFTMAX_ROUTE,
+                   FP16_ENGINE_ROUTE)
+    candidates = [native] if dtype == 'float16' else [native, tuned]
     prepared = {}
     preparation = record['preparation'] = {}
+    def check(name, output):
+        if validate_named is None:
+            validate(output)
+        else:
+            validate_named(name, output)
     for name in candidates:
         candidate = preparation[name] = {}
         try:
-            call, proposals, changed = prepare(name)
-        except (AssertionError, ValueError, BackendCompilerFailed, Unsupported) as exc:
+            if name == 'inductor_p800_subgraph_layout':
+                from ._p800_guard_combinations import collect_guards
+                with collect_guards() as guards:
+                    call, proposals, changed = prepare(name)
+                    if call is not None:
+                        variants = guards.variants(call, name, preparation)
+                        prepared.update({route: ModelRoute(fn) for route, fn in variants.items()})
+            else:
+                call, proposals, changed = prepare(name)
+        except (AssertionError, ValueError, BackendCompilerFailed, Unsupported, RuntimeError) as exc:
+            raise_if_device_fault(exc)
+            if isinstance(exc, RuntimeError) and not isinstance(exc, (BackendCompilerFailed, Unsupported)) and name not in half_routes:
+                raise
             candidate.update(state='rejected', error=str(exc)[:2000])
+            if dtype == 'float16' and name == native:
+                discovered = [r for r in half_routes if r in getattr(exc, 'f06_precision_proposals', ())]
+                if discovered:
+                    candidates.extend(discovered)
+                    candidate['precision_proposals'] = discovered
             continue
+        if name == native:
+            candidates.extend(r for r in half_routes if r in proposals and (dtype == 'float16' or r == FP16_ISLAND_ROUTE))
         if name == tuned:
             candidates.extend(sorted(proposals - set(candidates)))
         if call is None or (name not in (native, tuned) and not changed):
@@ -45,15 +74,23 @@ def select_p800_inference_paths(prepare, inputs, validate, record):
         candidate['state'] = 'prepared'
     if not prepared:
         raise RuntimeError('No validated P800 inference path was available: ' + str(preparation))
+    if dtype == 'float16' and list(prepared) == [native]:
+        call = prepared[native].call
+        check(native, call(inputs))
+        record.update(state='selected', route=native, scope='complete_model_call',
+                      candidates={native: dict(validated_examples=1)}, timing_skipped='single_valid_path')
+        return call, native
 
     def measure(call):
         return [us / 1e6 for us in end_to_end(call, (inputs,), count=3)]
 
     winner = select_whole_model(prepared, validation_inputs=[((inputs,), {})],
-                                validate=lambda name, out, args, kwargs: validate(out),
+                                validate=lambda name, out, args, kwargs: check(name, out),
                                 measure=measure, record=record, minimum_gain=0.0)
     # Publish the selected path's output in callers that keep a named receipt.
-    validate(winner(inputs))
+    check(record['route'], winner(inputs))
+    for guarded, schedule in getattr(winner, '_f06_guard_selection', ()):
+        guarded['selected_whole_model_schedule'] = schedule
     return winner, record['route']
 
 
@@ -88,15 +125,24 @@ def select_whole_model(routes, *, validation_inputs, validate, measure,
     valid = {}
     pending = list(routes.items())
     all_routes = dict(routes)
+    from torch._dynamo.exc import BackendCompilerFailed, Unsupported
     for name, route in pending:
         # A device execution failure can poison the context. Propagate it,
         # rather than attempting another route on the same context.
         route.activate()
         for args, kwargs in validation_inputs:
-            output = route.call(*args, **kwargs)
+            try:
+                output = route.call(*args, **kwargs)
+            except (BackendCompilerFailed, Unsupported) as error:
+                raise_if_device_fault(error)
+                if name not in record['resource_variants']:
+                    raise
+                record['rejected'].append(dict(route=name, stage='variant_compilation', error=str(error)))
+                break
             try:
                 validate(name, output, args, kwargs)
             except (AssertionError, ValueError) as error:
+                raise_if_device_fault(error)
                 record['rejected'].append(dict(route=name, stage='full_output_validation',
                                                error=str(error)))
                 break

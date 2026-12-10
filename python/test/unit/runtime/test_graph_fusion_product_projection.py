@@ -1,4 +1,6 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 from torch import fx
@@ -105,6 +107,39 @@ class ProductProjectionTest(unittest.TestCase):
         self.assertEqual(region.ops,((-1,-2),(0,0)))
         self.assertFalse(joint.discover(self.trace(sharing,shapes=shapes).graph))
         self.assertFalse(dense.discover(self.trace(mutation,shapes=shapes).graph))
+
+    def test_existing_qualified_shapes_remain_reachable_without_speculative_pairs(self):
+        for length, rejected in ((230, (16, 1024)), (40, (16, 256))):
+            operands = [torch.empty(shape, device='meta') for shape in
+                        ((32, 12, length, length), (32, 12, length, 64), (768, 768))]
+            proposals = joint.tile_plans(*operands, 8)
+            tiles = {p['tile'] for p in proposals}
+            self.assertNotIn(rejected, tiles)
+            self.assertIn(1024, {n for _, n in tiles})
+            self.assertGreater(len(tiles), 1)
+
+    def test_fatal_launch_keeps_first_bad_tile_and_stops_remaining_trials(self):
+        x = torch.zeros((2, 2))
+        plans = [dict(tile=(16, 32)), dict(tile=(16, 64)), dict(tile=(32, 64))]
+        compiled, row = [], {}
+
+        def region(p, v, w, bias, tile, compile_region):
+            compiled.append(tile)
+            if tile == (16, 64):
+                def fail(*args):
+                    raise RuntimeError('Exception in kernel execution(err_code: -714)')
+                return fail
+            return lambda *args: (x.clone(),)
+
+        with patch.object(joint, '_region', side_effect=region), patch.object(joint, 'tile_plans', return_value=plans), \
+                patch('torch.cuda.get_device_properties', return_value=SimpleNamespace(multi_processor_count=8)):
+            with self.assertRaisesRegex(RuntimeError, '-714'):
+                joint.calibrate(x, x, x, None, dict(atol=0, rtol=0), None, row)
+        self.assertEqual(compiled, [None, (16, 32), (16, 64)])
+        self.assertEqual((row['current_tile'], row['stage']), ('16x64', 'tile_run'))
+        self.assertTrue(row['plans'][0]['validated'])
+        self.assertEqual(row['plans'][1]['failed_stage'], 'tile_run')
+        self.assertNotIn('error', row['plans'][2])
 
     def test_output_tile_propagates_through_both_contractions(self):
         gm = self.trace(projection)

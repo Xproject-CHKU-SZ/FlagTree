@@ -1,0 +1,49 @@
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+index 7406404c58160ffa5a120ba290bfc829aa0c6a68..3caec3aaffe210544856f85379f8a8341904f17f 100644
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -832,6 +832,15 @@ class XPUBackend(BaseBackend):
+         # We get the name at the last possible step to accomodate `triton.compile`
+         # on user-provided LLVM
+         metadata["name"] = xpu.llvm.get_kernel_name(mod)
++        name = metadata["name"]
++        encoded = name.encode("utf-8")
++        if len(encoded) > 128:
++            # Leave room for ELF tool suffixes and keep equal prefixes distinct.
++            digest = hashlib.sha256(encoded).hexdigest()
++            prefix = re.sub(r"[^a-zA-Z0-9_]", "_", name[:128 - len(digest) - 1])
++            compact_name = f"{prefix}_{digest}"
++            xpu.llvm.rename_defined_function(mod, name, compact_name)
++            metadata.update(name=compact_name, original_name=name)
+         # print(f'metadata[name] = {metadata["name"]}')
+ 
+         # Must go through the LLVM 22 -> 19 text-downgrade path; do NOT use the
+diff --git a/third_party/xpu/triton_xpu.cc b/third_party/xpu/triton_xpu.cc
+index c0820c85ed34a572f2c15fe86e460ad47bfc3970..6351f09975cd05c7e9cac718466c126fce306166 100644
+--- a/third_party/xpu/triton_xpu.cc
++++ b/third_party/xpu/triton_xpu.cc
+@@ -410,6 +410,24 @@ using ret = py::return_value_policy;
+ 
+ void init_triton_xpu_llvm(py::module &&m) {
+ 
++  m.def("rename_defined_function", [](llvm::Module &mod,
++                                       const std::string &oldName,
++                                       const std::string &newName) {
++    auto *function = mod.getFunction(oldName);
++    if (!function || function->isDeclaration())
++      throw py::value_error("XPU entry rename requires a defined function");
++    if (newName.empty())
++      throw py::value_error("XPU entry name must not be empty");
++    if (auto *existing = mod.getNamedValue(newName)) {
++      if (existing != function)
++        throw py::value_error("XPU entry name collides with an existing symbol");
++    }
++    // Rename the Value itself so calls and ValueAsMetadata annotations retain
++    // their references. Replacing printed IR text would also touch unrelated
++    // strings and would not reliably handle quoted names.
++    function->setName(newName);
++  });
++
+   m.def("get_kernel_name", [](llvm::Module &mod) {
+     // Only a defined function can be the kernel entry. SDNN also annotates
+     // external intrinsic declarations; public LLVM 22 preserves calling

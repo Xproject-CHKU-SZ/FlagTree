@@ -414,6 +414,21 @@ def _call_name(target: Any) -> str:
     return str(target)
 
 
+def _tensor_rich_comparison(node: fx.Node) -> bool:
+    """Dynamo can retain Tensor's Python comparison method instead of aten.eq etc."""
+    if (node.op != "call_method" or node.target not in
+            ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__")
+            or len(node.args) != 2 or node.kwargs):
+        return False
+    from torch._subclasses.fake_tensor import FakeTensor
+    operands = [arg.meta.get("example_value", arg.meta.get("val")) if isinstance(arg, fx.Node) else arg
+                for arg in node.args]
+    tensors = (torch.Tensor, torch.nn.Parameter, FakeTensor)
+    # Unknown subclasses/objects may implement their own comparison. Plain
+    # Tensor rich comparisons return fresh bool storage and never write either operand.
+    return type(operands[0]) in tensors and type(operands[1]) in (*tensors, int, float, bool, complex)
+
+
 def _mutation_reason(node: fx.Node) -> Optional[str]:
     """Reject mutating calls, including out=/inplace= and in-place overloads."""
     if node.op not in ("call_function", "call_method"):
@@ -422,7 +437,10 @@ def _mutation_reason(node: fx.Node) -> Optional[str]:
         return "mutable_operator"
     name = _call_name(node.target)
     short = name.split(".", 1)[0]
-    if short.endswith("_"):
+    # Python appends "_" to keyword-named operators. Their mutating variants
+    # (iand, ior, ...) have distinct identities in _MUTATING_CALLABLES.
+    if (short.endswith("_") and node.target not in (operator.and_, operator.or_, operator.not_, operator.is_)
+            and not _tensor_rich_comparison(node)):
         return "inplace_call"
     if node.kwargs.get("inplace") is True:
         return "inplace_keyword"

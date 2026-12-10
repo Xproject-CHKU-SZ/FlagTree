@@ -1,0 +1,1083 @@
+FFFFFFFFFFFFF                                                            [100%]
+=================================== FAILURES ===================================
+____________________________ test_original_row_sum _____________________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:76: in test_original_row_sum
+    assert len(rows) == 8 and all(r.get("bad") == 0 for r in rows), rows
+E   AssertionError: [{'n': 1063, 'pitch': 1088, 'mode': 2, 'dtype': 'torch.bfloat16', ...}, {'n': 1063, 'pitch': 1088, 'mode': 1, 'dtype':...'mode': 2, 'dtype': 'torch.bfloat16', ...}, {'n': 2048, 'pitch': 2048, 'mode': 1, 'dtype': 'torch.bfloat16', ...}, ...]
+E   assert (8 == 8 and False)
+E    +  where 8 = len([{'n': 1063, 'pitch': 1088, 'mode': 2, 'dtype': 'torch.bfloat16', ...}, {'n': 1063, 'pitch': 1088, 'mode': 1, 'dtype':...'mode': 2, 'dtype': 'torch.bfloat16', ...}, {'n': 2048, 'pitch': 2048, 'mode': 1, 'dtype': 'torch.bfloat16', ...}, ...])
+E    +  and   False = all(<generator object test_original_row_sum.<locals>.<genexpr> at 0x72f2ceae83c0>)
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:25:29: error: 'tt.load' op failed to verify that mask type matches ptr type
+        if MODE==2:v=tl.load(p,mask=k+c<N,other=0.)
+                            ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#shared1 = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @row_sum(%arg0: !tt.tensordesc<tensor<64x1024xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64xf32>>, %arg6: i32, %arg7: i64, %arg8: i32) attributes {noinline = false} {
+    %cst = arith.constant dense<0.000000e+00> : tensor<64xf32>
+    %cst_0 = arith.constant dense<0.000000e+00> : tensor<64x1024xbf16>
+    %c1024_i32 = arith.constant 1024 : i32
+    %c0_i32 = arith.constant 0 : i32
+    %c64_i32 = arith.constant 64 : i32
+    %0 = tt.get_program_id x : i32
+    %1 = arith.muli %0, %c64_i32 : i32
+    %2 = ttg.local_alloc : () -> !ttg.memdesc<64x1024xbf16, #shared, #smem, mutable>
+    %3 = ttg.local_alloc : () -> !ttg.memdesc<64xf32, #shared1, #smem, mutable>
+    %4 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %5 = tt.expand_dims %4 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %6 = tt.broadcast %5 : tensor<64x1xi32> -> tensor<64x1024xi32>
+    %7 = tt.make_range {end = 1024 : i32, start = 0 : i32} : tensor<1024xi32>
+    %8 = tt.expand_dims %7 {axis = 0 : i32} : tensor<1024xi32> -> tensor<1x1024xi32>
+    %9 = tt.broadcast %8 : tensor<1x1024xi32> -> tensor<64x1024xi32>
+    %10 = "triton_xpu.tle_local_ptr"(%2, %6, %9) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x1024xbf16, #shared, #smem, mutable>, tensor<64x1024xi32>, tensor<64x1024xi32>) -> tensor<64x1024x!tt.ptr<bf16, 0>>
+    %11 = "triton_xpu.tle_local_ptr"(%3, %4) <{operandSegmentSizes = array<i32: 1, 1, 0>}> : (!ttg.memdesc<64xf32, #shared1, #smem, mutable>, tensor<64xi32>) -> tensor<64x!tt.ptr<f32, 0>>
+    %12 = tt.splat %arg8 : i32 -> tensor<1x1024xi32>
+    %13 = scf.for %arg9 = %c0_i32 to %arg8 step %c1024_i32 iter_args(%arg10 = %cst) -> (tensor<64xf32>)  : i32 {
+      "triton_xpu.tle_copy_g2l"(%arg0, %1, %arg9, %2, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x1024xbf16>>, i32, i32, !ttg.memdesc<64x1024xbf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+      %14 = tt.splat %arg9 : i32 -> tensor<1x1024xi32>
+      %15 = arith.addi %14, %8 : tensor<1x1024xi32>
+      %16 = arith.cmpi slt, %15, %12 : tensor<1x1024xi32>
+      %17 = tt.broadcast %16 : tensor<1x1024xi1> -> tensor<64x1024xi1>
+      %18 = tt.load %10, %17, %cst_0 : tensor<64x1024x!tt.ptr<bf16, 0>>
+      %19 = arith.extf %18 : tensor<64x1024xbf16> to tensor<64x1024xf32>
+      %20 = "tt.reduce"(%19) <{axis = 1 : i32}> ({
+      ^bb0(%arg11: f32, %arg12: f32):
+        %22 = arith.addf %arg11, %arg12 : f32
+        tt.reduce.return %22 : f32
+      }) : (tensor<64x1024xf32>) -> tensor<64xf32>
+      %21 = arith.addf %arg10, %20 : tensor<64xf32>
+      scf.yield %21 : tensor<64xf32>
+    }
+    tt.store %11, %13 : tensor<64x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %1, %3, %arg7, %arg6) <{is_sync = true, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1>}> : (!tt.tensordesc<tensor<64xf32>>, i32, !ttg.memdesc<64xf32, #shared1, #smem, mutable>, i64, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:13:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:13:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:25:29: error: 'tt.load' op failed to verify that mask type matches ptr type
+        if MODE==2:v=tl.load(p,mask=k+c<N,other=0.)
+                            ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#shared1 = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @row_sum(%arg0: !tt.tensordesc<tensor<64x1024xf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64xf32>>, %arg6: i32, %arg7: i64, %arg8: i32) attributes {noinline = false} {
+    %cst = arith.constant dense<0.000000e+00> : tensor<64xf32>
+    %cst_0 = arith.constant dense<0.000000e+00> : tensor<64x1024xf16>
+    %c1024_i32 = arith.constant 1024 : i32
+    %c0_i32 = arith.constant 0 : i32
+    %c64_i32 = arith.constant 64 : i32
+    %0 = tt.get_program_id x : i32
+    %1 = arith.muli %0, %c64_i32 : i32
+    %2 = ttg.local_alloc : () -> !ttg.memdesc<64x1024xf16, #shared, #smem, mutable>
+    %3 = ttg.local_alloc : () -> !ttg.memdesc<64xf32, #shared1, #smem, mutable>
+    %4 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %5 = tt.expand_dims %4 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %6 = tt.broadcast %5 : tensor<64x1xi32> -> tensor<64x1024xi32>
+    %7 = tt.make_range {end = 1024 : i32, start = 0 : i32} : tensor<1024xi32>
+    %8 = tt.expand_dims %7 {axis = 0 : i32} : tensor<1024xi32> -> tensor<1x1024xi32>
+    %9 = tt.broadcast %8 : tensor<1x1024xi32> -> tensor<64x1024xi32>
+    %10 = "triton_xpu.tle_local_ptr"(%2, %6, %9) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x1024xf16, #shared, #smem, mutable>, tensor<64x1024xi32>, tensor<64x1024xi32>) -> tensor<64x1024x!tt.ptr<f16, 0>>
+    %11 = "triton_xpu.tle_local_ptr"(%3, %4) <{operandSegmentSizes = array<i32: 1, 1, 0>}> : (!ttg.memdesc<64xf32, #shared1, #smem, mutable>, tensor<64xi32>) -> tensor<64x!tt.ptr<f32, 0>>
+    %12 = tt.splat %arg8 : i32 -> tensor<1x1024xi32>
+    %13 = scf.for %arg9 = %c0_i32 to %arg8 step %c1024_i32 iter_args(%arg10 = %cst) -> (tensor<64xf32>)  : i32 {
+      "triton_xpu.tle_copy_g2l"(%arg0, %1, %arg9, %2, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x1024xf16>>, i32, i32, !ttg.memdesc<64x1024xf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+      %14 = tt.splat %arg9 : i32 -> tensor<1x1024xi32>
+      %15 = arith.addi %14, %8 : tensor<1x1024xi32>
+      %16 = arith.cmpi slt, %15, %12 : tensor<1x1024xi32>
+      %17 = tt.broadcast %16 : tensor<1x1024xi1> -> tensor<64x1024xi1>
+      %18 = tt.load %10, %17, %cst_0 : tensor<64x1024x!tt.ptr<f16, 0>>
+      %19 = arith.extf %18 : tensor<64x1024xf16> to tensor<64x1024xf32>
+      %20 = "tt.reduce"(%19) <{axis = 1 : i32}> ({
+      ^bb0(%arg11: f32, %arg12: f32):
+        %22 = arith.addf %arg11, %arg12 : f32
+        tt.reduce.return %22 : f32
+      }) : (tensor<64x1024xf32>) -> tensor<64xf32>
+      %21 = arith.addf %arg10, %20 : tensor<64xf32>
+      scf.yield %21 : tensor<64xf32>
+    }
+    tt.store %11, %13 : tensor<64x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %1, %3, %arg7, %arg6) <{is_sync = true, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1>}> : (!tt.tensordesc<tensor<64xf32>>, i32, !ttg.memdesc<64xf32, #shared1, #smem, mutable>, i64, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:13:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:13:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:25:29: error: 'tt.load' op failed to verify that mask type matches ptr type
+        if MODE==2:v=tl.load(p,mask=k+c<N,other=0.)
+                            ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#shared1 = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @row_sum(%arg0: !tt.tensordesc<tensor<64x1024xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64xf32>>, %arg6: i32, %arg7: i64, %arg8: i32 {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<0.000000e+00> : tensor<64xf32>
+    %cst_0 = arith.constant dense<0.000000e+00> : tensor<64x1024xbf16>
+    %c1024_i32 = arith.constant 1024 : i32
+    %c0_i32 = arith.constant 0 : i32
+    %c64_i32 = arith.constant 64 : i32
+    %0 = tt.get_program_id x : i32
+    %1 = arith.muli %0, %c64_i32 : i32
+    %2 = ttg.local_alloc : () -> !ttg.memdesc<64x1024xbf16, #shared, #smem, mutable>
+    %3 = ttg.local_alloc : () -> !ttg.memdesc<64xf32, #shared1, #smem, mutable>
+    %4 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %5 = tt.expand_dims %4 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %6 = tt.broadcast %5 : tensor<64x1xi32> -> tensor<64x1024xi32>
+    %7 = tt.make_range {end = 1024 : i32, start = 0 : i32} : tensor<1024xi32>
+    %8 = tt.expand_dims %7 {axis = 0 : i32} : tensor<1024xi32> -> tensor<1x1024xi32>
+    %9 = tt.broadcast %8 : tensor<1x1024xi32> -> tensor<64x1024xi32>
+    %10 = "triton_xpu.tle_local_ptr"(%2, %6, %9) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x1024xbf16, #shared, #smem, mutable>, tensor<64x1024xi32>, tensor<64x1024xi32>) -> tensor<64x1024x!tt.ptr<bf16, 0>>
+    %11 = "triton_xpu.tle_local_ptr"(%3, %4) <{operandSegmentSizes = array<i32: 1, 1, 0>}> : (!ttg.memdesc<64xf32, #shared1, #smem, mutable>, tensor<64xi32>) -> tensor<64x!tt.ptr<f32, 0>>
+    %12 = tt.splat %arg8 : i32 -> tensor<1x1024xi32>
+    %13 = scf.for %arg9 = %c0_i32 to %arg8 step %c1024_i32 iter_args(%arg10 = %cst) -> (tensor<64xf32>)  : i32 {
+      "triton_xpu.tle_copy_g2l"(%arg0, %1, %arg9, %2, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x1024xbf16>>, i32, i32, !ttg.memdesc<64x1024xbf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+      %14 = tt.splat %arg9 : i32 -> tensor<1x1024xi32>
+      %15 = arith.addi %14, %8 : tensor<1x1024xi32>
+      %16 = arith.cmpi slt, %15, %12 : tensor<1x1024xi32>
+      %17 = tt.broadcast %16 : tensor<1x1024xi1> -> tensor<64x1024xi1>
+      %18 = tt.load %10, %17, %cst_0 : tensor<64x1024x!tt.ptr<bf16, 0>>
+      %19 = arith.extf %18 : tensor<64x1024xbf16> to tensor<64x1024xf32>
+      %20 = "tt.reduce"(%19) <{axis = 1 : i32}> ({
+      ^bb0(%arg11: f32, %arg12: f32):
+        %22 = arith.addf %arg11, %arg12 : f32
+        tt.reduce.return %22 : f32
+      }) : (tensor<64x1024xf32>) -> tensor<64xf32>
+      %21 = arith.addf %arg10, %20 : tensor<64xf32>
+      scf.yield %21 : tensor<64xf32>
+    }
+    tt.store %11, %13 : tensor<64x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %1, %3, %arg7, %arg6) <{is_sync = true, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1>}> : (!tt.tensordesc<tensor<64xf32>>, i32, !ttg.memdesc<64xf32, #shared1, #smem, mutable>, i64, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:13:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:13:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:25:29: error: 'tt.load' op failed to verify that mask type matches ptr type
+        if MODE==2:v=tl.load(p,mask=k+c<N,other=0.)
+                            ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#shared1 = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @row_sum(%arg0: !tt.tensordesc<tensor<64x1024xf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64xf32>>, %arg6: i32, %arg7: i64, %arg8: i32 {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<0.000000e+00> : tensor<64xf32>
+    %cst_0 = arith.constant dense<0.000000e+00> : tensor<64x1024xf16>
+    %c1024_i32 = arith.constant 1024 : i32
+    %c0_i32 = arith.constant 0 : i32
+    %c64_i32 = arith.constant 64 : i32
+    %0 = tt.get_program_id x : i32
+    %1 = arith.muli %0, %c64_i32 : i32
+    %2 = ttg.local_alloc : () -> !ttg.memdesc<64x1024xf16, #shared, #smem, mutable>
+    %3 = ttg.local_alloc : () -> !ttg.memdesc<64xf32, #shared1, #smem, mutable>
+    %4 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %5 = tt.expand_dims %4 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %6 = tt.broadcast %5 : tensor<64x1xi32> -> tensor<64x1024xi32>
+    %7 = tt.make_range {end = 1024 : i32, start = 0 : i32} : tensor<1024xi32>
+    %8 = tt.expand_dims %7 {axis = 0 : i32} : tensor<1024xi32> -> tensor<1x1024xi32>
+    %9 = tt.broadcast %8 : tensor<1x1024xi32> -> tensor<64x1024xi32>
+    %10 = "triton_xpu.tle_local_ptr"(%2, %6, %9) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x1024xf16, #shared, #smem, mutable>, tensor<64x1024xi32>, tensor<64x1024xi32>) -> tensor<64x1024x!tt.ptr<f16, 0>>
+    %11 = "triton_xpu.tle_local_ptr"(%3, %4) <{operandSegmentSizes = array<i32: 1, 1, 0>}> : (!ttg.memdesc<64xf32, #shared1, #smem, mutable>, tensor<64xi32>) -> tensor<64x!tt.ptr<f32, 0>>
+    %12 = tt.splat %arg8 : i32 -> tensor<1x1024xi32>
+    %13 = scf.for %arg9 = %c0_i32 to %arg8 step %c1024_i32 iter_args(%arg10 = %cst) -> (tensor<64xf32>)  : i32 {
+      "triton_xpu.tle_copy_g2l"(%arg0, %1, %arg9, %2, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x1024xf16>>, i32, i32, !ttg.memdesc<64x1024xf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+      %14 = tt.splat %arg9 : i32 -> tensor<1x1024xi32>
+      %15 = arith.addi %14, %8 : tensor<1x1024xi32>
+      %16 = arith.cmpi slt, %15, %12 : tensor<1x1024xi32>
+      %17 = tt.broadcast %16 : tensor<1x1024xi1> -> tensor<64x1024xi1>
+      %18 = tt.load %10, %17, %cst_0 : tensor<64x1024x!tt.ptr<f16, 0>>
+      %19 = arith.extf %18 : tensor<64x1024xf16> to tensor<64x1024xf32>
+      %20 = "tt.reduce"(%19) <{axis = 1 : i32}> ({
+      ^bb0(%arg11: f32, %arg12: f32):
+        %22 = arith.addf %arg11, %arg12 : f32
+        tt.reduce.return %22 : f32
+      }) : (tensor<64x1024xf32>) -> tensor<64xf32>
+      %21 = arith.addf %arg10, %20 : tensor<64xf32>
+      scf.yield %21 : tensor<64xf32>
+    }
+    tt.store %11, %13 : tensor<64x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %1, %3, %arg7, %arg6) <{is_sync = true, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1>}> : (!tt.tensordesc<tensor<64xf32>>, i32, !ttg.memdesc<64xf32, #shared1, #smem, mutable>, i64, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:13:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py:13:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+___________________ test_masked_local_load[0-0-False-dtype0] ___________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32 {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<-7.000000e+00> : tensor<64x128xf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf16>>, i32, i32, !ttg.memdesc<64x128xf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = tt.broadcast %11 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %13 = tt.load %8, %12, %cst : tensor<64x128x!tt.ptr<f16, 0>>
+    %14 = arith.extf %13 : tensor<64x128xf16> to tensor<64x128xf32>
+    tt.store %9, %14 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+___________________ test_masked_local_load[0-0-False-dtype1] ___________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32 {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<-7.000000e+00> : tensor<64x128xbf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xbf16>>, i32, i32, !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<bf16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = tt.broadcast %11 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %13 = tt.load %8, %12, %cst : tensor<64x128x!tt.ptr<bf16, 0>>
+    %14 = arith.extf %13 : tensor<64x128xbf16> to tensor<64x128xf32>
+    tt.store %9, %14 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+__________________ test_masked_local_load[128-0-False-dtype0] __________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32 {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<-7.000000e+00> : tensor<64x128xf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf16>>, i32, i32, !ttg.memdesc<64x128xf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = tt.broadcast %11 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %13 = tt.load %8, %12, %cst : tensor<64x128x!tt.ptr<f16, 0>>
+    %14 = arith.extf %13 : tensor<64x128xf16> to tensor<64x128xf32>
+    tt.store %9, %14 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+__________________ test_masked_local_load[128-0-False-dtype1] __________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32 {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<-7.000000e+00> : tensor<64x128xbf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xbf16>>, i32, i32, !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<bf16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = tt.broadcast %11 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %13 = tt.load %8, %12, %cst : tensor<64x128x!tt.ptr<bf16, 0>>
+    %14 = arith.extf %13 : tensor<64x128xbf16> to tensor<64x128xf32>
+    tt.store %9, %14 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+__________________ test_masked_local_load[37-0-False-dtype0] ___________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32) attributes {noinline = false} {
+    %cst = arith.constant dense<-7.000000e+00> : tensor<64x128xf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf16>>, i32, i32, !ttg.memdesc<64x128xf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = tt.broadcast %11 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %13 = tt.load %8, %12, %cst : tensor<64x128x!tt.ptr<f16, 0>>
+    %14 = arith.extf %13 : tensor<64x128xf16> to tensor<64x128xf32>
+    tt.store %9, %14 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+__________________ test_masked_local_load[37-0-False-dtype1] ___________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32) attributes {noinline = false} {
+    %cst = arith.constant dense<-7.000000e+00> : tensor<64x128xbf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xbf16>>, i32, i32, !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<bf16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = tt.broadcast %11 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %13 = tt.load %8, %12, %cst : tensor<64x128x!tt.ptr<bf16, 0>>
+    %14 = arith.extf %13 : tensor<64x128xbf16> to tensor<64x128xf32>
+    tt.store %9, %14 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+__________________ test_masked_local_load[117-1-False-dtype0] __________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32) attributes {noinline = false} {
+    %cst = arith.constant dense<1> : tensor<1x128xi32>
+    %cst_0 = arith.constant dense<3> : tensor<1x128xi32>
+    %cst_1 = arith.constant dense<-7.000000e+00> : tensor<64x128xf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf16>>, i32, i32, !ttg.memdesc<64x128xf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = arith.remsi %6, %cst_0 : tensor<1x128xi32>
+    %13 = arith.cmpi ne, %12, %cst : tensor<1x128xi32>
+    %14 = arith.andi %11, %13 : tensor<1x128xi1>
+    %15 = tt.broadcast %14 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %16 = tt.load %8, %15, %cst_1 : tensor<64x128x!tt.ptr<f16, 0>>
+    %17 = arith.extf %16 : tensor<64x128xf16> to tensor<64x128xf32>
+    tt.store %9, %17 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+__________________ test_masked_local_load[117-1-False-dtype1] __________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32) attributes {noinline = false} {
+    %cst = arith.constant dense<1> : tensor<1x128xi32>
+    %cst_0 = arith.constant dense<3> : tensor<1x128xi32>
+    %cst_1 = arith.constant dense<-7.000000e+00> : tensor<64x128xbf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xbf16>>, i32, i32, !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<bf16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = arith.remsi %6, %cst_0 : tensor<1x128xi32>
+    %13 = arith.cmpi ne, %12, %cst : tensor<1x128xi32>
+    %14 = arith.andi %11, %13 : tensor<1x128xi1>
+    %15 = tt.broadcast %14 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %16 = tt.load %8, %15, %cst_1 : tensor<64x128x!tt.ptr<bf16, 0>>
+    %17 = arith.extf %16 : tensor<64x128xbf16> to tensor<64x128xf32>
+    tt.store %9, %17 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+__________________ test_masked_local_load[117-1-True-dtype0] ___________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32) attributes {noinline = false} {
+    %cst = arith.constant dense<1> : tensor<1x128xi32>
+    %cst_0 = arith.constant dense<3> : tensor<1x128xi32>
+    %cst_1 = arith.constant dense<-7.000000e+00> : tensor<64x128xf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf16>>, i32, i32, !ttg.memdesc<64x128xf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = arith.remsi %6, %cst_0 : tensor<1x128xi32>
+    %13 = arith.cmpi ne, %12, %cst : tensor<1x128xi32>
+    %14 = arith.andi %11, %13 : tensor<1x128xi1>
+    %15 = tt.broadcast %14 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %16 = tt.load %8, %15, %cst_1 : tensor<64x128x!tt.ptr<f16, 0>>
+    %17 = arith.extf %16 : tensor<64x128xf16> to tensor<64x128xf32>
+    tt.store %9, %17 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+__________________ test_masked_local_load[117-1-True-dtype1] ___________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32) attributes {noinline = false} {
+    %cst = arith.constant dense<1> : tensor<1x128xi32>
+    %cst_0 = arith.constant dense<3> : tensor<1x128xi32>
+    %cst_1 = arith.constant dense<-7.000000e+00> : tensor<64x128xbf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xbf16>>, i32, i32, !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<bf16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = arith.remsi %6, %cst_0 : tensor<1x128xi32>
+    %13 = arith.cmpi ne, %12, %cst : tensor<1x128xi32>
+    %14 = arith.andi %11, %13 : tensor<1x128xi1>
+    %15 = tt.broadcast %14 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %16 = tt.load %8, %15, %cst_1 : tensor<64x128x!tt.ptr<bf16, 0>>
+    %17 = arith.extf %16 : tensor<64x128xbf16> to tensor<64x128xf32>
+    tt.store %9, %17 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+__________________ test_masked_local_load[128-2-False-dtype0] __________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32 {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<0> : tensor<64x1xi32>
+    %cst_0 = arith.constant dense<2> : tensor<64x1xi32>
+    %cst_1 = arith.constant dense<1> : tensor<1x128xi32>
+    %cst_2 = arith.constant dense<3> : tensor<1x128xi32>
+    %cst_3 = arith.constant dense<-7.000000e+00> : tensor<64x128xf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf16>>, i32, i32, !ttg.memdesc<64x128xf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = arith.remsi %6, %cst_2 : tensor<1x128xi32>
+    %13 = arith.cmpi ne, %12, %cst_1 : tensor<1x128xi32>
+    %14 = arith.andi %11, %13 : tensor<1x128xi1>
+    %15 = tt.broadcast %14 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %16 = arith.remsi %3, %cst_0 : tensor<64x1xi32>
+    %17 = arith.cmpi eq, %16, %cst : tensor<64x1xi32>
+    %18 = tt.broadcast %17 : tensor<64x1xi1> -> tensor<64x128xi1>
+    %19 = arith.andi %15, %18 : tensor<64x128xi1>
+    %20 = tt.load %8, %19, %cst_3 : tensor<64x128x!tt.ptr<f16, 0>>
+    %21 = arith.extf %20 : tensor<64x128xf16> to tensor<64x128xf32>
+    tt.store %9, %21 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+__________________ test_masked_local_load[128-2-False-dtype1] __________________
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:39: in test_masked_local_load
+    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:846: in launch
+    return fallback(*args, **kwargs)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:816: in <lambda>
+    fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:761: in run
+    kernel = self._do_compile(key, signature, device, constexprs, options, attrs, warmup)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py:988: in _do_compile
+    kernel = self.compile(src, target=target, options=options.__dict__)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:975: in <lambda>
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py:593: in make_ttxir
+    pm.run(mod, 'make_ttxir')
+E   RuntimeError: PassManager::run failed: loc("values"("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":23:33)): 'tt.load' op failed to verify that mask type matches ptr type
+E   loc("/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py":10:0): Failures have been detected while processing an MLIR pass pipeline
+E     note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+----------------------------- Captured stderr call -----------------------------
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:23:33: error: 'tt.load' op failed to verify that mask type matches ptr type
+    values = tl.load(source_ptr, keep, other=-7.0)
+                                ^
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module {
+  tt.func public @_masked_tile(%arg0: !tt.tensordesc<tensor<64x128xbf16>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64x128xf32>>, %arg6: i32, %arg7: i32, %arg8: i64, %arg9: i64, %arg10: i32 {tt.divisibility = 16 : i32}) attributes {noinline = false} {
+    %cst = arith.constant dense<0> : tensor<64x1xi32>
+    %cst_0 = arith.constant dense<2> : tensor<64x1xi32>
+    %cst_1 = arith.constant dense<1> : tensor<1x128xi32>
+    %cst_2 = arith.constant dense<3> : tensor<1x128xi32>
+    %cst_3 = arith.constant dense<-7.000000e+00> : tensor<64x128xbf16>
+    %c0_i32 = arith.constant 0 : i32
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x128xf32, #shared, #smem, mutable>
+    %2 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %3 = tt.expand_dims %2 {axis = 1 : i32} : tensor<64xi32> -> tensor<64x1xi32>
+    %4 = tt.broadcast %3 : tensor<64x1xi32> -> tensor<64x128xi32>
+    %5 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %6 = tt.expand_dims %5 {axis = 0 : i32} : tensor<128xi32> -> tensor<1x128xi32>
+    %7 = tt.broadcast %6 : tensor<1x128xi32> -> tensor<64x128xi32>
+    "triton_xpu.tle_copy_g2l"(%arg0, %c0_i32, %c0_i32, %0, %arg3, %arg4, %arg1, %arg2) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xbf16>>, i32, i32, !ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    %8 = "triton_xpu.tle_local_ptr"(%0, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xbf16, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<bf16, 0>>
+    %9 = "triton_xpu.tle_local_ptr"(%1, %4, %7) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x128xf32, #shared, #smem, mutable>, tensor<64x128xi32>, tensor<64x128xi32>) -> tensor<64x128x!tt.ptr<f32, 0>>
+    %10 = tt.splat %arg10 : i32 -> tensor<1x128xi32>
+    %11 = arith.cmpi slt, %6, %10 : tensor<1x128xi32>
+    %12 = arith.remsi %6, %cst_2 : tensor<1x128xi32>
+    %13 = arith.cmpi ne, %12, %cst_1 : tensor<1x128xi32>
+    %14 = arith.andi %11, %13 : tensor<1x128xi1>
+    %15 = tt.broadcast %14 : tensor<1x128xi1> -> tensor<64x128xi1>
+    %16 = arith.remsi %3, %cst_0 : tensor<64x1xi32>
+    %17 = arith.cmpi eq, %16, %cst : tensor<64x1xi32>
+    %18 = tt.broadcast %17 : tensor<64x1xi1> -> tensor<64x128xi1>
+    %19 = arith.andi %15, %18 : tensor<64x128xi1>
+    %20 = tt.load %8, %19, %cst_3 : tensor<64x128x!tt.ptr<bf16, 0>>
+    %21 = arith.extf %20 : tensor<64x128xbf16> to tensor<64x128xf32>
+    tt.store %9, %21 : tensor<64x128x!tt.ptr<f32, 0>>
+    "triton_xpu.tle_copy_l2g"(%arg5, %c0_i32, %c0_i32, %1, %arg8, %arg9, %arg6, %arg7) <{is_sync = true, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> : (!tt.tensordesc<tensor<64x128xf32>>, i32, i32, !ttg.memdesc<64x128xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(triton-loop-aware-cse, convert-triton-to-triton-xpu{buffer_size=128 core_num=64 is-tle=true xpu_arch=3}, tritonxpu-tle-core-tiling{core-num=64 dump-flag=false lm-buflen=128}, tritonxpu-tle-pipeline{enable=false lm-bytes-limit=8000 num-stages=1 wait-mask=1}, tritonxpu-tle-legalize, tritonxpu-tle-sm-alloc, tritonxpu-tle-dtype-convert, tritonxpu-normalize{compare-fusion=false dump-flag=false}, tritonxpu-vectorize{compare-fusion=false dump-flag=false per-op-decision=true tle-smem-vec=true tle-vec=true}, tritonxpu-tile-analysis{vrf-budget=24}, tritonxpu-cf-to-scf, tritonxpu-loop-grid, tritonxpu-insert-device-init, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce)",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py:10:0: note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+=========================== short test summary info ============================
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_archived_row_sum.py::test_original_row_sum
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[0-0-False-dtype0]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[0-0-False-dtype1]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[128-0-False-dtype0]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[128-0-False-dtype1]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[37-0-False-dtype0]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[37-0-False-dtype1]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[117-1-False-dtype0]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[117-1-False-dtype1]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[117-1-True-dtype0]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[117-1-True-dtype1]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[128-2-False-dtype0]
+FAILED ../../data2/zhaoweiming/flagtree-review-62a0-TohdekKx/fill-U26b/test_masked_local_load.py::test_masked_local_load[128-2-False-dtype1]
+13 failed in 5.50s

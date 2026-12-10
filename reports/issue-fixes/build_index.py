@@ -375,6 +375,9 @@ for update in benchmark_updates['updates']:
     for path in update.get('fix_paths', []):
         if path not in item['fix_paths']:
             item['fix_paths'].append(path)
+    for issue_id in update.get('related', []):
+        if issue_id not in item['related']:
+            item['related'].append(issue_id)
     item['notes'].extend(update.get('notes', []))
     item['refs'].extend(ref(r['label'], r['path']) for r in update.get('refs', []))
 sdk_records_path = OUT / 'p800-sdk' / 'records.json'

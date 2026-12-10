@@ -139,7 +139,13 @@ def _lower(a, b, w, s, eps, dual, revision):
 
 
 def rewrite(gm, *, fp32_only=False):
-    graph=gm.graph;records=[]
+    from ._p800_subgraph_schedule import active_schedule
+    schedule = active_schedule()
+    graph = gm.graph
+    records = []
+    if schedule == 'auto':
+        from ._p800_row_fusion import discover
+        records = discover(gm, 'layernorm')
     for norm in list(graph.nodes):
         if not _is_call(norm,(F.layer_norm,torch.ops.aten.layer_norm.default)):
             continue
@@ -150,6 +156,10 @@ def rewrite(gm, *, fp32_only=False):
         if len(add.args)!=2 or set(add.kwargs)-{'alpha'} or add.kwargs.get('alpha',1)!=1:
             continue
         a,b=add.args;av,bv=_value(a),_value(b);w,s=args.get('weight'),args.get('bias')
+        if schedule in ('auto', 'global') and isinstance(av, torch.Tensor) and av.dtype == torch.float32:
+            # Keep the other FP32 residual boundaries available to the AOT graph
+            # cover. The standalone norm still goes through its checked SDK marker.
+            continue
         if fp32_only and any(not isinstance(v,torch.Tensor) or v.dtype != torch.float32 for v in (av,bv)):
             continue
         if not all(isinstance(v,torch.Tensor) and v.device.type=='cuda' and v.layout==torch.strided
@@ -214,20 +224,46 @@ def _lower_vendor_norm(x, shape, w, b, eps):
         x, shape, w, b, eps, torch.backends.cudnn.enabled)
 
 
-def preserve_unmatched_norms(gm):
+def vendor_norm_sites(gm, *, fp16_only=False):
+    if fp16_only and (torch.is_autocast_enabled('cuda') or any(
+            n.op == 'call_function' and getattr(n.target, '__name__', None) in
+            ('_enter_autocast', '_exit_autocast', 'wrap_with_autocast') for n in gm.graph.nodes)):
+        return
+    targets = (F.layer_norm, torch.ops.aten.layer_norm, torch.ops.aten.layer_norm.default)
+    for node in gm.graph.nodes:
+        if not _is_call(node, targets):
+            continue
+        names = ('input', 'normalized_shape', 'weight', 'bias', 'eps', 'cudnn_enable')
+        args = dict(zip(names, node.args))
+        if len(node.args) > len(names) or set(node.kwargs) - set(names) or args.keys() & node.kwargs.keys():
+            continue
+        args.update(node.kwargs)
+        if 'input' not in args or 'normalized_shape' not in args:
+            continue
+        if fp16_only:
+            x = _value(args['input'])
+            shape = args['normalized_shape']
+            if (not isinstance(x, torch.Tensor) or x.dtype != torch.float16 or x.device.type != 'cuda'
+                    or x.layout != torch.strided or torch.is_grad_enabled() and x.requires_grad
+                    or not isinstance(shape, (tuple, list)) or not shape or any(type(n) != int for n in shape)
+                    or type(args.get('eps', 1e-5)) not in (int, float)
+                    or args.get('cudnn_enable', torch.backends.cudnn.enabled) is not torch.backends.cudnn.enabled):
+                continue
+        yield node, args
+
+
+def preserve_unmatched_norms(gm, *, fp16_only=False):
     # A standalone vendor LayerNorm must retain the SDK's reduction order.
     # In particular the embedding norm may follow an in-place add, which the
     # pure residual matcher deliberately does not move or delete.
     count=0
-    for node in gm.graph.nodes:
-        if not _is_call(node,(F.layer_norm,torch.ops.aten.layer_norm.default)):
-            continue
-        names=('input','normalized_shape','weight','bias','eps','cudnn_enable')
-        args=dict(zip(names,node.args),**node.kwargs)
+    for node, args in vendor_norm_sites(gm, fp16_only=fp16_only):
         node.target=torch.ops.flagtree_p800.vendor_layernorm.default
         node.args=(args['input'],list(args['normalized_shape']),args.get('weight'),args.get('bias'),float(args.get('eps',1e-5)))
         node.kwargs={};count+=1
-    gm.recompile();return count
+    if count:
+        gm.recompile()
+    return count
 
 
 @torch.library.custom_op('flagtree_p800::vendor_gelu', mutates_args=())
@@ -246,17 +282,63 @@ def _lower_gelu(x, approximate):
         selected = select_fp32_gelu(x, approximate)
         if selected is not None:
             return selected
+    if approximate == 'none' and x.get_dtype() == torch.float16 and x.get_device().type == 'cuda':
+        # AOT has already preserved the call. Emit the ATen kernel directly so
+        # a separate Python custom-op dispatch is not needed on each forward.
+        return fallback_handler(torch.ops.aten.gelu.default, add_to_fallback_set=False)(x, approximate=approximate)
     return fallback_handler(torch.ops.flagtree_p800.vendor_gelu.default, add_to_fallback_set=False)(x, approximate)
 
 
-def preserve_vendor_gelu(gm):
-    count=0
+def _gelu_arguments(node):
+    if not _is_call(node, (F.gelu, torch.ops.aten.gelu, torch.ops.aten.gelu.default)):
+        return None
+    # Both aten::gelu and F.gelu take a single tensor and a keyword-only
+    # approximation. The overload packet can also represent the out overload.
+    name = 'input' if node.target is F.gelu else 'self'
+    if len(node.args) == 1 and not (node.kwargs.keys() - {'approximate'}):
+        x = node.args[0]
+    elif not node.args and name in node.kwargs and not (node.kwargs.keys() - {name, 'approximate'}):
+        x = node.kwargs[name]
+    else:
+        return None
+    mode = node.kwargs.get('approximate', 'none')
+    if not isinstance(x, torch.fx.Node) or not isinstance(mode, str) or mode not in ('none', 'tanh'):
+        return None
+    return x, mode
+
+
+def vendor_gelu_sites(gm, *, fp16_exact=False):
+    devices = {}
+    if fp16_exact and (torch.is_autocast_enabled('cuda') or any(
+            n.op == 'call_function' and getattr(n.target, '__name__', None) in
+            ('_enter_autocast', '_exit_autocast', 'wrap_with_autocast') for n in gm.graph.nodes)):
+        return
     for node in gm.graph.nodes:
-        if _is_call(node,(F.gelu,torch.ops.aten.gelu.default)):
-            approximate=node.kwargs.get('approximate',node.args[1] if len(node.args)>1 else 'none')
-            node.target=torch.ops.flagtree_p800.vendor_gelu.default
-            node.args=(node.args[0],approximate);node.kwargs={};count+=1
-    gm.recompile();return count
+        args = _gelu_arguments(node)
+        if args is None:
+            continue
+        if fp16_exact:
+            x = _value(args[0])
+            if (args[1] != 'none' or not isinstance(x, torch.Tensor) or x.device.type != 'cuda'
+                    or x.dtype != torch.float16 or x.layout != torch.strided or not x.is_contiguous()
+                    or x.is_neg() or x.is_conj() or (torch.is_grad_enabled() and x.requires_grad)):
+                continue
+            if x.device not in devices:
+                devices[x.device] = _on_p800(x.device)
+            if not devices[x.device]:
+                continue
+        yield node, args
+
+
+def preserve_vendor_gelu(gm, *, fp16_exact=False):
+    sites = list(vendor_gelu_sites(gm, fp16_exact=fp16_exact))
+    for node, args in sites:
+        node.target = torch.ops.flagtree_p800.vendor_gelu.default
+        node.args = args
+        node.kwargs = {}
+    if sites:
+        gm.recompile()
+    return len(sites)
 
 
 @torch.library.custom_op('flagtree_p800::vendor_tanh', mutates_args=())

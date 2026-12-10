@@ -1,0 +1,91 @@
+XCCL /root/miniconda/envs/python310_torch29_cuda/lib/python3.10/site-packages/torch_xmlir/xccl//so/libbkcl.so loaded
+[35mSYMBOL_REWRITE [0m[32mtorch success[0m
+..FF                                                                     [100%]
+=================================== FAILURES ===================================
+___________________ test_kl3_tanh_saturation[scalar-regular] ___________________
+
+local = False, scalar = True
+
+    @pytest.mark.parametrize("local", [False, True], ids=["regular", "tle"])
+    @pytest.mark.parametrize("scalar", [False, True], ids=["default", "scalar"])
+    def test_kl3_tanh_saturation(local, scalar):
+        if not torch.cuda.is_available():
+            pytest.skip("requires P800")
+        target = triton.runtime.driver.active.get_current_target()
+        if target.arch != 3 or target.warp_size != 1:
+            pytest.skip("requires KL3")
+        values = [-float("inf"), -100., -16., -1., -0., 0., 1., 16., 100., float("inf"),
+                  float("nan"), -(2. ** -26), 2. ** -26, -(2. ** -12), 2. ** -12, 0.125]
+        n = 1024 if local else 128
+        x = torch.tensor(values, dtype=torch.float32).repeat(n // len(values))
+        xpu = x.cuda()
+        out = torch.full_like(xpu, -7.)
+        if local:
+            src, dst = [TensorDescriptor.from_tensor(t.reshape(8, 128), [8, 128]) for t in (xpu, out)]
+            _local[(1,)](src, dst, 8, 128, isCloseVectorization=scalar, num_warps=8, num_stages=1)
+        else:
+            _regular[(1,)](xpu, out, n, isCloseVectorization=scalar, num_warps=4)
+        got = out.cpu()
+        expected = x.double().tanh().float()
+        torch.testing.assert_close(got, expected, rtol=2e-6, atol=1e-7, equal_nan=True)
+        if scalar:
+            # Absolute tolerance hides wrong zero signs and tiny values erased to zero.
+            small = x.abs() <= 2. ** -12
+>           assert torch.equal(got[small].view(torch.int32), x[small].view(torch.int32))
+E           assert False
+E            +  where False = <built-in method equal of type object at 0x7b1b85e5fa20>(tensor([          0,           0,           0,           0, -1182795776,\n          964687872,           0,           0...   964687872,           0,           0,           0,\n                  0, -1182795776,   964687872], dtype=torch.int32), tensor([-2147483648,           0, -1300234240,   847249408, -1182793728,\n          964689920, -2147483648,           0...   964689920, -2147483648,           0, -1300234240,\n          847249408, -1182793728,   964689920], dtype=torch.int32))
+E            +    where <built-in method equal of type object at 0x7b1b85e5fa20> = torch.equal
+E            +    and   tensor([          0,           0,           0,           0, -1182795776,\n          964687872,           0,           0...   964687872,           0,           0,           0,\n                  0, -1182795776,   964687872], dtype=torch.int32) = <built-in method view of Tensor object at 0x7b1993a22b60>(torch.int32)
+E            +      where <built-in method view of Tensor object at 0x7b1993a22b60> = tensor([ 0.0000,  0.0000,  0.0000,  0.0000, -0.0002,  0.0002,  0.0000,  0.0000,\n         0.0000,  0.0000, -0.0002,  0....2,  0.0000,  0.0000,  0.0000,  0.0000,\n        -0.0002,  0.0002,  0.0000,  0.0000,  0.0000,  0.0000, -0.0002,  0.0002]).view
+E            +      and   torch.int32 = torch.int32
+E            +    and   tensor([-2147483648,           0, -1300234240,   847249408, -1182793728,\n          964689920, -2147483648,           0...   964689920, -2147483648,           0, -1300234240,\n          847249408, -1182793728,   964689920], dtype=torch.int32) = <built-in method view of Tensor object at 0x7b1993a22b10>(torch.int32)
+E            +      where <built-in method view of Tensor object at 0x7b1993a22b10> = tensor([-0.0000e+00,  0.0000e+00, -1.4901e-08,  1.4901e-08, -2.4414e-04,\n         2.4414e-04, -0.0000e+00,  0.0000e+00...       -2.4414e-04,  2.4414e-04, -0.0000e+00,  0.0000e+00, -1.4901e-08,\n         1.4901e-08, -2.4414e-04,  2.4414e-04]).view
+E            +      and   torch.int32 = torch.int32
+
+../../../suite/cases/U05/regression.py:53: AssertionError
+_____________________ test_kl3_tanh_saturation[scalar-tle] _____________________
+
+local = True, scalar = True
+
+    @pytest.mark.parametrize("local", [False, True], ids=["regular", "tle"])
+    @pytest.mark.parametrize("scalar", [False, True], ids=["default", "scalar"])
+    def test_kl3_tanh_saturation(local, scalar):
+        if not torch.cuda.is_available():
+            pytest.skip("requires P800")
+        target = triton.runtime.driver.active.get_current_target()
+        if target.arch != 3 or target.warp_size != 1:
+            pytest.skip("requires KL3")
+        values = [-float("inf"), -100., -16., -1., -0., 0., 1., 16., 100., float("inf"),
+                  float("nan"), -(2. ** -26), 2. ** -26, -(2. ** -12), 2. ** -12, 0.125]
+        n = 1024 if local else 128
+        x = torch.tensor(values, dtype=torch.float32).repeat(n // len(values))
+        xpu = x.cuda()
+        out = torch.full_like(xpu, -7.)
+        if local:
+            src, dst = [TensorDescriptor.from_tensor(t.reshape(8, 128), [8, 128]) for t in (xpu, out)]
+            _local[(1,)](src, dst, 8, 128, isCloseVectorization=scalar, num_warps=8, num_stages=1)
+        else:
+            _regular[(1,)](xpu, out, n, isCloseVectorization=scalar, num_warps=4)
+        got = out.cpu()
+        expected = x.double().tanh().float()
+        torch.testing.assert_close(got, expected, rtol=2e-6, atol=1e-7, equal_nan=True)
+        if scalar:
+            # Absolute tolerance hides wrong zero signs and tiny values erased to zero.
+            small = x.abs() <= 2. ** -12
+>           assert torch.equal(got[small].view(torch.int32), x[small].view(torch.int32))
+E           assert False
+E            +  where False = <built-in method equal of type object at 0x7b1b85e5fa20>(tensor([          0,           0,           0,           0, -1182795776,\n          964687872,           0,           0...   964687872,           0,           0,\n                  0,           0, -1182795776,   964687872], dtype=torch.int32), tensor([-2147483648,           0, -1300234240,   847249408, -1182793728,\n          964689920, -2147483648,           0...   964689920, -2147483648,           0,\n        -1300234240,   847249408, -1182793728,   964689920], dtype=torch.int32))
+E            +    where <built-in method equal of type object at 0x7b1b85e5fa20> = torch.equal
+E            +    and   tensor([          0,           0,           0,           0, -1182795776,\n          964687872,           0,           0...   964687872,           0,           0,\n                  0,           0, -1182795776,   964687872], dtype=torch.int32) = <built-in method view of Tensor object at 0x7b1a61ff8630>(torch.int32)
+E            +      where <built-in method view of Tensor object at 0x7b1a61ff8630> = tensor([ 0.0000,  0.0000,  0.0000,  0.0000, -0.0002,  0.0002,  0.0000,  0.0000,\n         0.0000,  0.0000, -0.0002,  0....2,  0.0000,  0.0000,  0.0000,  0.0000,\n        -0.0002,  0.0002,  0.0000,  0.0000,  0.0000,  0.0000, -0.0002,  0.0002]).view
+E            +      and   torch.int32 = torch.int32
+E            +    and   tensor([-2147483648,           0, -1300234240,   847249408, -1182793728,\n          964689920, -2147483648,           0...   964689920, -2147483648,           0,\n        -1300234240,   847249408, -1182793728,   964689920], dtype=torch.int32) = <built-in method view of Tensor object at 0x7b1993150900>(torch.int32)
+E            +      where <built-in method view of Tensor object at 0x7b1993150900> = tensor([-0.0000e+00,  0.0000e+00, -1.4901e-08,  1.4901e-08, -2.4414e-04,\n         2.4414e-04, -0.0000e+00,  0.0000e+00...1e-08, -2.4414e-04,  2.4414e-04, -0.0000e+00,  0.0000e+00,\n        -1.4901e-08,  1.4901e-08, -2.4414e-04,  2.4414e-04]).view
+E            +      and   torch.int32 = torch.int32
+
+../../../suite/cases/U05/regression.py:53: AssertionError
+=========================== short test summary info ============================
+FAILED ../../../suite/cases/U05/regression.py::test_kl3_tanh_saturation[scalar-regular]
+FAILED ../../../suite/cases/U05/regression.py::test_kl3_tanh_saturation[scalar-tle]
+2 failed, 2 passed in 2.69s
+probe: U05 False

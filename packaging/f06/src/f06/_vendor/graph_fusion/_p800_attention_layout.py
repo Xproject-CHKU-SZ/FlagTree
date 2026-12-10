@@ -109,9 +109,20 @@ def _scores(node):
     return source, float(scale), multiply, terms, [*chain, expr]
 
 
+def fuse_scheduled_softmax(gm):
+    """Run after the FP32 short-softmax marker is available and before AOT."""
+    from ._p800_subgraph_schedule import active_schedule
+    if active_schedule() != 'auto':
+        return []
+    from ._p800_row_fusion import discover
+    return discover(gm, 'softmax')
+
+
 def rewrite(gm, preserve=()):
     from ._p800_model_schedule import preserve_block_transpose, short_softmax_revision
     from ._p800_padding_mask import fold_integer_padding
+    from ._p800_subgraph_schedule import active_schedule
+    scheduled = active_schedule() in ('auto', 'global')
     records = fold_integer_padding(gm)
     destinations = {}
     for soft in list(gm.graph.nodes):
@@ -121,13 +132,19 @@ def rewrite(gm, preserve=()):
         if match is None:
             continue
         qk, scale, multiply, terms, dead = match
-        soft.op, soft.target = 'call_function', torch.ops.flagtree_p800.model_attention_probs.default
-        soft.args = (qk, scale, terms[0], terms[1] if len(terms)==2 else None, short_softmax_revision(), multiply)
-        soft.kwargs = {}
-        for n in dead:
-            gm.graph.erase_node(n)
-        records.append(dict(kind='native_attention_scores', node=soft.name, shape=list(_value(qk).shape),
-                            **({'multiplier': scale} if multiply else {'divisor': scale}), additive_terms=len(terms)))
+        # The full-row emitter supports dense additive operands and at most 256 columns.
+        # Retain the original scale and add at this private score boundary for either
+        # the early row search (auto) or the AOT graph cover (global).
+        visible = (scheduled and multiply and _value(qk).size(-1) <= 256
+                   and all(_value(term).is_contiguous() for term in terms))
+        if not visible:
+            soft.op, soft.target = 'call_function', torch.ops.flagtree_p800.model_attention_probs.default
+            soft.args = (qk, scale, terms[0], terms[1] if len(terms)==2 else None, short_softmax_revision(), multiply)
+            soft.kwargs = {}
+            for n in dead:
+                gm.graph.erase_node(n)
+            records.append(dict(kind='native_attention_scores', node=soft.name, shape=list(_value(qk).shape),
+                                **({'multiplier': scale} if multiply else {'divisor': scale}), additive_terms=len(terms)))
 
         # A rank-four matmul internally flattens batch and heads for BMM. A
         # dense head permutation with these strides must copy when flattened.

@@ -1,0 +1,60 @@
+{
+  "official_revision": "62a0f6c04a956e8a34265c917e42db5358288aa1",
+  "scope": "Host-only, isolated TritonXPUUnrollControl on the same saved, valid input module. No device launch.",
+  "pass_options": {
+    "lm_buflen": 128,
+    "core_num": 64,
+    "is_use_mask_zero": false,
+    "unroll_num": 2,
+    "vrf_budget": 24,
+    "budget_tiling": true,
+    "pin_unroll_num": 0,
+    "open_decision_entry": false
+  },
+  "input_file": "before.mlir",
+  "input_sha256": "b87611c2158bc411e0db5c47fd72937df035d5dda84d74c06b771c9daad67c2a",
+  "source_links": {
+    "same_shape_trait": "https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/include/triton/Dialect/TritonXPU/IR/TritonXPUOps.td#L437",
+    "within_core_rewrite": "https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp#L3325",
+    "inline_combine": "https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp#L3488",
+    "slice_result": "https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp#L2808"
+  },
+  "cases": {
+    "stock": {
+      "native_sha256": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "success": false,
+      "snapshot_file": "base-after.mlir",
+      "snapshot_sha256": "88eff6d08fb2da917e2b34db944072beacdb02091ec639f604116fc1fa0f79b2",
+      "convert_layout_line": 68,
+      "convert_layout": "%39 = \"triton_xpu.convert_layout\"(%38) : (tensor<128xf32, #ttg.slice<{dim = 0, parent = #cluster5}>>) -> tensor<1024xf32, #cluster>",
+      "loop_count": 2,
+      "diagnostic": "before.mlir:48:13: error: 'triton_xpu.convert_layout' op requires the same shape for all operands and results"
+    },
+    "unroll_fix_only": {
+      "native_sha256": "0fc14764cb23f82a70dcd0e15293a96062cc86bf637e51289fa2c952de7aac8d",
+      "success": true,
+      "snapshot_file": "candidate-after.mlir",
+      "snapshot_sha256": "caf410579a04d39301e85c8ad01ed3d677719663a2b1f1f523be10272787c5a2",
+      "convert_layout_line": 52,
+      "convert_layout": "%27 = triton_xpu.convert_layout %26 : tensor<1024xf32, #ttg.slice<{dim = 0, parent = #cluster1}>> -> tensor<1024xf32, #cluster>",
+      "loop_count": 1,
+      "diagnostic": "verified"
+    }
+  },
+  "minimal_replay": {
+    "input": "minimal.mlir",
+    "sha256": "e1655bab5976515f34b0e01a503544c2078eea01a094c2dbdf005a30624270ce",
+    "lines": 26,
+    "scope": "compile-only, private LM buffers and initialized values, no global-memory operation, no device required",
+    "base": {
+      "snapshot": "min-base-after.mlir",
+      "diagnostic": "min-base.log",
+      "success": false
+    },
+    "pass_fix": {
+      "snapshot": "min-candidate-after.mlir",
+      "diagnostic": "min-candidate.log",
+      "success": true
+    }
+  }
+}

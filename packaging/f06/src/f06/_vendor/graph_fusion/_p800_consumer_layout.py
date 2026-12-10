@@ -11,6 +11,9 @@ from ._model_inductor import _value
 from ._p800_strided_product import can_emit, product
 
 
+from ._resource_benchmark import raise_if_device_fault
+
+
 def _permute_order(node, rank):
     if not isinstance(node, fx.Node) or node.kwargs:
         return None
@@ -202,6 +205,7 @@ def _measure(x, y, demands, orders, restore, tolerance, compile_region):
                 torch.testing.assert_close(a.detach().cpu(), b.detach().cpu(), equal_nan=True, **tolerance)
             functions[key] = compiled
         except Exception as error:
+            raise_if_device_fault(error)
             errors[key] = repr(error)
     samples = paired_end_to_end(functions, (x, y), count=20, warmup=4)
     times = {key: median(values) for key, values in samples.items()}
@@ -226,11 +230,12 @@ def choose(gm, sites, args, tolerance, audit, compile_region):
                 if key not in decisions:
                     row = dict(axes=site.orders[0], orders=orders, demands=demands, restore_original=site.restore_original,
                                inputs=[list(v.shape) for v in (x,y)], strides=[list(v.stride()) for v in (x,y)], sites=[])
+                    audit.append(row)
                     try:
                         row.update(_measure(x, y, demands, orders, site.restore_original, tolerance, compile_region))
                     except Exception as error:
                         row.update(winner='original', median_us={}, error=repr(error))
-                    audit.append(row)
+                        raise_if_device_fault(error)
                     decisions[key] = row
                 decision = decisions[key]
                 decision['sites'].append(node.name)

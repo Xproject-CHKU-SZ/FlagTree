@@ -1,0 +1,111 @@
+diff --git a/third_party/xpu/device/trigonometric.xpu b/third_party/xpu/device/trigonometric.xpu
+index 51f0db353e8526beb4ffeb6ec119b0d2fa2f5f01..63dfd2ff2b330542275ec1076545f5754aba225a 100644
+--- a/third_party/xpu/device/trigonometric.xpu
++++ b/third_party/xpu/device/trigonometric.xpu
+@@ -1209,6 +1209,12 @@ __device__ inline float coshf(float input) {
+ }
+ 
+ __device__ inline float tanhf(float input) {
++  float magnitude = __builtin_fabsf(input);
++  // For tiny x, tanh(x) rounds to x, including signed zeros and subnormals.
++  if (magnitude <= 0x1p-12f)
++    return input;
++  if (magnitude >= 16.0f)
++    return __builtin_copysignf(1.0f, input);
+   float tmp = exp(input);
+   float result = (tmp - 1.0f / tmp) / (tmp + 1.0f / tmp);
+   return result;
+@@ -1259,7 +1265,13 @@ __device__ inline float32x16_t vtanhf(float32x16_t input) {
+   mfence_lm();
+   float32x16_t _div = vload_lm_float32x16(div_lm);
+   float32x16_t res = svadd_float32x16(1.0, _div);
+-  return res;
++  // The exponential quotient loses significant bits near zero. The first
++  // omitted Taylor term is smaller than 2.1e-10 at |x| = 1/16.
++  float32x16_t square = input * input;
++  float32x16_t small = input * (1.0f + square * (-1.0f / 3.0f + square * (2.0f / 15.0f)));
++  float32x16_t magnitude = vabs_float32x16(input);
++  res = (magnitude <= 0x1p-4f) ? small : res;
++  return (magnitude <= 0x1p-12f) ? input : res;
+ }
+ 
+ // vsigmoidf: sigmoid(x) = 1/(1+exp2(x))
+diff --git a/third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py b/third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3e66d8eaaf35b1269a63f8f288b952408973d62b
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py
+@@ -0,0 +1,73 @@
++import pytest
++import torch
++import triton
++import triton.language as tl
++import triton.experimental.tle.language as tle
++from triton.language.extra.xpu import libdevice
++from triton.tools.tensor_descriptor import TensorDescriptor
++
++
++@triton.jit
++def _regular(src, dst, BLOCK: tl.constexpr):
++    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    tl.store(dst + i, libdevice.tanh(tl.load(src + i)))
++
++
++@triton.jit
++def _local(src, dst, ROWS: tl.constexpr, COLS: tl.constexpr):
++    buf = tle.gpu.alloc([ROWS, COLS], dtype=tl.float32, scope=tle.gpu.lmem)
++    rows = tl.broadcast_to(tl.arange(0, ROWS)[:, None], (ROWS, COLS))
++    cols = tl.broadcast_to(tl.arange(0, COLS)[None, :], (ROWS, COLS))
++    ptr = tle.gpu.local_ptr(buf, (rows, cols))
++    start = tl.program_id(0) * ROWS
++    tle.gpu.copy(src, buf, [ROWS, COLS], [start, 0])
++    tl.store(ptr, libdevice.tanh(tl.load(ptr)))
++    tle.gpu.copy(buf, dst, [ROWS, COLS], [start, 0])
++
++
++def _inputs():
++    # Cover both zeros, the subnormal/normal transition, and both neighbors
++    # of each branch threshold, even when not representable in binary16.
++    edges = torch.tensor([0, 1, 0x007fffff, 0x00800000, 0x33800000,
++                          0x397fffff, 0x39800000, 0x39800001,
++                          0x3d7fffff, 0x3d800000, 0x3d800001,
++                          0x417fffff, 0x41800000, 0x41800001,
++                          0x7f7fffff, 0x7f800000, 0x7fc12345],
++                         dtype=torch.int32).view(torch.float32)
++    edges = torch.cat((edges, -edges))
++    block = edges.repeat(triton.cdiv(1024, edges.numel()))[:1024]
++    half_patterns = torch.arange(65536, dtype=torch.int32).short().view(torch.float16)
++    near_zero = torch.linspace(-0.125, 0.125, 8192)
++    moderate = torch.linspace(-16., 16., 8192)
++    bits = torch.randint(-2**31, 2**31, (8192,), dtype=torch.int32,
++                         generator=torch.Generator().manual_seed(61))
++    return torch.cat((half_patterns.float(), block, near_zero, moderate, bits.view(torch.float32)))
++
++
++@pytest.mark.parametrize("local", [False, True], ids=["regular", "tle"])
++@pytest.mark.parametrize("scalar", [False, True], ids=["default", "scalar"])
++def test_kl3_tanh_saturation(local, scalar):
++    if not torch.cuda.is_available():
++        pytest.skip("requires KL3")
++    target = triton.runtime.driver.active.get_current_target()
++    if target.arch != 3 or target.warp_size != 1:
++        pytest.skip("requires KL3")
++
++    x = _inputs()
++    src = x.cuda()
++    dst = torch.full_like(src, 42.)
++    if local:
++        rows, cols = 8, 128
++        inp, out = [TensorDescriptor.from_tensor(v.reshape(-1, cols), [rows, cols]) for v in (src, dst)]
++        _local[(x.numel() // (rows * cols),)](
++            inp, out, rows, cols, isCloseVectorization=scalar, num_warps=8, num_stages=1
++        )
++    else:
++        _regular[(x.numel() // 128,)](src, dst, 128, isCloseVectorization=scalar, num_warps=4)
++    got = dst.cpu()
++    ref = x.double().tanh().float()
++    torch.testing.assert_close(got, ref, rtol=2e-6, atol=1e-7, equal_nan=True)
++    tiny = x.abs() <= 2.**-12
++    assert torch.equal(got[tiny].view(torch.int32), x[tiny].view(torch.int32))
++    saturated = x.abs() >= 16
++    assert torch.equal(got[saturated], x[saturated].sign())

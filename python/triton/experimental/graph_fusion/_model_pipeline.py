@@ -200,6 +200,19 @@ def compile_pipeline(tensor_model, *, prepare, output_template=None, source_prec
             return variants
         result._f06_buffer_factory = buffer_variants
     precision = kwargs.get('precision_options') or {}
+    if precision.get('weight_layout') == 'auto':
+        def weight_layout_variants():
+            if not any(r.get('column_major_proposals') for r in result._f06_audit):
+                return {}
+            options = dict(kwargs)
+            options.pop('audit', None)
+            options['precision_options'] = dict(precision, weight_layout='column_major')
+            packed = compile_pipeline(tensor_model, prepare=prepare, source_precision=source_precision, **options)
+            # Each native packet variant proposes its own matching layout exactly once.
+            packed._f06_buffer_factory = None
+            packed._f06_resource_factory = None
+            return {'column_major': packed}
+        result._f06_gemm_factory = weight_layout_variants
     if (kwargs.get('precision_policy') in ('preserve_operator', 'fuse_fp32_internals')
             and kwargs.get('resource_policy', 'auto') == 'auto'
             and precision.get('linear_schedule') in ('inductor', 'grouped')

@@ -1,4 +1,4 @@
-"""P800 FP32 linear writeback using the SDK bias and exact GELU epilogues."""
+"""P800 linear bias writeback candidates with explicit storage precision."""
 from functools import lru_cache
 from math import prod
 from threading import local
@@ -14,6 +14,67 @@ from ._p800_linear_capability import supported_epilogues
 from ._p800_linear_sdk import _BIAS, _GELU_BIAS, _Plan, _Unsupported, _library
 
 _THREAD = local()
+
+
+@torch.library.custom_op('flagtree_p800::fp16_row_bias_mm', mutates_args=())
+def _fp16_row_bias_mm(bias: torch.Tensor, lhs: torch.Tensor, rhs: torch.Tensor) -> torch.Tensor:
+    from ._p800_gemm_candidates import _native_row_bias_mm
+    out = lhs.new_empty((lhs.size(0), rhs.size(1)))
+    return _native_row_bias_mm(bias, lhs, rhs, out=out)
+
+
+@_fp16_row_bias_mm.register_fake
+def _fake_row_bias(bias, lhs, rhs):
+    return lhs.new_empty((lhs.size(0), rhs.size(1)))
+
+
+@register_lowering(torch.ops.flagtree_p800.fp16_row_bias_mm.default, type_promotion_kind=None)
+def _lower_row_bias(bias, lhs, rhs):
+    from torch._inductor.kernel.mm_common import mm_args
+    from torch._inductor.lowering import lowerings
+    from ._p800_gemm_candidates import _native_row_bias_choice
+    _, _, _, layout, lhs, rhs = mm_args(lhs, rhs)
+    if len(bias.get_size()) == 2:
+        bias = lowerings[torch.ops.aten.select.int](bias, 0, 0)
+    bias = ir.ExternKernel.realize_input(bias)
+    return _native_row_bias_choice().bind([bias, lhs, rhs], layout).output_node()
+
+
+def fp16_row_bias_sites(graph):
+    from ._model_inductor import _value
+    for node in graph.nodes:
+        if (node.op != 'call_function' or node.target != torch.ops.aten.addmm.default or
+                len(node.args) != 3 or any(k not in ('alpha', 'beta') or type(v) not in (float, int) or v != 1
+                                           for k, v in node.kwargs.items())):
+            continue
+        bias, lhs, rhs = map(_value, node.args)
+        if not all(isinstance(t, torch.Tensor) and t.dtype == torch.float16 and t.device.type == 'cuda'
+                   and t.layout == torch.strided and not t.is_conj() and not t.is_neg()
+                   and all(type(x) is int for x in (*t.shape, *t.stride()))
+                   for t in (bias, lhs, rhs)):
+            continue
+        if lhs.device != rhs.device or lhs.device != bias.device or lhs.ndim != 2 or rhs.ndim != 2:
+            continue
+        m, k = lhs.shape
+        k2, n = rhs.shape
+        if k != k2 or min(m, k, n) <= 0:
+            continue
+        if (bias.shape == (n,) or bias.shape == (1, n) or
+                (bias.shape == (m, n) and bias.stride(0) == 0)):
+            yield node
+
+
+def fp16_row_bias_pass(previous, records):
+    # Run after Inductor's post-grad fusions. Where bias already fused into a
+    # consumer (e.g. a residual), leave that chosen fusion intact.
+    def apply(graph):
+        if previous is not None:
+            previous(graph)
+        for node in fp16_row_bias_sites(graph):
+            node.target = torch.ops.flagtree_p800.fp16_row_bias_mm.default
+            node.kwargs = {}
+            records.append(node.name)
+    return apply
 
 
 def _writeback(x, weight, bias, *, gelu, out):

@@ -7,6 +7,39 @@ from triton.experimental.graph_fusion._model_pipeline import compile_pipeline
 
 
 class PipelineTests(unittest.TestCase):
+    def test_local_weight_layout_pairs_only_distinct_graphs_with_matching_packets(self):
+        class Compiled:
+            _f06_capture = 'test'
+            def __init__(self, model, options):
+                self.model = model
+                self._f06_audit = [dict(column_major_proposals=sites,
+                                        fp16_buffer_kernels=['pointwise'])]
+                compiled_options.append(options['precision_options'])
+            def __call__(self, x):
+                return self.model(x)
+        compiled_options = []
+        sites = ['private_frozen_projection']
+        with patch('triton.experimental.graph_fusion._model.compile_model',
+                   lambda model, **options: Compiled(model, options)):
+            base = compile_pipeline(torch.nn.Identity(), prepare=lambda x: ((x,), {}),
+                resource_policy='cluster', precision_policy='preserve_operator',
+                precision_options=dict(weight_layout='auto', linear_schedule='native'))
+            parents = [base, *base._f06_buffer_variants().values()]
+            for parent in parents:
+                options = parent._f06_gemm_variants()
+                self.assertEqual(set(options), {'column_major'})
+                packed = options['column_major']
+                self.assertIs(packed.compiled.model, base.compiled.model)
+                self.assertEqual(packed._f06_buffer_variants(), {})
+                self.assertEqual(packed._f06_gemm_variants(), {})
+                self.assertEqual(packed(7), 7)
+            self.assertEqual({(o['weight_layout'], o.get('pointwise_buffer_bytes', 2048))
+                              for o in compiled_options},
+                             {(layout, size) for layout in ('auto', 'column_major') for size in (512, 1024, 2048)})
+            base._f06_audit[0]['column_major_proposals'] = []
+            base._f06_gemm_candidates = None
+            self.assertEqual(base._f06_gemm_variants(), {})
+
     def test_matrix_candidates_are_cold_scoped_and_keep_full_pipeline(self):
         for schedule in ('inductor', 'grouped'):
             from types import SimpleNamespace

@@ -5,6 +5,18 @@ import statistics
 import time
 
 
+def raise_if_device_fault(exc):
+    """Stop search when the current device context can no longer execute another trial."""
+    # Torch, the XPU launcher and Dynamo can wrap the same asynchronous device
+    # exception differently. Resource/code-generation failures and numerical
+    # rejections only eliminate one candidate and must not terminate a search.
+    message = str(exc).lower()
+    fatal = ('unspecified launch failure', 'cudaerrorlaunchfailure', 'illegal memory access was encountered',
+             'device-side assert triggered', 'exception in kernel execution', 'xpuerr_eventwait')
+    if any(detail in message for detail in fatal):
+        raise exc
+
+
 def _leaves(value):
     import torch
     from torch.utils._pytree import tree_flatten
@@ -38,14 +50,18 @@ def assert_close(got, want, tolerance, *, output_dtype=None):
         assert torch.equal(torch.isinf(x), torch.isinf(y)), 'Inf propagation changed'
 
 
-def _assert_final_round(output, reference, tolerance):
+def _assert_final_round(output, reference, tolerance, *, report=None, check_mask=None):
     """Check whether one final SDK cast can map an in-tolerance FP32 result to the observed value."""
     import torch
     actual = output.detach().cpu()
     ref = reference.detach().to(output.device)
     rounded = ref.to(output.dtype).cpu()
     mismatch = (actual != rounded) & ~(actual.isnan() & rounded.isnan())
+    if check_mask is not None:
+        mismatch &= check_mask
     if not mismatch.any():
+        if report is not None:
+            report['elements_outside_final_round_tolerance'] = 0
         return
     # Preserve the actual SDK's overflow and NaN conversion, including nonstandard payloads.
     target = ref.cpu()[mismatch]
@@ -64,6 +80,8 @@ def _assert_final_round(output, reference, tolerance):
     lower = lower.to(output.device).to(output.dtype).cpu().float()
     upper = upper.to(output.device).to(output.dtype).cpu().float()
     bad = (observed < lower) | (observed > upper)
+    if report is not None:
+        report['elements_outside_final_round_tolerance'] = int(bad.sum())
     if bad.any():
         i = bad.nonzero()[0].item()
         raise AssertionError(f'output {observed[i].item()} is outside [{lower[i].item()}, {upper[i].item()}] '

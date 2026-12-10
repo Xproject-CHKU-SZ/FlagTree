@@ -41,6 +41,135 @@ class Runner:
 
 class RowPipelineTests(TestCase):
 
+    def test_top_level_boxed_pitched_out_into_reused_destination(self):
+        from itertools import product
+        from math import erf, prod, sqrt
+        src="""def call(args):
+    x,w = args
+    assert_size_stride(x,(8,32),(32,1))
+    assert_size_stride(w,(32,32),(32,1))
+    with torch.cuda._DeviceGuard(0):
+        backing = empty_strided_cuda((8,32),(32,1),torch.float32)
+        old = empty_strided_cuda((4,2,16),(32,16,1),torch.float32)
+        extern_kernels.mm(x,w,out=backing)
+        dst = old; del old
+        extern_kernels.p800_selected_fp32_exact_gelu(reinterpret_tensor(backing,(4,2,16),(64,32,1),16),out=dst)
+    return backing,dst
+"""
+        code,rec,_=transform(src,{},16)
+        self.assertEqual(len(rec['sites']),1)
+        self.assertIn('out=dst.narrow(0,',code)
+        self.assertNotIn('torch.cat',code)
+        class View:
+            def __init__(self,storage,shape,strides,offset=0):
+                self.storage,self.shape,self.strides,self.offset=storage,shape,strides,offset
+            def narrow(self,axis,start,count):
+                self_shape=list(self.shape);self_shape[axis]=count
+                return View(self.storage,tuple(self_shape),self.strides,self.offset+start*self.strides[axis])
+            def indices(self):
+                return [self.offset+sum(i*s for i,s in zip(idx,self.strides))
+                        for idx in product(*(range(size) for size in self.shape))]
+            def values(self):
+                return [self.storage[i] for i in self.indices()]
+        def mm(x,w,*,out):
+            a,b=x.values(),w.values(); m,k=x.shape; n=w.shape[1]
+            for element,(row,col) in zip(out.indices(),product(range(m),range(n))):
+                out.storage[element]=sum(a[row*k+i]*b[i*n+col] for i in range(k))
+        def gelu(x,*,out):
+            for element,value in zip(out.indices(),x.values()):
+                out.storage[element]=value*(1+erf(value/sqrt(2)))/2
+        cuda=SimpleNamespace(stream=lambda _:nullcontext(),_DeviceGuard=lambda _:nullcontext())
+        runtime=ModuleType('triton.experimental.graph_fusion._engine_runtime')
+        runtime.fork=lambda _:nullcontext(1)
+        ns=dict(torch=SimpleNamespace(cuda=cuda,float32=float),extern_kernels=SimpleNamespace(
+                mm=mm,p800_selected_fp32_exact_gelu=gelu),assert_size_stride=lambda *args:None,
+                empty_strided_cuda=lambda shape,strides,dtype:View([-98765]*prod(shape),shape,strides),
+                reinterpret_tensor=lambda t,shape,strides,offset:View(t.storage,shape,strides,t.offset+offset))
+        exec(compile(code,'<pitched-gelu-out>','exec'),ns)
+        x=[(i-120)/125 for i in range(8*32)]
+        operands=[View(x,(8,32),(32,1)),View([int(i==j) for i,j in product(range(32),repeat=2)],(32,32),(32,1))]
+        gold=[v*(1+erf(v/sqrt(2)))/2 for i,v in enumerate(x) if i%32>=16]
+        with patch.dict(sys.modules,{runtime.__name__:runtime}):
+            for state in [(0,False),(1,False),(1,True)]:
+                runtime.row_state=lambda:state
+                backing,dest=ns['call'](operands)
+                self.assertEqual(backing.values(),x)
+                self.assertEqual(dest.values(),gold)
+        for bad in (src.replace('def call(args)','def call(args, flag=False)'),
+                    src+'\nclass Runner:\n    def call(self,args):\n        pass\n',
+                    src.replace('with torch.cuda._DeviceGuard(0):','if x:\n        return w\n    with torch.cuda._DeviceGuard(0):'),
+                    src.replace('extern_kernels.mm(x,w,out=backing)','if x:\n            extern_kernels.mm(x,w,out=backing)'),
+                    src.replace('(64,32,1),16','(64,32,1),17'),
+                    src.replace('(64,32,1),16','(65,32,1),16'),
+                    src.replace('dst = old; del old','dst = reinterpret_tensor(backing,(4,2,16),(32,16,1),0); del old'),
+                    src.replace('dst = old; del old','fence(backing)\n        dst = old; del old')):
+            self.assertEqual(transform(bad,{},16)[0],bad)
+
+    def test_explicit_destination_reuses_the_original_storage(self):
+        source = """class Runner:
+    def call(self,args):
+        x,w,bias=args
+        assert_size_stride(x,(8,16),(16,1))
+        assert_size_stride(w,(16,16),(16,1))
+        assert_size_stride(bias,(16,),(1,))
+        with torch.cuda._DeviceGuard(0):
+            backing=empty_strided_cuda((10,16),(16,1),torch.float16)
+            out=reinterpret_tensor(backing,(8,16),(16,1),16)
+            extern_kernels.addmm(bias,reinterpret_tensor(x,(8,16),(16,1),0),w,alpha=2,beta=3,out=out)
+            del w
+            y=torch.ops.aten.abs.default(reinterpret_tensor(out,(4,2,16),(32,16,1),0))
+        return backing,y
+"""
+        code,records,_=transform(source,{},16)
+        self.assertEqual(len(records['sites']),1)
+        self.assertIn('out=out.narrow',code)
+        for changed in (source.replace('0),w,alpha','0),out,alpha'),
+                        source.replace('out=out)', 'out=x)'),
+                        source.replace('(32,16,1),0)', '(32,16,1),1)'),
+                        source.replace('(32,16,1),0)', '(16,32,1),0)'),
+                        source.replace('            del w','            opaque.touch(out)\n            del w')):
+            self.assertEqual(transform(changed,{},16)[0],changed)
+
+        class Tensor:
+            def __init__(self,storage,shape,offset=0):
+                self.storage,self.shape,self.offset=storage,shape,offset
+            def narrow(self,axis,start,count):
+                from math import prod
+                assert axis==0
+                return Tensor(self.storage,(count,*self.shape[1:]),self.offset+start*prod(self.shape[1:]))
+            def values(self):
+                from math import prod
+                return self.storage[self.offset:self.offset+prod(self.shape)]
+        def addmm(bias,left,right,*,out,alpha,beta):
+            m,k=left.shape
+            n=right.shape[-1]
+            a,b=left.values(),right.values()
+            out.storage[out.offset:out.offset+m*n]=[
+                alpha*sum(a[i*k+p]*b[p*n+j] for p in range(k))+beta*bias.values()[j]
+                for i in range(m) for j in range(n)]
+        def cat(parts,dim):
+            self.assertEqual(dim,0)
+            return Tensor([v for p in parts for v in p.values()],(sum(p.shape[0] for p in parts),*parts[0].shape[1:]))
+        cuda=SimpleNamespace(stream=lambda s:nullcontext(),_DeviceGuard=lambda d:nullcontext())
+        absolute=SimpleNamespace(default=lambda x:Tensor([abs(v) for v in x.values()],x.shape))
+        torch=SimpleNamespace(cuda=cuda,float16='half',cat=cat,ops=SimpleNamespace(aten=SimpleNamespace(abs=absolute)))
+        runtime=ModuleType('triton.experimental.graph_fusion._engine_runtime')
+        runtime.fork=lambda device:nullcontext(1)
+        ns=dict(torch=torch,extern_kernels=SimpleNamespace(addmm=addmm),assert_size_stride=lambda *a:None,
+                empty_strided_cuda=lambda shape,strides,dtype:Tensor([-999]*160,shape),
+                reinterpret_tensor=lambda t,shape,strides,offset:Tensor(t.storage,shape,t.offset+offset))
+        exec(compile(code,'<out-buffer-test>','exec'),ns)
+        operands=(Tensor(list(range(-64,64)),(8,16)),Tensor([int(i==j) for i in range(16) for j in range(16)],(16,16)),
+                  Tensor(list(range(16)),(16,)))
+        expected=[2*v + 3*(i%16) for i,v in enumerate(range(-64,64))]
+        with patch.dict(sys.modules,{runtime.__name__:runtime}):
+            for state in [(0,False),(1,False),(1,True)]:
+                runtime.row_state=lambda:state
+                backing,out=ns['Runner']().call(operands)
+                self.assertEqual(out.shape,(4,2,16))
+                self.assertEqual(out.values(),list(map(abs,expected)))
+                self.assertEqual(backing.values(),[-999]*16+expected+[-999]*16)
+
     def test_row_separable_access(self):
         self.assertTrue(point_contract(KERNEL,(16,16),128))
         bad = [('in_ptr0+xindex','in_ptr0+(xindex+1)'), ('tl.abs(v)','v+xindex'),

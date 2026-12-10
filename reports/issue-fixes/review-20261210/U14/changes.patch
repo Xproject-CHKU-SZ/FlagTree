@@ -1,0 +1,388 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp b/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
+--- a/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
++++ b/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
+@@ -980,6 +980,189 @@
+ }
+ //
+ 
++// Match base + (origin + arange(R)[:,None])*C + arange(C)[None,:].
++static Value stripBroadcast(Value v) {
++  if (auto b = v.getDefiningOp<triton::BroadcastOp>())
++    return b.getSrc();
++  return v;
++}
++
++static bool isAxisRange(Value v, unsigned axis, int64_t extent) {
++  auto expand = stripBroadcast(v).getDefiningOp<triton::ExpandDimsOp>();
++  if (!expand || expand.getAxis() != 1 - axis)
++    return false;
++  auto range = expand.getSrc().getDefiningOp<triton::MakeRangeOp>();
++  return range && range.getStart() == 0 && range.getEnd() == extent;
++}
++
++static bool isIntegerConstant(Value v, int64_t expected) {
++  auto constant = v.getDefiningOp<arith::ConstantOp>();
++  if (!constant)
++    return false;
++  if (auto i = dyn_cast<IntegerAttr>(constant.getValue()))
++    return i.getInt() == expected;
++  if (auto dense = dyn_cast<DenseIntElementsAttr>(constant.getValue()))
++    return dense.isSplat() &&
++           dense.getSplatValue<APInt>().getSExtValue() == expected;
++  return false;
++}
++
++// Match base + ((tileOrigin + row) * columns) + column before layout encoding.
++static bool getDenseTile(Value ptr, ArrayRef<int64_t> shape, Value &base,
++                         Value &origin) {
++  auto col = ptr.getDefiningOp<triton::AddPtrOp>();
++  if (!col || !isAxisRange(col.getOffset(), 1, shape[1]))
++    return false;
++  auto row = stripBroadcast(col.getPtr()).getDefiningOp<triton::AddPtrOp>();
++  if (!row)
++    return false;
++  auto splat = row.getPtr().getDefiningOp<triton::SplatOp>();
++  auto stride = row.getOffset().getDefiningOp<arith::MulIOp>();
++  if (!splat || !stride)
++    return false;
++  Value offset;
++  if (isIntegerConstant(stride.getRhs(), shape[1]))
++    offset = stride.getLhs();
++  else if (isIntegerConstant(stride.getLhs(), shape[1]))
++    offset = stride.getRhs();
++  else
++    return false;
++  auto sum = offset.getDefiningOp<arith::AddIOp>();
++  if (!sum)
++    return false;
++  Value offsetSplat;
++  if (isAxisRange(sum.getRhs(), 0, shape[0]))
++    offsetSplat = sum.getLhs();
++  else if (isAxisRange(sum.getLhs(), 0, shape[0]))
++    offsetSplat = sum.getRhs();
++  else
++    return false;
++  auto ss = offsetSplat.getDefiningOp<triton::SplatOp>();
++  if (!ss)
++    return false;
++  auto mul = ss.getSrc().getDefiningOp<arith::MulIOp>();
++  if (!mul || !mul.getType().isInteger(32) ||
++      !(isIntegerConstant(mul.getLhs(), shape[0]) ||
++        isIntegerConstant(mul.getRhs(), shape[0])))
++    return false;
++  // A power-of-two aligned tile cannot straddle the signed i32 wrap point.
++  // Rebase with the original i32 multiply before the pointer addition.
++  if (!llvm::isPowerOf2_64(shape[0]) || !llvm::isPowerOf2_64(shape[1]) ||
++      shape[0] > (int64_t(1) << 31) / shape[1])
++    return false;
++  base = splat.getSrc();
++  origin = ss.getSrc();
++  return true;
++}
++
++// Stage proven dense GM tiles through a BF16 LM descriptor copy before TLE
++// chooses the register dtype and layout. Other memory operations keep their
++// original pointer, mask and cache behavior.
++static void stageTleBf16GlobalAccesses(ModuleOp mod) {
++  SmallVector<Operation *> accesses;
++  mod.walk([&](Operation *op) {
++    if (isa<triton::LoadOp, triton::StoreOp>(op))
++      accesses.push_back(op);
++  });
++  for (Operation *op : accesses) {
++    auto load = dyn_cast<triton::LoadOp>(op);
++    auto store = dyn_cast<triton::StoreOp>(op);
++    Value ptr = load ? load.getPtr() : store.getPtr();
++    auto tensor = dyn_cast<RankedTensorType>(ptr.getType());
++    if (!tensor || tensor.getRank() != 2 ||
++        (load && (load.getMask() || load.getIsVolatile())) ||
++        (store && store.getMask()))
++      continue;
++    auto pointer = dyn_cast<triton::PointerType>(tensor.getElementType());
++    if (!pointer || pointer.getAddressSpace() != 1 ||
++        !pointer.getPointeeType().isBF16() ||
++        (load ? load.getCache() : store.getCache()) != triton::CacheModifier::NONE ||
++        (load ? load.getEvict() : store.getEvict()) != triton::EvictionPolicy::NORMAL)
++      continue;
++
++    Value base, origin;
++    if (!getDenseTile(ptr, tensor.getShape(), base, origin))
++      continue;
++    auto func = op->getParentOfType<triton::FuncOp>();
++    // The descriptor ABI requires 16-byte alignment for the GM base and
++    // each outer stride. Rebase only a suitably aligned kernel argument.
++    auto arg = dyn_cast<BlockArgument>(base);
++    if (!arg || arg.getOwner() != &func.getBody().front() ||
++        tensor.getDimSize(1) % 8 != 0)
++      continue;
++    auto alignment = func.getArgAttrOfType<IntegerAttr>(arg.getArgNumber(),
++                                                       "tt.divisibility");
++    if (!alignment || alignment.getInt() < 16 || alignment.getInt() % 16 != 0)
++      continue;
++    triton::gpu::MemDescType memTy;
++    func.walk([&](triton::gpu::LocalAllocOp alloc) {
++      auto ty = alloc.getType();
++      if (ty.getShape() != tensor.getShape() || !ty.getElementType().isBF16() ||
++          !ty.getMutableMemory() ||
++          !isa<triton::gpu::SharedMemorySpaceAttr>(ty.getMemorySpace()))
++        return;
++      // The legacy cluster-shared representation carries the scope on its
++      // allocation instead of its type. The new scratch must be private LM.
++      auto scope = alloc->getAttrOfType<StringAttr>("xpu.mem_scope");
++      if (scope && scope.getValue() == "smem")
++        return;
++      // The generated local indices describe an unswizzled row-major tile.
++      auto layout = dyn_cast<triton::gpu::SwizzledSharedEncodingAttr>(
++          ty.getEncoding());
++      if (layout && layout.getVec() == 1 && layout.getPerPhase() == 1 &&
++          layout.getMaxPhase() == 1 &&
++          layout.getOrder() == ArrayRef<unsigned>({1, 0}))
++        memTy = ty;
++    });
++    if (!memTy)
++      continue;
++    OpBuilder b(op);
++    Location loc = op->getLoc();
++    auto shape = tensor.getShape();
++    Value r = b.create<arith::ConstantIntOp>(loc, shape[0], 32);
++    Value c = b.create<arith::ConstantIntOp>(loc, shape[1], 32);
++    Value zero = b.create<arith::ConstantIntOp>(loc, 0, 32);
++    Value off = b.create<arith::MulIOp>(loc, origin, c);
++    Value gm = b.create<triton::AddPtrOp>(loc, base.getType(), base, off);
++    SmallVector<Value> sizes{r, c};
++    SmallVector<Value> strides{b.create<arith::ConstantIntOp>(loc, shape[1], 64),
++                               b.create<arith::ConstantIntOp>(loc, 1, 64)};
++    SmallVector<int32_t> block{static_cast<int32_t>(shape[0]),
++                               static_cast<int32_t>(shape[1])};
++    Value desc = b.create<triton::MakeTensorDescOp>(
++        loc, gm, sizes, strides, block, false, triton::PaddingOption::PAD_ZERO);
++    SmallVector<Value> zeros{zero, zero};
++    auto buffer = b.create<triton::gpu::LocalAllocOp>(loc, memTy);
++    auto elem = b.getI32Type();
++    SmallVector<Value> indices;
++    for (unsigned d = 0; d < 2; ++d) {
++      auto rangeTy = RankedTensorType::get({shape[d]}, elem);
++      Value range = b.create<triton::MakeRangeOp>(loc, rangeTy, 0, shape[d]);
++      SmallVector<int64_t> expandedShape(2, 1);
++      expandedShape[d] = shape[d];
++      auto expandTy = RankedTensorType::get(expandedShape, elem);
++      Value expand = b.create<triton::ExpandDimsOp>(loc, expandTy, range, 1 - d);
++      Value index = b.create<triton::BroadcastOp>(
++          loc, RankedTensorType::get(shape, elem), expand);
++      indices.push_back(index);
++    }
++    auto ptrTy = RankedTensorType::get(
++        shape, triton::PointerType::get(pointer.getPointeeType(), 0));
++    Value local = b.create<triton::xpu::TLELocalPtrOp>(
++        loc, ptrTy, buffer, indices, Value());
++    if (load) {
++      b.create<triton::xpu::TLECopyGlobalToLocalOp>(loc, desc, zeros, buffer,
++                                                    strides, sizes, true);
++      load.getPtrMutable().assign(local);
++    } else {
++      store.getPtrMutable().assign(local);
++      b.setInsertionPointAfter(store);
++      b.create<triton::xpu::TLECopyLocalToGlobalOp>(loc, desc, zeros, buffer,
++                                                    strides, sizes, true);
++    }
++  }
++}
++
+ class ConvertTritonToTritonXPU
+     : public ConvertTritonToTritonXPUBase<ConvertTritonToTritonXPU> {
+ public:
+@@ -998,6 +1181,8 @@
+     ModuleOp mod = getOperation();
+     // type converter. the reason that we cant use TT2TTGPass directly
+     bool tle = this->isTLE;
++    if (tle && xpu_arch.getValue() == 3)
++      stageTleBf16GlobalAccesses(mod);
+     TritonXPUTypeConverter typeConverter(context, buffer_size, core_num, tle);
+     TritonXPUConversionTarget target(*context, typeConverter, tle);
+     // rewrite patterns
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -4462,6 +4462,21 @@
+ /// substitute: mask 5 (LM|GM) drains GM2LM but does NOT drain GM2SM, and
+ /// mask 6 (SM|GM) needlessly drains the LM channel too.
+ static int32_t tleFenceMask(bool isSM) { return isSM ? 2 : 1; }
++
++// KL3 TLE DMA uses a GM base pointer. The descriptor extents and strides
++// are separate operands of each copy, including for in-kernel descriptors.
++struct XPUMakeTensorDescOpConversion
++    : public ConvertOpToLLVMPattern<triton::MakeTensorDescOp> {
++  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
++
++  LogicalResult matchAndRewrite(triton::MakeTensorDescOp op, OpAdaptor adaptor,
++                                ConversionPatternRewriter &rewriter) const override {
++    if (adaptor.getBase().getType() != getTypeConverter()->convertType(op.getType()))
++      return rewriter.notifyMatchFailure(op, "expected a global memory base");
++    rewriter.replaceOp(op, adaptor.getBase());
++    return success();
++  }
++};
+ 
+ /// Lower triton_xpu.tle_copy_g2l to GM2LM DMA instruction.
+ struct XPUTLECopyG2LOpConversion
+@@ -5995,6 +6010,7 @@
+     LLVMTypeConverter &typeConverter, const TargetInfo &targetInfo,
+     RewritePatternSet &patterns, ModuleAxisInfoAnalysis &axisInfoAnalysis,
+     PatternBenefit benefit) {
++  patterns.add<XPUMakeTensorDescOpConversion>(typeConverter, benefit);
+   patterns.add<XPULoadOpConversion, XPUStoreOpConversion, XPUAllocaOpConversion,
+                XPULoadScalarIndexedOpConversion, XPUStageSMOpConversion,
+                XPUGM2LMMaskOpConversion, XPULM2GMMaskOpConversion,
+diff --git a/third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py b/third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py
+@@ -0,0 +1,66 @@
++import pytest
++import torch
++import torch.nn.functional as F
++import triton
++import triton.language as tl
++import triton.experimental.tle.language as tle
++from triton.tools.tensor_descriptor import TensorDescriptor
++
++
++@triton.jit
++def bf16_gelu(X, B, Y, raw, out, N: tl.constexpr, R: tl.constexpr,
++              GLOBAL_INPUT: tl.constexpr, GLOBAL_OUTPUT: tl.constexpr):
++    row = tl.program_id(0) * R
++    data = tle.gpu.alloc([R, N], dtype=tl.bfloat16, scope=tle.gpu.lmem)
++    bias = tle.gpu.alloc([N], dtype=tl.bfloat16, scope=tle.gpu.lmem)
++    rows = tl.broadcast_to(tl.arange(0, R)[:, None], (R, N))
++    cols = tl.broadcast_to(tl.arange(0, N)[None, :], (R, N))
++    p = tle.gpu.local_ptr(data, (rows, cols))
++    bp = tle.gpu.local_ptr(bias, (tl.arange(0, N),))
++    tle.gpu.copy(B, bias, [N], [0])
++    if GLOBAL_INPUT:
++        x = tl.load(raw + (row + rows) * N + cols)
++    else:
++        tle.gpu.copy(X, data, [R, N], [row, 0])
++        x = tl.load(p)
++    x_fp32 = x.to(tl.float32) + tl.load(bp)[None, :].to(tl.float32)
++    tl.store(p, x_fp32.to(tl.bfloat16))
++    z = tl.load(p).to(tl.float32)
++    u = 0.7978845608028654 * (z + 0.044715 * z * z * z)
++    y = z * tl.sigmoid(2.0 * u)
++    if GLOBAL_OUTPUT:
++        tl.store(out + (row + rows) * N + cols, y.to(tl.bfloat16))
++    else:
++        tl.store(p, y.to(tl.bfloat16))
++        tle.gpu.copy(data, Y, [R, N], [row, 0])
++
++
++
++@pytest.mark.parametrize("global_input", [False, True], ids=["dma_in", "gm_in"])
++@pytest.mark.parametrize("global_output", [False, True], ids=["dma_out", "gm_out"])
++@pytest.mark.parametrize("m,n,r,seed,offset", [(64, 1024, 4, 61, 0), (32, 512, 8, 103, 16)])
++def test_bf16_tle_global_boundary(global_input, global_output, m, n, r, seed, offset):
++    if triton.runtime.driver.active.get_current_target().arch != 3:
++        pytest.skip("requires KL3")
++    gen = torch.Generator().manual_seed(seed)
++    x = torch.randn(m, n, generator=gen).to(torch.bfloat16)
++    bias = torch.randn(n, generator=gen).to(torch.bfloat16)
++    expected = F.gelu((x + bias).float(), approximate="tanh").bfloat16()
++    edge = n + offset
++    backing = torch.full((2 * edge + x.numel(),), 93, dtype=x.dtype, device="cuda")
++    src = backing[edge:-edge].view(m, n)
++    src.copy_(x)
++    guarded = torch.full_like(backing, -777)
++    dst = guarded[edge:-edge].view(m, n)
++    b = bias.cuda()
++    xd = TensorDescriptor.from_tensor(src, [r, n])
++    bd = TensorDescriptor.from_tensor(b, [n])
++    yd = TensorDescriptor.from_tensor(dst, [r, n])
++    bf16_gelu[(m // r,)](xd, bd, yd, src, dst, n, r, global_input,
++                         global_output, num_warps=4, num_stages=1)
++    torch.testing.assert_close(dst.cpu().float(), expected.float(), rtol=0.003, atol=0.03)
++    assert torch.equal(src.cpu(), x)
++    assert torch.equal(b.cpu(), bias)
++    for guard, sentinel in [(backing, 93), (guarded, -777)]:
++        assert (guard[:edge].cpu() == sentinel).all()
++        assert (guard[-edge:].cpu() == sentinel).all()
+diff --git a/third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py b/third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py
+@@ -0,0 +1,77 @@
++import pytest
++
++from triton._C.libtriton import ir, xpu
++
++
++def convert_tile(tmp_path, variant):
++    # The column permutation covers the same addresses in a different order.
++    # A descriptor replacement would silently swap each pair of BF16 values.
++    align = 2 if variant == "unaligned" else 16
++    stride = 2048 if variant == "pitched" else 1024
++    cols = "%permuted" if variant == "permuted" else "%cols"
++    suffix = {
++        "masked": ", %mask",
++        "cache": " cacheModifier = cg",
++        "evict": " evictionPolicy = evict_last",
++    }.get(variant, "")
++    space = "#triton_xpu.smem" if variant == "typed_shared" else "#ttg.shared_memory"
++    order = "[0, 1]" if variant == "column_major" else "[1, 0]"
++    scope = ' {xpu.mem_scope = "smem"}' if variant == "cluster_shared" else ""
++    alloc = f"%tile = ttg.local_alloc{scope} : () -> !ttg.memdesc<4x1024xbf16, #shared, #lm, mutable>"
++    if variant == "immutable":
++        alloc = ("%init = arith.constant dense<1.0> : tensor<4x1024xbf16>\n"
++                 "    %tile = ttg.local_alloc %init : (tensor<4x1024xbf16>)"
++                 " -> !ttg.memdesc<4x1024xbf16, #shared, #lm>")
++    path = tmp_path / "tile.ttir"
++    path.write_text(f"""
++#shared = #ttg.swizzled_shared<{{vec = 1, perPhase = 1, maxPhase = 1, order = {order}}}>
++#lm = {space}
++module {{
++  tt.func public @tile(%out: !tt.ptr<bf16> {{tt.divisibility = {align} : i32}}) {{
++    {alloc}
++    %four = arith.constant 4 : i32
++    %stride = arith.constant dense<{stride}> : tensor<4x1xi32>
++    %pid = tt.get_program_id x : i32
++    %origin = arith.muli %pid, %four : i32
++    %tile_row = tt.splat %origin : i32 -> tensor<4x1xi32>
++    %i = tt.make_range {{end = 4 : i32, start = 0 : i32}} : tensor<4xi32>
++    %row = tt.expand_dims %i {{axis = 1 : i32}} : tensor<4xi32> -> tensor<4x1xi32>
++    %rows = arith.addi %tile_row, %row : tensor<4x1xi32>
++    %offset = arith.muli %rows, %stride : tensor<4x1xi32>
++    %base = tt.splat %out : !tt.ptr<bf16> -> tensor<4x1x!tt.ptr<bf16>>
++    %start = tt.addptr %base, %offset : tensor<4x1x!tt.ptr<bf16>>, tensor<4x1xi32>
++    %ptrs = tt.broadcast %start : tensor<4x1x!tt.ptr<bf16>> -> tensor<4x1024x!tt.ptr<bf16>>
++    %j = tt.make_range {{end = 1024 : i32, start = 0 : i32}} : tensor<1024xi32>
++    %col = tt.expand_dims %j {{axis = 0 : i32}} : tensor<1024xi32> -> tensor<1x1024xi32>
++    %cols = tt.broadcast %col : tensor<1x1024xi32> -> tensor<4x1024xi32>
++    %ones = arith.constant dense<1> : tensor<4x1024xi32>
++    %permuted = arith.xori %cols, %ones : tensor<4x1024xi32>
++    %addresses = tt.addptr %ptrs, {cols} : tensor<4x1024x!tt.ptr<bf16>>, tensor<4x1024xi32>
++    %mask = arith.cmpi sgt, %cols, %ones : tensor<4x1024xi32>
++    %values = tt.load %addresses{suffix} : tensor<4x1024x!tt.ptr<bf16>>
++    tt.store %addresses, %values{suffix} : tensor<4x1024x!tt.ptr<bf16>>
++    tt.return
++  }}
++}}
++""")
++    ctx = ir.context()
++    ir.load_dialects(ctx)
++    xpu.load_dialects(ctx)
++    module = ir.parse_mlir_module(str(path), ctx)
++    pm = ir.pass_manager(ctx)
++    xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, 3, 512, 64, isTLE=True)
++    pm.run(module, "test_tle_bf16_staging")
++    names = []
++    module.walk(lambda op: names.append(op.get_name()))
++    assert "tt.load" in names and "tt.store" in names
++    return names
++
++
++@pytest.mark.parametrize("variant", [
++    "dense", "permuted", "pitched", "unaligned", "masked", "cache", "evict",
++    "immutable", "column_major", "cluster_shared", "typed_shared",
++])
++def test_descriptor_staging_scope(tmp_path, variant):
++    output = convert_tile(tmp_path, variant)
++    for op in ("triton_xpu.tle_copy_g2l", "triton_xpu.tle_copy_l2g"):
++        assert output.count(op) == int(variant == "dense")

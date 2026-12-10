@@ -1,0 +1,21 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+index 56186c004338a50ef299695dd0c2952cd7dca0f7..e5b63a878fe11b7bf5db3c2155099ed817f3d6c7 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -5220,7 +5220,6 @@ struct XPUTLELocalPtrOpConversion
+     // cannot stand in for -- it arrives through $loopIndex.
+     (void)indices;
+     (void)rank;
+-    auto basePtrTy = LLVM::LLVMPointerType::get(ctx, 0);
+     // One pointer per VECTOR slot once tritonxpu-vectorize retyped this op (see
+     // makeVectorTLELocalPtr): a slot is W buffer elements wide, which is not
+     // the register width when the registers are f32 over a bf16 buffer.
+@@ -5237,7 +5236,7 @@ struct XPUTLELocalPtrOpConversion
+     for (unsigned i = 0; i < numElems; ++i) {
+       // `slotTy` fixes the width of one step, `tleSlotIndex` which step this
+       // core and tile iteration takes; both are in slot units.
+-      Value ptr = gep(basePtrTy, slotTy, lmBase,
++      Value ptr = gep(lmPtrTy, slotTy, lmBase,
+                       tleSlotIndex(loc, op, adaptor.getLoopIndex(), numElems, i,
+                                    rewriter, ptrBcastCols));
+       resultPtrs.push_back(ptr);

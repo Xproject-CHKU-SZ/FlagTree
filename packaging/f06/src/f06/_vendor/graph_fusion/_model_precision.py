@@ -14,6 +14,45 @@ def _dense_for_comparison(value):
     return value.detach().cpu().to_dense()
 
 
+def _sparse_entries(value):
+    if value.layout == torch.sparse_coo:
+        return (value._indices(),), value._values()
+    if value.layout in (torch.sparse_csr, torch.sparse_bsr):
+        return (value.crow_indices(), value.col_indices()), value.values()
+    if value.layout in (torch.sparse_csc, torch.sparse_bsc):
+        return (value.ccol_indices(), value.row_indices()), value.values()
+    raise AssertionError(f'unsupported sparse output layout {value.layout}')
+
+
+def _check_uncast_reference(actual, reference, tolerance, row, *, rounded_exit=False):
+    # CPU FP64 here only evaluates the inequality on the stored output values.
+    x = actual.detach().to(device='cpu', dtype=torch.float64)
+    y = reference.detach().to(device='cpu', dtype=torch.float64)
+    finite = x.isfinite() & y.isfinite()
+    special_mismatch = ~(finite | (x == y) | (x.isnan() & y.isnan()))
+    error = (x[finite] - y[finite]).abs()
+    bound = tolerance['atol'] + tolerance['rtol'] * y[finite].abs()
+    outside = int((error > bound).sum())
+    special = int(special_mismatch.sum())
+    row.update(comparison='direct comparison to unrounded eager FP32',
+               elements_outside_uncast_tolerance=outside, nonfinite_mismatches=special,
+               max_finite_absolute_error=error.max().item() if error.numel() else 0.)
+    if special or outside and not rounded_exit:
+        raise AssertionError(f'{outside} finite elements exceed eager FP32 tolerance, '
+                             f'{special} nonfinite mismatches')
+    if rounded_exit:
+        # A finite half value within the raw interval is itself a witness.
+        # Consult the device's final cast only if the raw check found outliers.
+        row['comparison'] = 'eager FP32 with one verified FP16 subgraph output store'
+        if outside:
+            from ._resource_benchmark import _assert_final_round
+            check_mask = finite.clone()
+            check_mask[finite] = error > bound
+            _assert_final_round(actual, reference, tolerance, report=row, check_mask=check_mask)
+        else:
+            row['elements_outside_final_round_tolerance'] = 0
+
+
 def _leaf_paths(spec, prefix='output'):
     """Label the existing tree without requiring a separate keyed flattener.
 
@@ -71,7 +110,8 @@ def _eager_error_metrics(actual, reference, baseline, tolerance):
 
 
 def compare_model_outputs(actual, reference, tolerance, *, output_template=None,
-                          allow_boxed_sequence=False, records=None, eager_baseline=None):
+                          allow_boxed_sequence=False, records=None, eager_baseline=None,
+                          uncast_reference=False):
     """Check every output leaf against FP32, allowing only the final dtype cast.
 
     A public output template additionally fixes structure, dtype, device and
@@ -80,10 +120,34 @@ def compare_model_outputs(actual, reference, tolerance, *, output_template=None,
     An explicit eager_baseline opts into a different contract: each output's
     RMSE, maximum absolute error and maximum normalized error against the
     original FP32 reference must all be no greater than that baseline's.
-    This does not relax the default strict-FP32 gate or compare to eager alone.
+    With uncast_reference=True, compare each value directly to its eager FP32
+    reference. The original model dtype and layout belong to output_template.
     """
+    return _compare_output_leaves(actual, reference, tolerance, output_template=output_template,
+                                  allow_boxed_sequence=allow_boxed_sequence, records=records,
+                                  eager_baseline=eager_baseline, uncast_reference=uncast_reference,
+                                  rounded_exits={}, widened_stores={})
+
+
+def compare_fp16_subgraph_outputs(actual, reference, tolerance, *, output_template, rounded_exits,
+                                  widened_stores, records):
+    """Use F39 only for proven graph exits ahead of a separate raw public FP32 gate."""
+    return _compare_output_leaves(actual, reference, tolerance, output_template=output_template,
+                                  allow_boxed_sequence=True, records=records, eager_baseline=None,
+                                  uncast_reference=True, rounded_exits=rounded_exits, widened_stores=widened_stores)
+
+
+def _compare_output_leaves(actual, reference, tolerance, *, output_template, allow_boxed_sequence,
+                           records, eager_baseline, uncast_reference, rounded_exits, widened_stores):
+    if uncast_reference:
+        if eager_baseline is not None:
+            raise ValueError('choose either direct FP32 comparison or an eager error budget')
+        if any(not math.isfinite(tolerance[k]) or tolerance[k] < 0 for k in ('atol', 'rtol')):
+            raise ValueError('FP32 reference tolerances must be finite and nonnegative')
     if allow_boxed_sequence and isinstance(actual, (tuple, list)) and isinstance(reference, (tuple, list)):
         actual, reference = tuple(actual), tuple(reference)
+        if uncast_reference and isinstance(output_template, (tuple, list)):
+            output_template = tuple(output_template)
     leaves, structure = tree_flatten(actual)
     expected, expected_structure = tree_flatten(reference)
     if structure != expected_structure:
@@ -117,7 +181,34 @@ def compare_model_outputs(actual, reference, tolerance, *, output_template=None,
                         raise AssertionError('public output dtype, shape, device or layout changed')
                 row.update(shape=list(value.shape), actual_dtype=str(value.dtype),
                            reference_dtype=str(want.dtype), elements=value.numel())
-                if value.is_floating_point():
+                if uncast_reference and value.layout != torch.strided:
+                    indices, value = _sparse_entries(value)
+                    reference_indices, want = _sparse_entries(want)
+                    for a, b in zip(indices, reference_indices):
+                        torch.testing.assert_close(a.cpu(), b.cpu(), atol=0, rtol=0)
+                    row['stored_values'] = value.numel()
+                if uncast_reference and value.is_floating_point():
+                    if want.dtype != torch.float32:
+                        raise AssertionError('expected an unrounded eager FP32 reference')
+                    boundary = rounded_exits.get(index)
+                    if boundary is not None and (value.dtype != torch.float16 or value.device != want.device):
+                        raise AssertionError('verified FP16 storage requires a same-device eager FP32 operand reference')
+                    if boundary is not None:
+                        row['subgraph_output_rounding'] = boundary
+                    if index in widened_stores:
+                        # A plain FP16 -> FP32 export (possibly viewed) cannot
+                        # contain a value between half bins. Use the candidate's
+                        # own values, so upstream arithmetic may vary legally.
+                        row['widened_storage'] = widened_stores[index]
+                        if value.dtype != torch.float32:
+                            raise AssertionError('widened FP16 storage must be returned as FP32')
+                        rounded = value.half().float().detach().cpu()
+                        original = value.detach().cpu()
+                        same = (rounded == original) | (rounded.isnan() & original.isnan())
+                        if not torch.all(same & ((original != 0) | (rounded.signbit() == original.signbit()))):
+                            raise AssertionError('FP32 export contains values not representable by its FP16 source')
+                    _check_uncast_reference(value, want, tolerance, row, rounded_exit=boundary is not None)
+                elif value.is_floating_point():
                     # Sparse outputs are analyzed densely, preserving the public
                     # tensors and their layout. The same final-cast gate applies.
                     got = _dense_for_comparison(value)
@@ -143,6 +234,12 @@ def compare_model_outputs(actual, reference, tolerance, *, output_template=None,
                     torch.testing.assert_close(value.detach().cpu(), want.detach().cpu(), rtol=0, atol=0)
                     if baselines is not None:
                         torch.testing.assert_close(value, baselines[index], rtol=0, atol=0)
+            elif uncast_reference and type(want) is float and type(value) is float:
+                if templates is not None and type(templates[index]) is not float:
+                    raise AssertionError('public scalar output type changed')
+                row.update(elements=1, actual_dtype='float', reference_dtype='float')
+                _check_uncast_reference(torch.tensor(value, dtype=torch.float64, device='cpu'),
+                                        torch.tensor(want, dtype=torch.float64, device='cpu'), tolerance, row)
             elif type(value) is not type(want) or value != want:
                 raise AssertionError('non-tensor output changed')
             elif baselines is not None and (type(value) is not type(baselines[index]) or value != baselines[index]):

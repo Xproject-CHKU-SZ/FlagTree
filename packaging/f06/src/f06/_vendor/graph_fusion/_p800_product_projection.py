@@ -294,42 +294,67 @@ def _region(p,v,w,bias,tile,compile_region):
     return compile_region(gm,list(operands))
 
 
-def calibrate(p,v,w,bias,tolerance,compile_region):
-    from ._resource_benchmark import paired_end_to_end
-    args = (p,v,w) if bias is None else (p,v,w,bias)
-    original = _region(p,v,w,bias,None,compile_region)
+def calibrate(p, v, w, bias, tolerance, compile_region, receipt=None):
+    from ._resource_benchmark import paired_end_to_end, raise_if_device_fault
+    args = (p, v, w) if bias is None else (p, v, w, bias)
+    row = receipt if receipt is not None else {}
+    row.update(stage='baseline_compile', current_tile='original')
+    original = _region(p, v, w, bias, None, compile_region)
+    row['stage'] = 'baseline_run'
     ref, = original(*args)
-    functions={'original':original}
+    reference = ref.cpu()  # Complete this launch before attributing any later failure.
+    functions = {'original': original}
     clusters = torch.cuda.get_device_properties(p.device).multi_processor_count
-    plans = tile_plans(p,v,w,clusters)
+    plans = tile_plans(p, v, w, clusters)
+    row.update(clusters=clusters, plans=plans)
     expanded_valid = False
     for plan in plans:
         if plan.get('reserve') and expanded_valid:
             plan['skipped'] = 'first expanded tile validated'
             continue
-        bm,bn = plan['tile']
+        bm, bn = plan['tile']
         key = f'{bm}x{bn}'
+        row.update(current_tile=key, stage='tile_compile')
         try:
-            call = _region(p,v,w,bias,(bm,bn),compile_region)
+            call = _region(p, v, w, bias, (bm, bn), compile_region)
+            row['stage'] = 'tile_run'
             actual, = call(*args)
-            if actual.stride()!=ref.stride():
+            cpu = actual.cpu()
+            row['stage'] = 'tile_output_check'
+            if actual.stride() != ref.stride():
                 raise ValueError('joint projection changed the output stride')
-            torch.testing.assert_close(actual.cpu(),ref.cpu(),**tolerance,equal_nan=True)
+            torch.testing.assert_close(cpu, reference, **tolerance, equal_nan=True)
             functions[key] = call
+            plan['validated'] = True
             expanded_valid |= plan.get('expanded', False)
-        except Exception as error:
-            plan['error'] = repr(error)
-    samples = paired_end_to_end(functions,args,count=12,warmup=3)
-    times = {key:median(x) for key,x in samples.items()}
-    if not all(math.isfinite(t) and t>0 for t in times.values()):
+        except Exception as exc:
+            plan.update(error=repr(exc), failed_stage=row['stage'])
+            raise_if_device_fault(exc)
+
+    # A broken asynchronous launch must not be charged to the next geometry's
+    # warmup. Complete one geometry's warmup before advancing to the next.
+    for key, call in functions.items():
+        row.update(current_tile=key, stage='tile_warmup')
+        for _ in range(3):
+            call(*args)
+        torch.cuda.synchronize(p.device)
+
+    def before_measure(key):
+        row.update(current_tile=key, stage='tile_timing')
+
+    samples = paired_end_to_end(functions, args, count=12, warmup=0, before_call=before_measure)
+    times = {key: median(x) for key, x in samples.items()}
+    if not all(math.isfinite(t) and t > 0 for t in times.values()):
         raise ValueError('invalid projection region timing')
-    valid = [plan for plan in plans if 'error' not in plan and 'skipped' not in plan]
-    tile = min((z['tile'] for z in valid),key=lambda t:times[f'{t[0]}x{t[1]}'],default=None)
-    return dict(clusters=clusters,plans=plans,median_us=times,samples_us=samples,
-                best_joint=tile,winner=min(times,key=times.get))
+    valid = [plan['tile'] for plan in plans if plan.get('validated')]
+    tile = min(valid, key=lambda t: times[f'{t[0]}x{t[1]}'], default=None)
+    row.update(stage='complete', current_tile=None, median_us=times, samples_us=samples,
+               best_joint=tile, winner=min(times, key=times.get))
+    return row
 
 
 def choose(gm, groups, real_args, tolerance, trials, compile_region):
+    from ._resource_benchmark import raise_if_device_fault
     by_sink = {group.nodes[-1]:group for group in groups.values()}
     operands = {}
     decisions, selected, wins = {}, {}, {}
@@ -347,19 +372,23 @@ def choose(gm, groups, real_args, tolerance, trials, compile_region):
                 key = tuple((t.device,t.dtype,tuple(t.shape),t.stride(),t.storage_offset())
                             for t in (p,v,w,bias) if t is not None)
                 if key not in decisions:
-                    row=dict(operands=[list(t.shape) for t in (p,v,w,bias) if t is not None],sites=[])
-                    try:
-                        row.update(calibrate(p,v,w,bias,tolerance,compile_region))
-                    except Exception as error:
-                        row.update(best_joint=None,error=repr(error))
-                    decisions[key]=row
+                    tensors = [t for t in (p,v,w,bias) if t is not None]
+                    row = dict(operands=[list(t.shape) for t in tensors], strides=[list(t.stride()) for t in tensors],
+                               offsets=[t.storage_offset() for t in tensors], sites=[list(group.nodes)])
                     trials.append(row)
-                row=decisions[key]
-                row['sites'].append(list(group.nodes))
+                    decisions[key] = row
+                    try:
+                        calibrate(p, v, w, bias, tolerance, compile_region, row)
+                    except Exception as exc:
+                        row.update(best_joint=None, error=repr(exc))
+                        raise_if_device_fault(exc)
+                else:
+                    row = decisions[key]
+                    row['sites'].append(list(group.nodes))
                 if row['best_joint'] is not None:
                     selected[group.nodes[0]]=(group,row['best_joint'])
-                    if row['winner']!='original':
-                        wins[group.nodes[0]]=selected[group.nodes[0]]
+                    if row['winner'] != 'original':
+                        wins[group.nodes[0]] = selected[group.nodes[0]]
             return super().run_node(node)
     Measure(gm).run(*real_args)
     return selected,wins

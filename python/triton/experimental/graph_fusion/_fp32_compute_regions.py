@@ -9,6 +9,7 @@ import operator
 import torch
 import torch.nn.functional as F
 from torch import fx
+from torch.utils._pytree import tree_leaves
 
 
 def _value(node):
@@ -25,6 +26,198 @@ _SIGMOID = (torch.sigmoid, torch.ops.aten.sigmoid.default)
 _NORM = (F.layer_norm, torch.ops.aten.layer_norm.default)
 _VIEWS = {'view', 'reshape', 'transpose', 'permute', 'flatten', 'unsqueeze', 'squeeze', 'expand'}
 _CASTS = {'float', 'half', 'to'}
+
+
+def _island_cast(node):
+    """Return the source of a pure dtype-changing cast with default storage semantics."""
+    if not node.args or not isinstance(node.args[0], fx.Node):
+        return None
+    source = node.args[0]
+    if {_dtype(source), _dtype(node)} != {torch.float16, torch.float32}:
+        return None
+    if node.op == 'call_method' and node.target in ('float', 'half'):
+        return source if len(node.args) == 1 and not node.kwargs else None
+    if node.op == 'call_method' and node.target == 'to' or (
+            node.op == 'call_function' and node.target in (
+                torch.ops.aten.to.dtype, torch.ops.aten._to_copy.default,
+                torch.ops.prims.convert_element_type.default)):
+        options = dict(node.kwargs)
+        if len(node.args) == 2 and 'dtype' not in options:
+            dtype = node.args[1]
+        elif len(node.args) == 1:
+            dtype = options.pop('dtype', None)
+        else:
+            return None
+        if (dtype is _dtype(node) and options.pop('copy', False) is False
+                and options.pop('non_blocking', False) is False and not options):
+            return source
+    return None
+
+
+def _island_math(node, reviewed_device):
+    """Classify only pure, fresh results with homogeneous, established arithmetic."""
+    storage = _dtype(node)
+    if storage not in (torch.float16, torch.float32) or node.op not in ('call_function', 'call_method'):
+        return None
+    if ('out' in node.kwargs or node.kwargs.get('inplace', False)
+            or node.target is F.relu and len(node.args) > 1 and node.args[1] is not False):
+        return None
+    operands = [_value(arg) if isinstance(arg, fx.Node) else arg for arg in tree_leaves((node.args, node.kwargs))
+                if isinstance(arg, (fx.Node, torch.Tensor))]
+    if (not operands or any(not isinstance(value, torch.Tensor) or value.dtype != storage
+                            or value.layout != torch.strided or value.device != _value(node).device
+                            for value in operands)):
+        return None
+    # Embedded Tensor literals would need their own explicit ingress. FX
+    # normally lifts these to get_attr, which is handled just like a parameter.
+    if any(isinstance(arg, torch.Tensor) for arg in tree_leaves((node.args, node.kwargs))):
+        return None
+    if _kind(node) == 'compute':
+        if storage == torch.float16:
+            return 'P800_M06' if reviewed_device(_value(node).device) else None
+        return 'explicit_fp32'
+    # Unlike the M06 family, these spellings only qualify when their graph
+    # operands already use FP32. In particular, never promote half ReLU/GELU.
+    aten = torch.ops.aten
+    if node.kwargs.get('rounding_mode') is not None:
+        return None
+    if storage == torch.float32 and (
+            node.op == 'call_function' and node.target in (
+                operator.sub, torch.sub, aten.sub.Tensor, aten.sub.Scalar, F.gelu, aten.gelu.default,
+                torch.relu, F.relu, aten.relu.default, torch.tanh, aten.tanh.default,
+                torch.exp, aten.exp.default, operator.truediv, torch.div, torch.divide,
+                torch.true_divide, aten.div.Tensor, aten.div.Scalar, torch.erf, aten.erf.default,
+                torch.sqrt, aten.sqrt.default, torch.rsqrt, aten.rsqrt.default,
+                torch.sin, aten.sin.default, torch.cos, aten.cos.default)
+            or node.op == 'call_method' and node.target in (
+                'sub', 'relu', 'tanh', 'exp', 'div', 'divide', 'true_divide', 'erf', 'sqrt', 'rsqrt', 'sin', 'cos')):
+        return 'explicit_fp32'
+    return None
+
+
+def propose_fp32_islands(gm, example_inputs=None, *, apply=False):
+    """Propose eliminating FP16 rounding specifically on producer-to-consumer edges.
+
+    The two arithmetic nodes must be linked through only FP16/FP32 storage
+    conversions, with no intervening effect. Views and opaque operators keep
+    their original operands. The resulting graph is a numerical candidate.
+    """
+    from functools import cache
+    from ._p800_arithmetic_runtime import reviewed_runtime
+
+    graph = gm.graph
+    nodes = list(graph.nodes)
+    dtypes = {node: _dtype(node) for node in nodes}
+    sdk = cache(reviewed_runtime)
+
+    @cache
+    def reviewed_device(device):
+        if device.type != 'cuda' or not sdk()['matched']:
+            return False
+        from ._p800_inductor_gelu import _on_p800
+        return _on_p800(device)
+
+    math = {node: _island_math(node, reviewed_device) for node in nodes}
+    casts = {node: _island_cast(node) for node in nodes}
+    epochs = {}
+    epoch = 0
+    for node in nodes:
+        impure = node.op.startswith('call_') and (
+            node.is_impure() or node.target in (F.relu, F.silu) and len(node.args) > 1
+            and node.args[1] is not False)
+        if impure:
+            math[node] = casts[node] = None
+        if impure or not math[node] and not casts[node] and _effect(node):
+            epoch += 1
+        epochs[node] = (epoch, node.meta.get('mutation_region_id'))
+
+    edges = {}
+    adjacency = {}
+    for consumer in nodes:
+        if not math[consumer]:
+            continue
+        for operand in consumer.all_input_nodes:
+            source, path = operand, []
+            while casts[source] is not None:
+                path.append(source)
+                source = casts[source]
+            if (math[source] and epochs[source] == epochs[consumer]
+                    and any(dtypes[n] == torch.float16 for n in (source, *path))):
+                edges[consumer, operand] = (source, path)
+                adjacency.setdefault(consumer, set()).add(source)
+                adjacency.setdefault(source, set()).add(consumer)
+    if not edges:
+        return []
+
+    records = []
+    remaining = set(adjacency)
+    for first in nodes:
+        if first not in remaining:
+            continue
+        group, pending = set(), [first]
+        while pending:
+            current = pending.pop()
+            if current in remaining:
+                remaining.remove(current)
+                group.add(current)
+                pending.extend(adjacency[current])
+        seams = [(source, path, target) for (target, _), (source, path) in edges.items() if target in group]
+        members = group.union(*(path for _, path, _ in seams))
+        records.append(dict(kind='fp32_arithmetic_island', nodes=[n.name for n in nodes if n in members],
+                            compute_nodes=[n.name for n in nodes if n in group],
+                            contracts={n.name: math[n] for n in nodes if n in group},
+                            removed_rounding_edges=[dict(producer=s.name, casts=[n.name for n in reversed(path)],
+                                                         consumer=t.name) for s, path, t in seams]))
+    if not apply:
+        return records
+
+    from ._model_inductor import refresh_graph_metadata
+
+    ingress, exports = {}, {}
+    removable = {cast for _, path in edges.values() for cast in path}
+    for node in nodes:
+        if node not in adjacency:
+            # Keep all observers of the original allocation on the same rounded
+            # tensor, including views that escape, as well as in-place writers.
+            node.args = fx.map_arg(node.args, lambda arg: exports.get(arg, arg))
+            node.kwargs = fx.map_arg(node.kwargs, lambda arg: exports.get(arg, arg))
+            continue
+
+        def wide(arg):
+            link = edges.get((node, arg))
+            if link is not None:
+                return link[0]
+            if casts[arg] is not None and dtypes[arg] == torch.float32 and epochs[arg] == epochs[node]:
+                # Reuse the first widening for pure arithmetic only. Other
+                # consumers/exports keep their original cast and its storage.
+                key = (epochs[node], casts[arg])
+                first = ingress.setdefault(key, arg)
+                if arg is not first:
+                    removable.add(arg)
+                return first
+            if dtypes[arg] != torch.float16:
+                return arg
+            key = (epochs[node], arg)
+            if key not in ingress:
+                with graph.inserting_before(node):
+                    ingress[key] = graph.call_method('float', (exports.get(arg, arg),))
+            return ingress[key]
+
+        node.args = fx.map_arg(node.args, wide)
+        node.kwargs = fx.map_arg(node.kwargs, wide)
+        if dtypes[node] == torch.float16:
+            with graph.inserting_after(node):
+                exports[node] = graph.call_method('half', (node,))
+            removable.add(exports[node])
+    # Only remove our dead conversions. Existing side effects and non-cast
+    # nodes that carry graph or alias contracts retain their original order.
+    for node in reversed(list(graph.nodes)):
+        if node in removable and not node.users:
+            graph.erase_node(node)
+    graph.lint()
+    gm.recompile()
+    refresh_graph_metadata(gm, example_inputs)
+    return records
 
 
 def _scaled_add_args(node):

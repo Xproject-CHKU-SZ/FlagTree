@@ -1,0 +1,969 @@
+{
+  "baseline": "62a0f6c04a956e8a34265c917e42db5358288aa1",
+  "measurement_date": "2026-12-10",
+  "description": "Result figures summarizing archived P800 runs. Original output selections below retain exact stdout, replay arguments and source SHA-256 hashes. Additional test coverage is documented in the matching issue, PR and receipts.",
+  "cases": {
+    "D03": {
+      "image": "D03/D03-results.png",
+      "extracts": [
+        {
+          "label": "Official · cache size after each warmup",
+          "source": "base/D03/probe.json",
+          "source_sha256": "503fd2c5d0f12ed8b324d279ef2c5dc8892af129f22024a9296702e05db9a42c",
+          "argv": [
+            "jq",
+            "-cr",
+            "[.probe[].cache_size]",
+            "base/D03/probe.json"
+          ],
+          "output": "[1,1,1,1,2,3,4,5]"
+        },
+        {
+          "label": "Patched · same sequence of grids",
+          "source": "candidate/D03-detail/probe.json",
+          "source_sha256": "ce700dff252a28ee7e3dd7e4b20213d9dac042caf49420c85f82555736eff62d",
+          "argv": [
+            "jq",
+            "-cr",
+            "[.[].cache_size]",
+            "candidate/D03-detail/probe.json"
+          ],
+          "output": "[1,1,1,1,1,1,1,1]"
+        },
+        {
+          "label": "Patched · additional cache regressions",
+          "source": "candidate/D03-reg/log.txt",
+          "source_sha256": "a19b0a0231054ad5356d73251cbc2a4f0e32d1dc3a3b8a782c56d045060a1637",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "^\\d+ passed in ",
+            "candidate/D03-reg/log.txt"
+          ],
+          "output": "6 passed in 4.25s"
+        }
+      ],
+      "image_sha256": "31c186b350c7ecc279a22fe495b446050d1f08558c36b3718e703b0443783d8c",
+      "image_pixels": [
+        1649,
+        696
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "8 warmups, cache entries",
+            "1, 1, 1, 1, 2, 3, 4, 5",
+            "1, 1, 1, 1, 1, 1, 1, 1"
+          ],
+          [
+            "Additional cache regressions",
+            "—",
+            "6 passed"
+          ]
+        ],
+        "note": "Four tuple warmups, followed by four distinct callbacks returning the same dimensions. The launch and six additional cache regressions passed."
+      }
+    },
+    "U24": {
+      "image": "U24/U24-results.png",
+      "extracts": [
+        {
+          "label": "Paired measurements · [official, patched]",
+          "source": "coverage/U24/candidate/results.json",
+          "source_sha256": "cb85aaec231b3d190e3a0bd6d5c03715b0d39b8ce667c76654ee48739914c091",
+          "argv": [
+            "jq",
+            "-cr",
+            ".paired|{n,median_us,pairs_faster,max_abs_vs_eager}",
+            "coverage/U24/candidate/results.json"
+          ],
+          "output": "{\"n\":4194304,\"median_us\":[15581.657409667969,797.4759936332703],\"pairs_faster\":20,\"max_abs_vs_eager\":[4.76837158203125E-7,4.76837158203125E-7]}"
+        },
+        {
+          "label": "Official · classification errors and maximum finite error in ULPs",
+          "source": "coverage/U24/base/results.json",
+          "source_sha256": "d82d19bd5529451712f45ab532d855d7bcee81a488073b2dce3328627e2ad186",
+          "argv": [
+            "jq",
+            "-cr",
+            ".exp2 | {n,classification,max_ulp}",
+            "coverage/U24/base/results.json"
+          ],
+          "output": "{\"n\":589848,\"classification\":9218,\"max_ulp\":1}"
+        },
+        {
+          "label": "Patched · same FP32 inputs and FP64 reference",
+          "source": "coverage/U24/candidate/results.json",
+          "source_sha256": "cb85aaec231b3d190e3a0bd6d5c03715b0d39b8ce667c76654ee48739914c091",
+          "argv": [
+            "jq",
+            "-cr",
+            ".exp2 | {n,classification,max_ulp}",
+            "coverage/U24/candidate/results.json"
+          ],
+          "output": "{\"n\":589848,\"classification\":0,\"max_ulp\":1}"
+        }
+      ],
+      "image_sha256": "75153e03065e2bfa92b1b976abbbe1a6bd134f99f47b416dddb198d4f4c5aec4",
+      "image_pixels": [
+        1649,
+        845
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "SiLU median, 20 paired rounds",
+            "15.582 ms",
+            "0.797 ms"
+          ],
+          [
+            "Maximum absolute error vs P800 eager SiLU",
+            "4.7684e-7",
+            "4.7684e-7"
+          ],
+          [
+            "exp2 classification mismatches / 589,848",
+            "9,218",
+            "0"
+          ],
+          [
+            "Maximum finite FP32 ULP distance",
+            "1",
+            "1"
+          ]
+        ],
+        "note": "4,194,304 FP32 SiLU inputs, 20 alternating device-event pairs on one card. exp2 classification and finite ULP checks use 589,848 separate inputs."
+      }
+    },
+    "M139": {
+      "image": "M139/M139-results.png",
+      "extracts": [
+        {
+          "label": "Paired measurements · [official, patched], microseconds",
+          "source": "base/M139-pair/probe.json",
+          "source_sha256": "a32b9b237e94294550206fb4feafa9cec50bc31eca0c666d92b9ab65fd17216c",
+          "argv": [
+            "jq",
+            "-cr",
+            "{n,paired_rounds,median_us,candidate_faster_pairs,max_abs_vs_cpu_fp64}",
+            "base/M139-pair/probe.json"
+          ],
+          "output": "{\"n\":65536,\"paired_rounds\":20,\"median_us\":[324.75100457668304,278.60699594020844],\"candidate_faster_pairs\":20,\"max_abs_vs_cpu_fp64\":[3.028216855049948E-7,4.4879681755649603E-7]}"
+        },
+        {
+          "label": "Official · special-value regression",
+          "source": "base/M139/log.txt",
+          "source_sha256": "59267e107f87a71781eb7a787c75034e60c8687ca9c050fe4cbbbde8403fbff1",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "^\\d+ failed in ",
+            "base/M139/log.txt"
+          ],
+          "output": "1 failed in 3.62s"
+        },
+        {
+          "label": "Patched · special-value regression",
+          "source": "candidate/M139/log.txt",
+          "source_sha256": "ef305d1aea37d97835af7e32f2d8b736c69b414049470c5048d108dff94ee78a",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "^\\d+ passed in ",
+            "candidate/M139/log.txt"
+          ],
+          "output": "1 passed in 3.61s"
+        }
+      ],
+      "image_sha256": "13d9e13234f7fbe1e7e06ba4a5f45354a771f9d0be651eb959c539655c5fed78",
+      "image_pixels": [
+        1649,
+        770
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "Scalar-erf median, 20 paired rounds",
+            "324.75 µs",
+            "278.61 µs"
+          ],
+          [
+            "Maximum absolute error vs CPU FP64",
+            "3.0282e-7",
+            "4.4880e-7"
+          ],
+          [
+            "Special-value and signed-zero regression",
+            "1 failed",
+            "1 passed"
+          ]
+        ],
+        "note": "65,536 identical scalar inputs and 20 alternating device-event pairs. The patched library was faster in all 20 pairs. The edge-test absolute tolerance is 6e-7."
+      }
+    },
+    "U05": {
+      "image": "U05/U05-results.png",
+      "extracts": [
+        {
+          "label": "Coverage per path",
+          "source": "coverage/U05/summary.json",
+          "source_sha256": "a3c979fef282d61d7b61985c4e30a788d73455cc771f6fa55ec6ffba20f56cb3",
+          "argv": [
+            "jq",
+            "-cr",
+            "{sample_size_per_route,n_cases,tiny_bitwise_count_per_route,saturation_count_per_route}",
+            "coverage/U05/summary.json"
+          ],
+          "output": "{\"sample_size_per_route\":91136,\"n_cases\":4,\"tiny_bitwise_count_per_route\":10415,\"saturation_count_per_route\":28648}"
+        },
+        {
+          "label": "Official · expanded accuracy and bitwise tests",
+          "source": "coverage/U05/official/pytest.log",
+          "source_sha256": "760ba72fc9d4d14ae086e6d9af920efbf65a1e191dcb8cd1e27ff68ae49702e7",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "^[0-9]+ (failed|passed).* in ",
+            "coverage/U05/official/pytest.log"
+          ],
+          "output": "4 failed in 1.94s"
+        },
+        {
+          "label": "Patched · same expanded tests",
+          "source": "coverage/U05/fixed/pytest.log",
+          "source_sha256": "688996788b6dc9e79cfdfa8c74730c3bac3f9d5b1e6676f403ec0cad636f181b",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "^[0-9]+ (failed|passed).* in ",
+            "coverage/U05/fixed/pytest.log"
+          ],
+          "output": "4 passed in 1.95s"
+        }
+      ],
+      "image_sha256": "d927739db0c8eb7983ae1175447731c7d4c4e148c2953352a8ddbb70dab9cbe5",
+      "image_pixels": [
+        1649,
+        696
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "Original strict suite, four paths",
+            "1/4 passed",
+            "4/4 passed"
+          ],
+          [
+            "Expanded suite, four paths",
+            "0/4 passed",
+            "4/4 passed"
+          ]
+        ],
+        "note": "Four regular/TLE and default/forced-scalar routes, each with 91,136 inputs. Tiny results are checked bitwise, saturated results exactly, and NaNs by class."
+      }
+    },
+    "F17": {
+      "image": "F17/F17-results.png",
+      "extracts": [
+        {
+          "label": "Official · input, actual and expected arrays",
+          "source": "base/F17/log.txt",
+          "source_sha256": "6102f34c8de9efd110924a7049eb48a4672ee190101a5e232fd73c8fc0833557",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "^x, actual, expected:",
+            "base/F17/log.txt"
+          ],
+          "output": "x, actual, expected: [-3.0, -1.0, 0.0, 1.0, 3.0] [0.049787070602178574, 0.3678794503211975, 1.0, 2.7182817459106445, 20.08553695678711] [0.125, 0.5, 1.0, 2.0, 8.0]"
+        },
+        {
+          "label": "Patched · same arrays",
+          "source": "candidate/F17/log.txt",
+          "source_sha256": "9a9e61c1f7bf2be98129a483d8b02dd63c86d8d6ef27a0b11e4640ef5b7b64df",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "^x, actual, expected:",
+            "candidate/F17/log.txt"
+          ],
+          "output": "x, actual, expected: [-3.0, -1.0, 0.0, 1.0, 3.0] [0.125, 0.5, 1.0, 2.0, 8.0] [0.125, 0.5, 1.0, 2.0, 8.0]"
+        },
+        {
+          "label": "Patched · block sizes 256 and 8192",
+          "source": "candidate/F17-reg/log.txt",
+          "source_sha256": "37cd3c9e96a5a2da3aa2f3df97af6980e914fff0e21417ecc40e88133585be9b",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "^[0-9]+ passed in ",
+            "candidate/F17-reg/log.txt"
+          ],
+          "output": "2 passed in 3.37s"
+        }
+      ],
+      "image_sha256": "3b37df0532ffcbd80784dc34c557d887fe353a8bef8fe155f98f37faaba190ed",
+      "image_pixels": [
+        1649,
+        696
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "exp2(3.0)",
+            "20.085537",
+            "8.0"
+          ],
+          [
+            "Block-size regressions, 256 and 8192",
+            "0/2 passed",
+            "2/2 passed"
+          ]
+        ],
+        "note": "The same input 3.0 returned e^3 on the official build. Both block-size regressions compiled on each build and checked the numerical result."
+      }
+    },
+    "U12": {
+      "image": "U12/U12-results.png",
+      "extracts": [
+        {
+          "label": "Official · explicit SM86 and native KL3",
+          "source": "base/U12/probe.json",
+          "source_sha256": "01a7e006d9c418b8b3373237fa9084b4a101f970f0f94852bee458f09cd4dc46",
+          "argv": [
+            "jq",
+            "-cr",
+            ".probe[] | {requested,result:(if .error then (.error|capture(\"(?<m>unable to get target for [^,]+)\").m) else .sum end)}",
+            "base/U12/probe.json"
+          ],
+          "output": "{\"requested\":\"GPUTarget(backend='cuda', arch=86, warp_size=32)\",\"result\":\"unable to get target for 'xpu86-baidu-none-gnu'\"}\n{\"requested\":\"GPUTarget(backend='cuda', arch=3, warp_size=1)\",\"result\":561.0}"
+        },
+        {
+          "label": "Patched · resolved targets and device results",
+          "source": "candidate/U12/probe.json",
+          "source_sha256": "ae62f584d79d7e5de6d33c4f8249abd61acb3ab717abc55aed526ee26ea20005",
+          "argv": [
+            "jq",
+            "-cr",
+            ".probe[] | {requested,resolved,sum}",
+            "candidate/U12/probe.json"
+          ],
+          "output": "{\"requested\":\"GPUTarget(backend='cuda', arch=86, warp_size=32)\",\"resolved\":\"GPUTarget(backend='cuda', arch=3, warp_size=1)\",\"sum\":561.0}\n{\"requested\":\"GPUTarget(backend='cuda', arch=3, warp_size=1)\",\"resolved\":\"GPUTarget(backend='cuda', arch=3, warp_size=1)\",\"sum\":561.0}"
+        }
+      ],
+      "image_sha256": "6c8b016810b6c7c74b03877840bae34c6ca5714687283ab2b82469b8b0319c6d",
+      "image_pixels": [
+        1649,
+        696
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "Explicit SM86 compatibility target",
+            "Unsupported xpu86 target",
+            "Sum = 561"
+          ],
+          [
+            "Native KL3 target",
+            "Sum = 561",
+            "Sum = 561"
+          ]
+        ],
+        "note": "The same kernel sums integers 1 through 33. Both requested targets resolve to the active KL3 device after the change."
+      }
+    },
+    "U13": {
+      "image": "U13/U13-results.png",
+      "extracts": [
+        {
+          "label": "Official · first conversion diagnostic",
+          "source": "base/U13/log.txt",
+          "source_sha256": "fe8fec2675eab5c93cc27d8118c37e05fc7f32223b74f47c4ad0e07c908a971f",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "-o",
+            "failed to legalize operation 'tt.make_tensor_descriptor'",
+            "base/U13/log.txt"
+          ],
+          "output": "failed to legalize operation 'tt.make_tensor_descriptor'",
+          "distinct_lines": true
+        },
+        {
+          "label": "Official · device test",
+          "source": "base/U13/probe.json",
+          "source_sha256": "a3caa31ad3a155bf06ee2b7a7488b58db775f042ca77218ca92bf1ecd2b5fd46",
+          "argv": [
+            "jq",
+            "-cr",
+            ".probe.tests[]|{test:(.name|split(\"/\")[-1]),result}",
+            "base/U13/probe.json"
+          ],
+          "output": "{\"test\":\"regression.py::test_pitched_in_kernel_descriptor\",\"result\":\"failed\"}"
+        },
+        {
+          "label": "Patched · same device test",
+          "source": "candidate/U13/probe.json",
+          "source_sha256": "647e097d8ad5d5778786007806e902bb7edaa2f56430085b8d0bc7adb8e735ae",
+          "argv": [
+            "jq",
+            "-cr",
+            ".probe.tests[]|{test:(.name|split(\"/\")[-1]),result}",
+            "candidate/U13/probe.json"
+          ],
+          "output": "{\"test\":\"regression.py::test_pitched_in_kernel_descriptor\",\"result\":\"passed\"}"
+        }
+      ],
+      "image_sha256": "3597cb475ece3527f7a8e6421b4dad2a0730c2a3dfcf4e3fcea3e71e5d60f7ad",
+      "image_pixels": [
+        1649,
+        696
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "Pitched 15 × 128 BF16 copy",
+            "Descriptor conversion failed",
+            "Bitwise match"
+          ],
+          [
+            "Sentinels outside destination",
+            "Kernel not launched",
+            "All intact"
+          ]
+        ],
+        "note": "Source pitch 144, destination pitch 160, nonzero column offsets. The output rectangle is 15 by 128 BF16 elements."
+      }
+    },
+    "U27a": {
+      "image": "U27a/U27a-results.png",
+      "extracts": [
+        {
+          "label": "Official · row-sum checks",
+          "source": "base/U27a/probe.json",
+          "source_sha256": "544857f4e8f5f09189e3a221b7a415e1dcac635022824ebaa68227d053951504",
+          "argv": [
+            "jq",
+            "-cr",
+            ".probe|{cases:length,correct:map(select(.bad==0))|length,failed:map(select(has(\"error\"))|{cols,stages})}",
+            "base/U27a/probe.json"
+          ],
+          "output": "{\"cases\":6,\"correct\":5,\"failed\":[{\"cols\":8,\"stages\":3}]}"
+        },
+        {
+          "label": "Patched · row sums and three-stage results",
+          "source": "candidate/U27a/probe.json",
+          "source_sha256": "fd9796c7feab5532d7bebd63f8c12fef9d9ed90b2322da7e30b69665568e91c7",
+          "argv": [
+            "jq",
+            "-cr",
+            ".probe|{cases:length,correct:map(select(.bad==0))|length,three_stage:map(select(.stages==3)|{cols,bad,first,expected})}",
+            "candidate/U27a/probe.json"
+          ],
+          "output": "{\"cases\":6,\"correct\":6,\"three_stage\":[{\"cols\":8,\"bad\":0,\"first\":765.0,\"expected\":765.0},{\"cols\":16,\"bad\":0,\"first\":765.0,\"expected\":765.0}]}"
+        }
+      ],
+      "image_sha256": "6cc93389c75f7469736ce4a8823e2e12c8b07b9db99486d8932d94a6ab48ac8e",
+      "image_pixels": [
+        1649,
+        696
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "32 bytes/core, three stages",
+            "Pointer address-space error",
+            "64/64 row sums correct"
+          ],
+          [
+            "Other five configurations",
+            "All correct",
+            "All correct"
+          ]
+        ],
+        "note": "Same 64 by 256 FP32 input, 32/64 bytes per core, one/two/three stages. Each successful configuration checks all 64 row sums."
+      }
+    },
+    "M09": {
+      "image": "M09/M09-results.png",
+      "extracts": [
+        {
+          "label": "Official · short and long entry names",
+          "source": "base/M09-detail/probe.json",
+          "source_sha256": "85912dc8ea2f1bdefa146addf92112cdfd06f64f7568e8cbe56b2d37e0222d87",
+          "argv": [
+            "jq",
+            "-cr",
+            ".[]|{length,result:(if has(\"mismatches\") then {mismatches} elif .errno then {errno} else (.error|capture(\"(?<message>File name too long)\")) end)}",
+            "base/M09-detail/probe.json"
+          ],
+          "output": "{\"length\":12,\"result\":{\"mismatches\":0}}\n{\"length\":228,\"result\":{\"message\":\"File name too long\"}}\n{\"length\":287,\"result\":{\"errno\":36}}"
+        },
+        {
+          "label": "Patched · successfully launched entries",
+          "source": "candidate/M09-detail/probe.json",
+          "source_sha256": "b1295d8b5ce06d7bb8f68e1209fbd87817e024c6b4a26920062f849f9ebf0690",
+          "argv": [
+            "jq",
+            "-cr",
+            ".[]|{length,mismatches}",
+            "candidate/M09-detail/probe.json"
+          ],
+          "output": "{\"length\":12,\"mismatches\":0}\n{\"length\":228,\"mismatches\":0}\n{\"length\":287,\"mismatches\":0}"
+        }
+      ],
+      "image_sha256": "20a98e7caaddb42ac0b68d1ffa580509151988fcc0cdff8e6293fb7955058741",
+      "image_pixels": [
+        1649,
+        805
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "12-character entry",
+            "128/128 correct",
+            "128/128 correct"
+          ],
+          [
+            "228-character entry",
+            "ELF filename too long",
+            "128/128 correct"
+          ],
+          [
+            "287-character entry",
+            "Assembly-cache errno 36",
+            "128/128 correct"
+          ]
+        ],
+        "note": "The same add-one kernel, renamed before compilation. The two long entry symbols are shortened to 128 bytes and remain distinct."
+      }
+    },
+    "U20": {
+      "image": "U20/U20-results.png",
+      "extracts": [
+        {
+          "label": "Original tutorial formula · identity and random affine",
+          "source": "base/U20/probe.json",
+          "source_sha256": "d0068dce7693584660fe4d7b4472c1fec0e5d4290c6f8da65580b6a7b43ffb6d",
+          "argv": [
+            "jq",
+            "-cr",
+            ".probe.original[]|{affine,bad,max_abs}",
+            "base/U20/probe.json"
+          ],
+          "output": "{\"affine\":false,\"bad\":191,\"max_abs\":0.00034528095003727444}\n{\"affine\":true,\"bad\":0,\"max_abs\":0.00011064082361303407}"
+        },
+        {
+          "label": "Centered formula · same two inputs and parameters",
+          "source": "base/U20/probe.json",
+          "source_sha256": "d0068dce7693584660fe4d7b4472c1fec0e5d4290c6f8da65580b6a7b43ffb6d",
+          "argv": [
+            "jq",
+            "-cr",
+            ".probe.centered[]|{affine,bad,max_abs}",
+            "base/U20/probe.json"
+          ],
+          "output": "{\"affine\":false,\"bad\":0,\"max_abs\":0.0000012440719006079348}\n{\"affine\":true,\"bad\":0,\"max_abs\":2.1498329394464832E-7}"
+        }
+      ],
+      "image_sha256": "9dd003589d5a86d72fe073b6a48fb29597e37b6beae1c6ab7de3e97fca96cc21",
+      "image_pixels": [
+        1649,
+        662
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "Identity affine, outputs outside tolerance",
+            "191 / 524,288",
+            "0 / 524,288"
+          ],
+          [
+            "Random affine, outputs outside tolerance",
+            "0",
+            "0"
+          ]
+        ],
+        "note": "Same 512 by 1,024 FP32 input, epsilon 0.001 and affine parameters. Compare with CPU FP64 using atol = rtol = 3e-4."
+      }
+    },
+    "U26e": {
+      "image": "U26e/U26e-results.png",
+      "extracts": [
+        {
+          "label": "Official · unchanged input IR fails verification",
+          "source": "coverage/U26e/ordinary-axis0/baseline/results.json",
+          "source_sha256": "fa3f5e7673b7c1dd92a034fa6d7dc65640dc53ea20d3ef78f63ee810c925b5d4",
+          "argv": [
+            "jq",
+            "-cr",
+            ".cases[]|select(.r==8 and .c==1024 and .mode==2 and has(\"error\"))|(.error|capture(\"(?<text>'triton_xpu.convert_layout' op [^\\n]+)\").text)",
+            "coverage/U26e/ordinary-axis0/baseline/results.json"
+          ],
+          "output": "'triton_xpu.convert_layout' op requires the same shape for all operands and results"
+        },
+        {
+          "label": "Patched · exact comparisons on cards 4 and 6",
+          "source": "coverage/U26e/ordinary-axis0/card-comparison/summary.json",
+          "source_sha256": "717387281f343653f314cb2c2f5db1796a62dac5507fd7ed3773c4ff49254304",
+          "argv": [
+            "jq",
+            "-cr",
+            ".cards|to_entries[]|select(.key==\"4\" or .key==\"6\")|{card:.key, outputs:.value.results.ordinary_8x1024.outputs, wrong_vs_cpu_fp64:.value.results.ordinary_8x1024.wrong_vs_cpu_fp64, wrong_vs_p800_eager_fp32:.value.results.ordinary_8x1024.wrong_vs_p800_eager_fp32}",
+            "coverage/U26e/ordinary-axis0/card-comparison/summary.json"
+          ],
+          "output": "{\"card\":\"4\",\"outputs\":131072,\"wrong_vs_cpu_fp64\":0,\"wrong_vs_p800_eager_fp32\":0}\n{\"card\":\"6\",\"outputs\":131072,\"wrong_vs_cpu_fp64\":0,\"wrong_vs_p800_eager_fp32\":0}"
+        },
+        {
+          "label": "Card 6 · original test order and empty cache",
+          "source": "coverage/U26e/ordinary-axis0/card-comparison/card6-suite/pytest.log",
+          "source_sha256": "30d06eb1c52877fe955ae340ea343f467492d53e1c0c14927f85e2984e04b222",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "^144 passed in ",
+            "coverage/U26e/ordinary-axis0/card-comparison/card6-suite/pytest.log"
+          ],
+          "output": "144 passed in 50.48s"
+        }
+      ],
+      "image_sha256": "c8a86d55e7639659502335c14ffefc720c1b483bf3b4b22bcbfe30b4581d011f",
+      "image_pixels": [
+        1649,
+        845
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "Ordinary FP32 8 × 1,024 column reduction",
+            "Compile failure",
+            "131,072 / 131,072 exact"
+          ],
+          [
+            "Ordinary numerical cases",
+            "6/48 passed",
+            "48/48 passed"
+          ],
+          [
+            "TLE numerical cases",
+            "21/90 passed",
+            "90/90 passed"
+          ],
+          [
+            "Cold-cache full suite on card 6",
+            "—",
+            "144 passed in 50.48 s"
+          ]
+        ],
+        "note": "Cards 4 and 6 replayed the same binary and input. All 131,072 column sums on each card exactly matched CPU FP64 and eager FP32. Guards and inputs survived."
+      }
+    },
+    "U14": {
+      "image": "U14/U14-results.png",
+      "extracts": [
+        {
+          "label": "Official · original shape",
+          "source": "coverage/U14/final/summary.json",
+          "source_sha256": "9af2664e7a33b8fd54bd0be07a1b27ae67ff2067e4f5ffb65e32ef839b3ce061",
+          "argv": [
+            "jq",
+            "-cr",
+            "{baseline_card,baseline_passed}",
+            "coverage/U14/final/summary.json"
+          ],
+          "output": "{\"baseline_card\":5,\"baseline_passed\":\"1/4 (original shape and seed)\"}"
+        },
+        {
+          "label": "Patched · numerical and guard checks",
+          "source": "coverage/U14/final/summary.json",
+          "source_sha256": "9af2664e7a33b8fd54bd0be07a1b27ae67ff2067e4f5ffb65e32ef839b3ce061",
+          "argv": [
+            "jq",
+            "-cr",
+            "{candidate_card,positive_cases,tested_outputs,violating_elements,max_abs,all_guards_intact,all_inputs_intact}",
+            "coverage/U14/final/summary.json"
+          ],
+          "output": "{\"candidate_card\":6,\"positive_cases\":8,\"tested_outputs\":327680,\"violating_elements\":0,\"max_abs\":0.03125,\"all_guards_intact\":true,\"all_inputs_intact\":true}"
+        },
+        {
+          "label": "Operator tolerance and compile-time checks",
+          "source": "coverage/U14/final/summary.json",
+          "source_sha256": "9af2664e7a33b8fd54bd0be07a1b27ae67ff2067e4f5ffb65e32ef839b3ce061",
+          "argv": [
+            "jq",
+            "-cr",
+            "{atol,rtol,gate_controls:(.gate_controls|length)}",
+            "coverage/U14/final/summary.json"
+          ],
+          "output": "{\"atol\":0.03,\"rtol\":0.003,\"gate_controls\":11}"
+        }
+      ],
+      "image_sha256": "d86a5b9f0db2a96dc12956f1f2627bedaefe8fd9d7705ec5eb0f8d6b5b2d6165",
+      "image_pixels": [
+        1649,
+        845
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "Original 64 × 1,024 shape",
+            "1/4 combinations passed",
+            "4/4 passed"
+          ],
+          [
+            "Two shapes combined",
+            "—",
+            "8/8 passed"
+          ],
+          [
+            "Outputs outside the stated BF16 tolerance",
+            "—",
+            "0 / 327,680"
+          ],
+          [
+            "Input and output guards",
+            "—",
+            "All intact"
+          ]
+        ],
+        "note": "Official original shape on card 5. Patched two-shape matrix on card 6. All outputs satisfy abs(actual-ref) <= 0.03 + 0.003*abs(ref), with maximum absolute difference 0.03125."
+      }
+    },
+    "U26b": {
+      "image": "U26b/U26b-results.png",
+      "extracts": [
+        {
+          "label": "Official · original reduction inputs",
+          "source": "coverage/U26b/base/results.json",
+          "source_sha256": "653a084fc38b5d2a0a7ccf547b0a512bd96eb42a95213bea11a86f376c9af8e0",
+          "argv": [
+            "jq",
+            "-cr",
+            "{cases:length,compile_errors:map(select(has(\"error\")))|length,first_diagnostic:([.[]|select(has(\"error\"))][0].error|capture(\"(?<text>op failed to verify that mask type matches ptr type)\").text)}",
+            "coverage/U26b/base/results.json"
+          ],
+          "output": "{\"cases\":8,\"compile_errors\":4,\"first_diagnostic\":\"op failed to verify that mask type matches ptr type\"}"
+        },
+        {
+          "label": "Patched · original reduction inputs",
+          "source": "coverage/U26b/candidate/results.json",
+          "source_sha256": "936a72d9e2bfe8efe6bb0a0819cf6db85b943f562f8c41ed102e542c8ebb9ee8",
+          "argv": [
+            "jq",
+            "-cr",
+            "{cases:length,zero_bad_rows:map(select(.bad==0))|length}",
+            "coverage/U26b/candidate/results.json"
+          ],
+          "output": "{\"cases\":8,\"zero_bad_rows\":8}"
+        },
+        {
+          "label": "Patched · 12 elementwise cases and one archived-reduction test",
+          "source": "coverage/U26b/candidate/pytest.log",
+          "source_sha256": "d7bed4b035976a7df499c8948aa40ed8ce0dcda0a078ccba53c8b97b2c1178ae",
+          "argv": [
+            "rg",
+            "--no-filename",
+            "--color",
+            "never",
+            "^[0-9]+ passed in ",
+            "coverage/U26b/candidate/pytest.log"
+          ],
+          "output": "13 passed in 31.34s"
+        }
+      ],
+      "image_sha256": "849e6da797113f92192bc8c8389cabd58ad02847af9f44f28bae89d3c834fefb",
+      "image_pixels": [
+        1649,
+        770
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "Eight original reduction configurations",
+            "4 compile failures",
+            "8/8 with zero wrong rows"
+          ],
+          [
+            "Elementwise masks and fallback values",
+            "—",
+            "12/12 passed"
+          ],
+          [
+            "Combined pytest run",
+            "—",
+            "13 passed"
+          ]
+        ],
+        "note": "FP16/BF16, all-true/all-false, partial and alternating masks, row/column combinations, nonzero fallback and output guards. All addresses are inside the allocated tile."
+      }
+    },
+    "U26c": {
+      "image": "U26c/U26c-results.png",
+      "extracts": [
+        {
+          "label": "Official · wrong row counts and elementwise tile checks",
+          "source": "coverage/U26c/card4/summary.json",
+          "source_sha256": "e27ae3342caabb05e9e6f088924b51fa39cb39fb68d743ae6c1b8233444e4767",
+          "argv": [
+            "jq",
+            "-cr",
+            ".runs.official|{wrong_rows,tile_passes,tiles,out_of_bounds_guard_mismatches}",
+            "coverage/U26c/card4/summary.json"
+          ],
+          "output": "{\"wrong_rows\":{\"float16\":600,\"bfloat16\":600},\"tile_passes\":7,\"tiles\":29,\"out_of_bounds_guard_mismatches\":0}"
+        },
+        {
+          "label": "Patched · same inputs, padding modes and guards",
+          "source": "coverage/U26c/card4/summary.json",
+          "source_sha256": "e27ae3342caabb05e9e6f088924b51fa39cb39fb68d743ae6c1b8233444e4767",
+          "argv": [
+            "jq",
+            "-cr",
+            ".runs.fixed|{wrong_rows,tile_passes,tiles,out_of_bounds_guard_mismatches}",
+            "coverage/U26c/card4/summary.json"
+          ],
+          "output": "{\"wrong_rows\":{\"float16\":0,\"bfloat16\":0},\"tile_passes\":29,\"tiles\":29,\"out_of_bounds_guard_mismatches\":0}"
+        }
+      ],
+      "image_sha256": "3eeeb25f22e9a072d62e4845a60ef118381affc8d7374bc6fb1cfa5ef6836f9f",
+      "image_pixels": [
+        1649,
+        920
+      ],
+      "presentation": {
+        "kind": "table summarizing recorded test output",
+        "headers": [
+          "Test",
+          "Official base",
+          "With this patch"
+        ],
+        "rows": [
+          [
+            "FP16 incorrect rows / 600",
+            "600",
+            "0"
+          ],
+          [
+            "BF16 incorrect rows / 600",
+            "600",
+            "0"
+          ],
+          [
+            "First row sum, expected 122,994",
+            "125,949",
+            "122,994"
+          ],
+          [
+            "Full, partial and empty tile checks",
+            "7/29 passed",
+            "29/29 passed"
+          ],
+          [
+            "Output guard mismatches",
+            "0",
+            "0"
+          ]
+        ],
+        "note": "Independent card-4 replay at 600 by 40,999 for FP16 and BF16. Padding tests include full/partial/empty tiles, zero/NaN fill and explicitly waited asynchronous copies."
+      }
+    }
+  }
+}

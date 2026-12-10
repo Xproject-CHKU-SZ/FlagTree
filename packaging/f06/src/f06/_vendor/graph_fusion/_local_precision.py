@@ -387,6 +387,39 @@ def discover_local_precision_profiles(space, *, output_template, validation_inpu
                  source='original_dtype_with_local_source_bindings')]
 
 
+def compile_source_local_candidate(model, prepare, source_model, source_prepare, inputs, *,
+                                   output_template, reference, tolerance, record, audit):
+    """Recover accuracy on a replay-safe original-dtype graph using frozen checkpoint values."""
+    from ._model_pipeline import compile_pipeline
+    from ._model_precision import compare_model_outputs
+    if type(model) is not type(source_model) or model is source_model:
+        raise ValueError('Local precision requires matching independent model structures')
+    examples = [((inputs,), {})]
+    source = _state(source_model)
+    space = LocalPrecisionSpace(model, source_tensors=source, prepare=prepare, source_prepare=source_prepare,
+                                validation_inputs=examples, record=record)
+    scores = {}
+    def validate(name, output, args, kwargs):
+        rows = []
+        try:
+            compare_model_outputs(output, reference, tolerance, output_template=output_template,
+                                  records=rows, uncast_reference=True)
+        finally:
+            scores[name] = (sum(not r['passed'] for r in rows),
+                            sum(r.get('elements_outside_uncast_tolerance', 0) for r in rows),
+                            sum(r.get('max_finite_absolute_error', 0.) for r in rows))
+    profiles = discover_local_precision_profiles(space, output_template=output_template,
+        validation_inputs=examples, validate=validate, score=scores.__getitem__, record=record, max_trials=96)
+    if not profiles:
+        return None
+    candidate = space.build(profiles[0]['selected'])
+    return compile_pipeline(candidate, prepare=source_prepare, output_template=output_template,
+                            tolerance=tolerance, environment_key='p800-source-local-precision',
+                            precision_policy='preserve_operator', resource_policy='cluster',
+                            precision_options=dict(linear_schedule='native', weight_layout='auto', pointwise_policy='generated',
+                                                   require_compiled=True), audit=audit)
+
+
 def refine_local_precision_profiles(space, seed, *, output_template, validation_inputs,
                                     validate, score, record, max_trials=64, progress=None):
     """Restore smaller native regions, retaining one failed screen for compilation.

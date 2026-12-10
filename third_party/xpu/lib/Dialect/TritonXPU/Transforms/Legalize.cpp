@@ -443,6 +443,20 @@ struct TritonXPULegalizePass
   void runOnOperation() override {
     mlir::MLIRContext *context = &getContext();
     mlir::ModuleOp m = getOperation();
+    // M31: a length-one range is a constant, not a varying axis. Folding
+    // before chain classification prevents a shared singleton index from being
+    // assigned the width of an unrelated broadcast/reduction axis. Preserve
+    // its declared shape, encoding and (possibly nonzero) start value.
+    m.walk([&](triton::MakeRangeOp range) {
+      if (range.getEnd() - range.getStart() != 1)
+        return;
+      OpBuilder builder(range);
+      auto value = DenseElementsAttr::get(
+          range.getType(), builder.getI32IntegerAttr(range.getStart()));
+      auto constant = builder.create<arith::ConstantOp>(range.getLoc(), value);
+      range.replaceAllUsesWith(constant.getResult());
+      range.erase();
+    });
     llvm::SmallVector<llvm::SetVector<Operation *>> sortedOpTrees;
     llvm::SetVector<Operation *> visitedOps;
     llvm::SmallVector<llvm::SetVector<Operation *>> allOpTrees;

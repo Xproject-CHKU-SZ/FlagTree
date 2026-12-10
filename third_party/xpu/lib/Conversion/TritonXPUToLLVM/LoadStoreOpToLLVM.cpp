@@ -762,11 +762,17 @@ struct LoadStoreConversionBase {
                            triton::xpu::GM2LMOp op, ArrayRef<Value> gm,
                            ArrayRef<Value> lm, unsigned bytes) const {
     auto ptr = op.getPtr().getDefiningOp<triton::AddPtrOp>();
-    int64_t width = op.getRowLen();
+    int64_t rowLen = op.getRowLen();
     if (!ptr || !op.getBufPtr() ||
         !op.getBufPtr().getDefiningOp<triton::xpu::AllocaOp>() ||
-        op.getAtomicSim() || width < 2 || !llvm::isPowerOf2_64(width) ||
-        gm.size() % width || lm.size() < gm.size())
+        op.getAtomicSim() || rowLen < 2 || gm.size() < 2 ||
+        lm.size() < gm.size())
+      return false;
+    // Prove the actual transfer span. A short packet aligned to its own
+    // width stays within a longer periodic row when it divides the period.
+    // A packet containing several rows still requires one DMA per row.
+    unsigned width = std::min<uint64_t>(rowLen, gm.size());
+    if (!llvm::isPowerOf2_64(width) || rowLen % width || gm.size() % width)
       return false;
     auto base = ptr.getPtr().getDefiningOp<triton::SplatOp>();
     auto ty = dyn_cast<RankedTensorType>(ptr.getOffset().getType());

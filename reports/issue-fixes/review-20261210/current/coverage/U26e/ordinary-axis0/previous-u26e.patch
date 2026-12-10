@@ -1,0 +1,608 @@
+diff --git a/third_party/xpu/lib/Analysis/TileAnalysis.cpp b/third_party/xpu/lib/Analysis/TileAnalysis.cpp
+--- a/third_party/xpu/lib/Analysis/TileAnalysis.cpp
++++ b/third_party/xpu/lib/Analysis/TileAnalysis.cpp
+@@ -223,26 +223,25 @@
+ //===----------------------------------------------------------------------===//
+ 
+ bool vectorFitsRoot(Type rootOpTy) {
+-  // A TLE store root arrives unencoded (see `withTLEDefaultEncoding`); both
+-  // questions below -- the per-core count and `sizePerCore[0]` -- need an
+-  // encoding to read, and the cast on the next line is unconditional.
+   rootOpTy = withTLEDefaultEncoding(rootOpTy);
+-  auto rowsPerCore = 1;
+-  if (auto rootOpTensorTy = mlir::dyn_cast<RankedTensorType>(rootOpTy)) {
+-    auto rank = rootOpTensorTy.getShape().size();
+-    if (rank > 1) {
+-      rowsPerCore = mlir::cast<triton::xpu::ClusterLayoutAttr>(
+-                        rootOpTensorTy.getEncoding())
+-                        .getSizePerCore()[0];
+-    }
+-  }
+-
+-  unsigned numElems = getTotalElemsPerThread(rootOpTy) / rowsPerCore;
+-  Type vecTy = getElementTypeOrSelf(rootOpTy);
+-  Type elemTy = getElementTypeOrSelf(vecTy);
+-  auto vectorWidth = getVectorWidth(elemTy);
+-  return numElems >= vectorWidth && numElems % vectorWidth == 0 &&
+-         vectorizedTyValid(elemTy);
++  Type elemTy = getElementTypeOrSelf(getElementTypeOrSelf(rootOpTy));
++  unsigned width = getVectorWidth(elemTy);
++  unsigned columns = getTotalElemsPerThread(rootOpTy);
++  if (auto tensor = dyn_cast<RankedTensorType>(rootOpTy)) {
++    if (tensor.getRank() > 1) {
++      auto layout = dyn_cast<ClusterLayoutAttr>(tensor.getEncoding());
++      if (!layout)
++        return false;
++      // Vectors pack the last dimension. Additional rows do not supply
++      // contiguous columns, even if the total per-core count fits a vector.
++      columns = getElemsPerThread(layout, tensor.getShape(),
++                                  tensor.getElementType()).back();
++      unsigned span = layout.getSizePerCore().back();
++      if (span < width || span % width != 0)
++        return false;
++    }
++  }
++  return vectorizedTyValid(elemTy) && columns >= width && columns % width == 0;
+ }
+ 
+ bool vectorFitsScanOperand(triton::xpu::ScanOp scanOp, Type operandTy) {
+@@ -271,6 +270,10 @@
+   auto axis = redOp.getAxis();
+ 
+   if (auto operandTensorTy = dyn_cast<RankedTensorType>(operandTy)) {
++    // The lowering horizontally combines vector lanes. For a reduction on
++    // another axis those lanes are distinct output columns.
++    if (axis != operandTensorTy.getRank() - 1)
++      return false;
+     auto operandShape = operandTensorTy.getShape();
+     numElems = operandShape[axis];
+   }
+diff --git a/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp b/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
+--- a/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
++++ b/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
+@@ -1058,6 +1058,28 @@
+     if (failed(applyPartialConversion(mod, target, std::move(patterns))))
+       return signalPassFailure();
+ 
++    if (tle) {
++      auto stampDefaultLayout = [&](Operation *op, triton::gpu::MemDescType ty) {
++        if (ty.getShape().size() != 2 || op->hasAttr("xpu.tile_layout"))
++          return;
++        // Fallback compute is distributed by column. Use the same ownership
++        // for DMA and memory sizing. A later tiling pass can replace the stamp.
++        op->setAttr("xpu.tile_layout", triton::xpu::getDefaultClusterEncoding(
++            context, ty.getShape(), buffer_size, core_num));
++      };
++      mod.walk([&](triton::gpu::LocalAllocOp op) {
++        stampDefaultLayout(op, op.getType());
++      });
++      mod.walk([&](triton::xpu::TLECopyGlobalToLocalOp op) {
++        stampDefaultLayout(op, cast<triton::gpu::MemDescType>(
++                                   op.getDstBuffer().getType()));
++      });
++      mod.walk([&](triton::xpu::TLECopyLocalToGlobalOp op) {
++        stampDefaultLayout(op, cast<triton::gpu::MemDescType>(
++                                   op.getSrcBuffer().getType()));
++      });
++    }
++
+     // update layouts
+     //  broadcast src => multicast, dst => broadcasted
+     // if (failed(target.refineLayouts(mod, numWarps)))
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -4028,7 +4028,8 @@
+     }
+ 
+     auto lmPtrTy = LLVM::LLVMPointerType::get(ctx, 0);
+-    auto lmBuf = allocate(lmPtrTy, llvmElemTy, i32_val(allocNumElems));
++    auto lmBuf = allocate(lmPtrTy, llvmElemTy, i32_val(allocNumElems),
++                          /*alignment=*/64);
+ 
+     // For TLE, we store the base pointer as the lowered result.
+     // The memdesc type will be converted to a struct containing the base ptr.
+@@ -4333,7 +4334,7 @@
+                            triton::xpu::ClusterLayoutAttr layout,
+                            ArrayRef<int64_t> bufShape, Value tileOriginElem64,
+                            ArrayRef<Value> descStrides, ValueRange offsets,
+-                           ValueRange realShapes, Value coreId) {
++                           ValueRange realShapes, Value coreId, bool isRead) {
+   unsigned rank = bufShape.size();
+   bool hasRealShape = (!realShapes.empty() && realShapes.size() == rank);
+   auto sizePerCore = layout.getSizePerCore();
+@@ -4388,10 +4389,23 @@
+       delinearizeRT(rewriter, loc, groupId, groupsPerCluster, order);
+   SmallVector<Value> coordRT(rank);
+   Value threadBase64 = i64_val(0);
++  Value ownsTile;
+   for (unsigned d = 0; d < rank; ++d) {
+     coordRT[d] =
+         add(mul(groupCoord[d], i32_val(sizePerCore[d] * coresPerGroup[d])),
+             mul(coreCoordInGroup[d], i32_val(sizePerCore[d])));
++    if (sizePerCore[d] * coresPerGroup[d] * groupsPerCluster[d] >
++        static_cast<unsigned>(bufShape[d])) {
++      // A register layout repeats logical coordinates on replica cores.
++      // Replicas load the same values; only the canonical owner may store.
++      Value extent = i32_val(bufShape[d]);
++      if (isRead)
++        coordRT[d] = urem(coordRT[d], extent);
++      else {
++        Value owner = icmp_ult(coordRT[d], extent);
++        ownsTile = ownsTile ? and_(ownsTile, owner) : owner;
++      }
++    }
+     Value stride = (d < descStrides.size()) ? descStrides[d] : i64_val(1);
+     threadBase64 = add(threadBase64, mul(sext(i64_ty, coordRT[d]), stride));
+   }
+@@ -4401,9 +4415,13 @@
+       enumerateSlotCoords(layout, bufShape);
+   if (coords.empty())
+     return {};
+-  return coalesceRuns(rewriter, loc, coords, rank, tileOriginElem64,
+-                      threadBase64, coordRT, descStrides, offsets, realShapes,
+-                      hasRealShape);
++  auto segments = coalesceRuns(rewriter, loc, coords, rank, tileOriginElem64,
++                               threadBase64, coordRT, descStrides, offsets,
++                               realShapes, hasRealShape);
++  if (ownsTile)
++    for (auto &seg : segments)
++      seg.validCount = select(ownsTile, seg.validCount, i32_val(0));
++  return segments;
+ }
+ 
+ // ---- Legacy flat row-major cut (used when NO xpu.tile_layout is stamped).
+@@ -4626,7 +4644,7 @@
+         tileLayout
+             ? planTileSegmentsFromLayout(rewriter, loc, tileLayout, bufShape,
+                                          tileOriginElem64, descStrides, offsets,
+-                                         shapesG2L, coreId)
++                                         shapesG2L, coreId, /*isRead=*/true)
+             : planTileSegmentsLegacy(rewriter, loc, bufShape, offsets,
+                                      shapesG2L, coreCoord, coreBase,
+                                      gmElemOffset, elemsPerCore, tileElems);
+@@ -4794,7 +4812,7 @@
+         tileLayout
+             ? planTileSegmentsFromLayout(rewriter, loc, tileLayout, bufShape,
+                                          tileOriginElem64, descStrides, offsets,
+-                                         shapesL2G, coreId)
++                                         shapesL2G, coreId, /*isRead=*/false)
+             : planTileSegmentsLegacy(rewriter, loc, bufShape, offsets,
+                                      shapesL2G, coreCoord, coreBase,
+                                      gmElemOffset, elemsPerCore, tileElems);
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/MakeRangeOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/MakeRangeOpToLLVM.cpp
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/MakeRangeOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/MakeRangeOpToLLVM.cpp
+@@ -455,6 +455,25 @@
+   inline SmallVector<SmallVector<Value>>
+   emitIndices(Location loc, RewriterBase &rewriter, Attribute layout,
+               RankedTensorType type) const {
++    if (auto slice = dyn_cast<triton::gpu::SliceEncodingAttr>(layout)) {
++      auto parent = dyn_cast<triton::xpu::ClusterLayoutAttr>(slice.getParent());
++      if (!parent || parent.getOrder().size() != 2 || type.getRank() != 1)
++        return {};
++      unsigned axis = 1 - slice.getDim();
++      unsigned extent = type.getShape()[0];
++      unsigned block = std::min<unsigned>(parent.getSizePerCore()[axis], extent);
++      unsigned tile = block * parent.getCoresPerGroup()[axis] *
++                      parent.getGroupsPerCluster()[axis];
++      unsigned count = triton::gpu::getTotalElemsPerThread(type);
++      Value base = mlir::LLVM::XPU::getClusterLayoutAxisBase(
++          rewriter, loc, parent, axis, block);
++      SmallVector<SmallVector<Value>> indices;
++      for (unsigned n = 0; n < count; ++n) {
++        Value index = add(base, i32_val((n / block) * tile + n % block));
++        indices.push_back({urem(index, i32_val(extent))});
++      }
++      return indices;
++    }
+     auto clusterLayout = mlir::cast<triton::xpu::ClusterLayoutAttr>(layout);
+     auto shape = type.getShape();
+     unsigned rank = shape.size();
+@@ -530,6 +549,8 @@
+     Value start = createIndexAttrConstant(rewriter, loc, elemTy, _start);
+ 
+     auto idxs = emitIndices(loc, rewriter, layout, ty);
++    if (idxs.empty())
++      return rewriter.notifyMatchFailure(op, "unsupported index layout");
+ 
+     unsigned elems = idxs.size();
+     SmallVector<Value> retVals(elems);
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/RematerializeIndex.h b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/RematerializeIndex.h
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/RematerializeIndex.h
+@@ -0,0 +1,238 @@
++// Rebuild side-effect-free integer index arithmetic in the layout that
++// consumes it. A different core can own a logical coordinate after a
++// convert_layout, so repeating the old register slots can change its value.
++#pragma once
++#include "mlir/Dialect/Arith/IR/Arith.h"
++#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
++#include "mlir/IR/IRMapping.h"
++#include "mlir/Interfaces/FunctionInterfaces.h"
++#include "mlir/Interfaces/SideEffectInterfaces.h"
++#include "llvm/ADT/DenseSet.h"
++
++namespace {
++using namespace mlir;
++
++static bool uniformIndexScalar(Value value, DenseSet<Value> &seen);
++
++static bool uniformIndexControl(Block *block, DenseSet<Value> &seen,
++                                DenseSet<Block *> &blocks) {
++  if (!blocks.insert(block).second)
++    return true;
++  if (isa<FunctionOpInterface>(block->getParentOp()) && block->isEntryBlock())
++    return true;
++  if (block->hasNoPredecessors())
++    return false;
++  for (Block *pred : block->getPredecessors()) {
++    Operation *term = pred->getTerminator();
++    if (auto branch = dyn_cast<cf::CondBranchOp>(term)) {
++      if (!uniformIndexScalar(branch.getCondition(), seen))
++        return false;
++    } else if (!isa<cf::BranchOp>(term)) {
++      return false;
++    }
++    if (!uniformIndexControl(pred, seen, blocks))
++      return false;
++  }
++  return true;
++}
++
++static bool uniformIndexScalar(Value value, DenseSet<Value> &seen) {
++  if (isa<ShapedType>(value.getType()))
++    return false;
++  if (!seen.insert(value).second)
++    return true; // Inspect every non-cyclic incoming dependency below.
++  if (auto arg = dyn_cast<BlockArgument>(value)) {
++    Block *block = arg.getOwner();
++    if (auto function = dyn_cast<FunctionOpInterface>(block->getParentOp()))
++      if (block->isEntryBlock())
++        return SymbolTable::getSymbolVisibility(function) ==
++               SymbolTable::Visibility::Public;
++    if (block->hasNoPredecessors())
++      return false;
++    // Uniform incoming values do not imply a uniform phi when the cores
++    // choose different incoming edges. Inspect the controlling CFG too.
++    DenseSet<Block *> blocks;
++    if (!uniformIndexControl(block, seen, blocks))
++      return false;
++    for (Block *pred : block->getPredecessors()) {
++      Operation *term = pred->getTerminator();
++      if (auto branch = dyn_cast<cf::BranchOp>(term)) {
++        if (!uniformIndexScalar(branch.getDestOperands()[arg.getArgNumber()], seen))
++          return false;
++      } else if (auto branch = dyn_cast<cf::CondBranchOp>(term)) {
++        if (!uniformIndexScalar(branch.getCondition(), seen))
++          return false;
++        if (branch.getTrueDest() == block &&
++            !uniformIndexScalar(branch.getTrueDestOperands()[arg.getArgNumber()], seen))
++          return false;
++        if (branch.getFalseDest() == block &&
++            !uniformIndexScalar(branch.getFalseDestOperands()[arg.getArgNumber()], seen))
++          return false;
++      } else {
++        return false;
++      }
++    }
++    return true;
++  }
++  Operation *def = value.getDefiningOp();
++  if (!def || def->getNumRegions())
++    return false;
++  StringRef name = def->getName().getStringRef();
++  if (name == "tt.get_program_id" || name == "tt.get_num_programs" ||
++      name == "triton_xpu.get_cluster_id" ||
++      name == "triton_xpu.get_num_cluster")
++    return true;
++  if (auto load = dyn_cast<triton::LoadOp>(def)) {
++    auto pointer = dyn_cast<triton::PointerType>(load.getPtr().getType());
++    if (!pointer || pointer.getAddressSpace() != 1 || load.getIsVolatile())
++      return false;
++    // Reuse the existing SSA load result; never duplicate or move the read.
++    // Only a common GM address, mask and fallback under uniform control can
++    // supply the same scalar to every core. Equal LM addresses are private.
++    DenseSet<Block *> blocks;
++    return uniformIndexControl(def->getBlock(), seen, blocks) &&
++           llvm::all_of(def->getOperands(), [&](Value input) {
++             return uniformIndexScalar(input, seen);
++           });
++  }
++  if ((def->getName().getDialectNamespace() != "arith" &&
++       !isa<triton::AddPtrOp>(def)) || !isMemoryEffectFree(def))
++    return false;
++  return llvm::all_of(def->getOperands(), [&](Value operand) {
++    return uniformIndexScalar(operand, seen);
++  });
++}
++
++class IndexRematerializer {
++  OpBuilder builder;
++  SmallVector<Operation *> created;
++  DenseMap<std::pair<Value, Type>, Value> memo;
++
++  Value clone(Operation *def, RankedTensorType want, ValueRange operands) {
++    IRMapping mapping;
++    for (auto [old, replacement] : llvm::zip(def->getOperands(), operands))
++      mapping.map(old, replacement);
++    Operation *copy = builder.clone(*def, mapping);
++    copy->getResult(0).setType(want);
++    if (auto constant = dyn_cast<arith::ConstantOp>(copy)) {
++      auto attr = cast<DenseElementsAttr>(constant.getValue());
++      constant.setValueAttr(DenseElementsAttr::get(want, attr.getSplatValue<Attribute>()));
++    }
++    created.push_back(copy);
++    return copy->getResult(0);
++  }
++
++  Value build(Value value, RankedTensorType want) {
++    auto type = dyn_cast<RankedTensorType>(value.getType());
++    if (!type || type.getShape() != want.getShape() ||
++        type.getElementType() != want.getElementType() ||
++        !isa<IntegerType>(type.getElementType()))
++      return {};
++    auto key = std::make_pair(value, Type(want));
++    if (Value cached = memo.lookup(key))
++      return cached;
++    Operation *def = value.getDefiningOp();
++    if (!def || def->getNumResults() != 1 || def->getNumRegions() ||
++        !isMemoryEffectFree(def))
++      return {};
++    SmallVector<Value> operands;
++    if (auto cvt = dyn_cast<triton::xpu::ConvertLayoutOp>(def)) {
++      return build(cvt.getSrc(), want);
++    } else if (auto constant = dyn_cast<arith::ConstantOp>(def)) {
++      auto attr = dyn_cast<DenseElementsAttr>(constant.getValue());
++      if (!attr || !attr.isSplat())
++        return {};
++    } else if (isa<triton::MakeRangeOp>(def)) {
++      auto layout = want.getEncoding();
++      if (auto slice = dyn_cast_or_null<triton::gpu::SliceEncodingAttr>(layout))
++        layout = slice.getParent();
++      if (!isa_and_nonnull<triton::xpu::ClusterLayoutAttr>(layout))
++        return {};
++    } else if (auto splat = dyn_cast<triton::SplatOp>(def)) {
++      DenseSet<Value> seen;
++      if (!uniformIndexScalar(splat.getSrc(), seen))
++        return {};
++      operands.push_back(splat.getSrc());
++    } else if (auto expand = dyn_cast<triton::ExpandDimsOp>(def)) {
++      auto parent = dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(want.getEncoding());
++      if (!parent)
++        return {};
++      auto source = cast<RankedTensorType>(expand.getSrc().getType());
++      auto slice = triton::gpu::SliceEncodingAttr::get(
++          builder.getContext(), expand.getAxis(),
++          cast<triton::gpu::DistributedEncodingTrait>(Attribute(parent)));
++      Value input = build(expand.getSrc(), RankedTensorType::get(
++          source.getShape(), source.getElementType(), slice));
++      if (!input)
++        return {};
++      operands.push_back(input);
++    } else if (isa<triton::BroadcastOp, triton::xpu::BroadcastOp>(def)) {
++      auto parent = dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(want.getEncoding());
++      if (!parent)
++        return {};
++      auto source = cast<RankedTensorType>(def->getOperand(0).getType());
++      if (source.getRank() != want.getRank())
++        return {};
++      auto spc = llvm::to_vector(parent.getSizePerCore());
++      for (unsigned dim = 0; dim < spc.size(); ++dim)
++        spc[dim] = std::min<int64_t>(spc[dim], source.getShape()[dim]);
++      auto layout = triton::xpu::ClusterLayoutAttr::get(builder.getContext(), spc,
++          parent.getCoresPerGroup(), parent.getGroupsPerCluster(), parent.getOrder());
++      Value input = build(def->getOperand(0), RankedTensorType::get(
++          source.getShape(), source.getElementType(), layout));
++      if (!input)
++        return {};
++      operands.push_back(input);
++    } else if (def->getName().getDialectNamespace() == "arith" &&
++               def->hasTrait<OpTrait::Elementwise>()) {
++      for (Value input : def->getOperands()) {
++        if (auto inputType = dyn_cast<RankedTensorType>(input.getType())) {
++          if (inputType.getShape() != want.getShape())
++            return {};
++          input = build(input, RankedTensorType::get(inputType.getShape(),
++              inputType.getElementType(), want.getEncoding()));
++          if (!input)
++            return {};
++        } else {
++          DenseSet<Value> seen;
++          if (!uniformIndexScalar(input, seen))
++            return {};
++        }
++        operands.push_back(input);
++      }
++    } else {
++      return {};
++    }
++    Value result = clone(def, want, operands);
++    memo[key] = result;
++    return result;
++  }
++
++public:
++  explicit IndexRematerializer(Operation *before) : builder(before) {}
++
++  Value run(Value source, RankedTensorType want) {
++    Value result = build(source, want);
++    if (!result)
++      for (Operation *op : llvm::reverse(created))
++        op->erase();
++    return result;
++  }
++};
++
++static void rematerializeIndexConversions(triton::FuncOp function) {
++  SmallVector<triton::xpu::ConvertLayoutOp> conversions;
++  function.walk([&](triton::xpu::ConvertLayoutOp op) { conversions.push_back(op); });
++  for (auto op : conversions) {
++    auto want = dyn_cast<RankedTensorType>(op.getType());
++    if (!want || !isa<IntegerType>(want.getElementType()) ||
++        !want.getEncoding() || want == op.getSrc().getType())
++      continue;
++    IndexRematerializer rematerializer(op);
++    if (Value replacement = rematerializer.run(op.getSrc(), want)) {
++      op.replaceAllUsesWith(replacement);
++      op.erase();
++    }
++  }
++}
++} // namespace
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp
+@@ -9,6 +9,7 @@
+ #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+ #include "triton/Conversion/TritonXPUToLLVM/FlagCxOpToLLVM/FlagCxOpToLLVM.h"
+ #include "PatternTritonXPUOpToLLVM.h"
++#include "RematerializeIndex.h"
+ 
+ // #include "triton/Conversion/TritonGPUToLLVM/TypeConverter.h"
+ 
+@@ -64,6 +65,19 @@
+   void runOnOperation() override {
+     MLIRContext *context = &getContext();
+     ModuleOp mod = getOperation();
++    // A non-last-axis TLE reduction uses the default column distribution.
++    // Reconstruct pure integer indices at layout changes in its kernel.
++    mod.walk([&](triton::FuncOp func) {
++      bool localTile = false, columnReduce = false;
++      func.walk([&](triton::xpu::TLELocalPtrOp) { localTile = true; });
++      func.walk([&](triton::xpu::ReduceOp op) {
++        auto tensor = dyn_cast<RankedTensorType>(op.getSrcs()[0].getType());
++        if (tensor && tensor.getRank() == 2 && op.getAxis() == 0)
++          columnReduce = true;
++      });
++      if (localTile && columnReduce)
++        rematerializeIndexConversions(func);
++    });
+ 
+     // XPU has no warp concept, but upstream conversion patterns
+     // (e.g. for llvm.mlir.addressof / shared memory base) call
+diff --git a/third_party/xpu/test/test_tle_axis_reduction.py b/third_party/xpu/test/test_tle_axis_reduction.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/test/test_tle_axis_reduction.py
+@@ -0,0 +1,119 @@
++"""KL3 TLE reductions must read the logical rows and columns of a DMA tile."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++import triton.experimental.tle.language as tle
++from triton.tools.tensor_descriptor import TensorDescriptor
++
++
++@triton.jit
++def _reduce_tile(desc, output, ROWS: tl.constexpr, COLS: tl.constexpr,
++                 AXIS: tl.constexpr, USE_MAX: tl.constexpr):
++    pid = tl.program_id(0)
++    buf = tle.gpu.alloc([ROWS, COLS], desc.dtype, scope=tle.gpu.lmem)
++    rows = tl.broadcast_to(tl.arange(0, ROWS)[:, None], (ROWS, COLS))
++    cols = tl.broadcast_to(tl.arange(0, COLS)[None, :], (ROWS, COLS))
++    ptr = tle.gpu.local_ptr(buf, (rows, cols))
++    tle.gpu.copy(desc, buf, [ROWS, COLS], [pid * ROWS, 0])
++    values = tl.load(ptr).to(tl.float32)
++    if USE_MAX:
++        reduced = tl.max(values, AXIS)
++    else:
++        reduced = tl.sum(values, AXIS)
++    if AXIS == 0:
++        tl.store(output + pid * COLS + tl.arange(0, COLS), reduced)
++    else:
++        tl.store(output + pid * ROWS + tl.arange(0, ROWS), reduced)
++
++
++def check_tile(rows, cols, axis, dtype, use_max):
++    # Integer-valued, non-uniform data gives an exact FP32 reference for all
++    # three storage formats. Row and column permutations change the result.
++    blocks = 3
++    x = torch.arange(blocks * rows * cols).reshape(blocks * rows, cols)
++    host = ((x * 31 + x // cols * 17 + x // 13) % 241 - 120).to(dtype)
++    ref = host.float().reshape(blocks, rows, cols)
++    ref = (ref.amax(dim=axis + 1) if use_max else ref.sum(dim=axis + 1)).flatten()
++    inp = host.cuda()
++    desc = TensorDescriptor.from_tensor(inp, [rows, cols])
++    guard = 128
++    output = torch.full((ref.numel() + 2 * guard,), -12345., device="cuda")
++    _reduce_tile[(blocks,)](desc, output[guard:], rows, cols, axis, use_max,
++                            num_warps=4, num_stages=1)
++    got = output.cpu()
++    return {"errors": int((got[guard:-guard] != ref).sum()),
++            "guards": int((got[:guard] != -12345).sum() + (got[-guard:] != -12345).sum()),
++            "input_errors": int((inp.cpu() != host).sum()),
++            "numel": ref.numel(), "first": got[guard].item(), "expected_first": ref[0].item()}
++
++
++@pytest.mark.parametrize("shape", [(8, 32), (8, 64), (8, 128), (32, 128), (8, 1024), (32, 1024)])
++@pytest.mark.parametrize("axis", [0, 1])
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
++@pytest.mark.parametrize("use_max", [False, True])
++def test_tle_axis_reduction(shape, axis, dtype, use_max):
++    target = triton.runtime.driver.active.get_current_target()
++    if target.arch != 3 or target.warp_size != 1:
++        pytest.skip("requires KL3")
++    result = check_tile(*shape, axis, dtype, use_max)
++    assert result["errors"] == result["guards"] == result["input_errors"] == 0, result
++
++
++@triton.jit
++def _copy_and_reduce(src, dst, output, ROWS: tl.constexpr, COLS: tl.constexpr,
++                     OFFSET: tl.constexpr, INDEX_ONLY: tl.constexpr):
++    pid = tl.program_id(0)
++    buf = tle.gpu.alloc([ROWS, COLS], src.dtype, scope=tle.gpu.lmem)
++    r = tl.broadcast_to(tl.arange(0, ROWS)[:, None], (ROWS, COLS))
++    c = tl.broadcast_to(tl.arange(0, COLS)[None, :], (ROWS, COLS))
++    ptr = tle.gpu.local_ptr(buf, (r, c))
++    if INDEX_ONLY:
++        vals = (r * 7 + c % 17 + pid).to(tl.float32)
++        tl.store(ptr, vals.to(src.dtype))
++    else:
++        tle.gpu.copy(src, buf, [ROWS, COLS], [pid * ROWS, OFFSET])
++    vals = tl.load(ptr).to(tl.float32) + 3
++    tl.store(ptr, vals.to(src.dtype))
++    tle.gpu.copy(buf, dst, [ROWS, COLS], [pid * ROWS, OFFSET])
++    tl.store(output + pid * COLS + tl.arange(0, COLS), tl.sum(vals, 0))
++
++
++def check_copy(rows, cols, dtype, indexed):
++    blocks, offset = 3, 16
++    pitch = cols + 2 * offset
++    shape = (blocks * rows, pitch)
++    ix = torch.arange(blocks * rows * pitch).reshape(shape)
++    host = ((ix * 31 + ix // pitch * 17 + ix // 13) % 181 - 90).to(dtype)
++    inp = host.cuda()
++    zeros = torch.full_like(host, -412)
++    dst = zeros.cuda()
++    descs = [TensorDescriptor.from_tensor(buf, [rows, cols]) for buf in (inp, dst)]
++    out = torch.full((blocks * cols + 2 * cols,), -12345., device="cuda")
++    _copy_and_reduce[(blocks,)](*descs, out[cols:], rows, cols, offset, indexed,
++                                num_warps=4, num_stages=1)
++    ref = host[:, offset:offset + cols].float().reshape(blocks, rows, cols)
++    if indexed:
++        p = torch.arange(blocks)[:, None, None]
++        r = torch.arange(rows)[None, :, None]
++        c = torch.arange(cols)[None, None, :]
++        ref = (r * 7 + c % 17 + p).to(dtype).float()
++    ref = ref + 3
++    want_dst = zeros.clone()
++    want_dst[:, offset:offset + cols] = ref.reshape(-1, cols).to(dtype)
++    got = out.cpu()
++    return {"errors": int((got[cols:-cols] != ref.sum(1).flatten()).sum()),
++            "copy_errors": int((dst.cpu() != want_dst).sum()),
++            "guards": int((got[:cols] != -12345).sum() + (got[-cols:] != -12345).sum()),
++            "input_errors": int((inp.cpu() != host).sum())}
++
++
++@pytest.mark.parametrize("shape", [(8, 32), (8, 128), (32, 128)])
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("indexed", [False, True])
++def test_tle_pitched_column_reduction(shape, dtype, indexed):
++    target = triton.runtime.driver.active.get_current_target()
++    if target.arch != 3 or target.warp_size != 1:
++        pytest.skip("requires KL3")
++    result = check_copy(*shape, dtype, indexed)
++    assert not any(result.values()), result

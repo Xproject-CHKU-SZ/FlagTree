@@ -189,23 +189,35 @@ def _shifted_unmasked_rows(src, dst, delta, WIDTH: tl.constexpr, BLOCK: tl.const
     tl.store(dst + tl.program_id(0) * BLOCK + tl.arange(0, BLOCK), tl.load(src + offset))
 
 
-def test_unmasked_rows_signed_and_wrapping_indices():
-    width, block, center = 32, 32768, 256
-    host = torch.arange(2 * center, dtype=torch.float32)
+@pytest.mark.parametrize("width,block,dtype", [
+    (32, 32768, torch.float32),    # A packet spans multiple rows.
+    (1024, 8192, torch.float16),  # A row spans multiple packets.
+    (384, 8192, torch.float32),   # A non-power-of-two row admits 128-lane packets.
+])
+def test_unmasked_rows_signed_and_wrapping_indices(width, block, dtype):
+    import re
+
+    center = 8 * width
+    host = (torch.arange(2 * center) % 1021).to(dtype)
     src = host.cuda()
     base = torch.arange(block, dtype=torch.int32)
-    for shift in (0, 1, -1, -width, 2**31 - width):
+    for shift in (0, 1, width - 1, -1, -width, 2**31 - width, 2**31 - 19):
         delta = torch.tensor(shift, device='cuda', dtype=torch.int32)
-        dst = torch.full((block + 2,), -1., device='cuda')
-        _shifted_unmasked_rows[(1,)](src[center:], dst[1:], delta, width, block,
-                                     num_warps=4, num_stages=1, is_sdnn=False,
-                                     buffer_size_limit=1024)
+        dst = torch.full((block + 2,), -1., dtype=dtype, device='cuda')
+        kernel = _shifted_unmasked_rows[(1,)](src[center:], dst[1:], delta, width, block,
+                                              num_warps=4, num_stages=1, is_sdnn=False,
+                                              buffer_size_limit=1024)
         i = base + shift
         rows = torch.fmod(torch.div(i, width, rounding_mode='trunc'), 4)
         expected = host[center + rows * (2 * width) + torch.fmod(i, width)]
         got = dst.cpu()
         assert torch.equal(got[1:-1], expected)
         assert got[0] == got[-1] == -1
+    if width > block // 64:
+        # A single guarded packet and the exact fallback loop. The old
+        # subrow lowering expanded all 128 addresses and comparisons.
+        llvm = kernel.asm['llir']
+        assert len(re.findall(r'icmp (?:eq|ne) i64', llvm)) < block // 64 - 1
 
 
 @triton.jit

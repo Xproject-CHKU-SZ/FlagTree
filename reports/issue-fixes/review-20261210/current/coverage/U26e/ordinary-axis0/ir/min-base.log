@@ -1,0 +1,45 @@
+minimal.mlir:21:18: error: 'triton_xpu.convert_layout' op requires the same shape for all operands and results
+      %columns = triton_xpu.convert_layout %sum : tensor<1024xf32, #ttg.slice<{dim = 0, parent = #cluster1}>> -> tensor<1024xf32, #cluster>
+                 ^
+#cluster = #triton_xpu.cluster<{sizePerCore = [16], coresPerGroup = [64], groupsPerCluster = [1], order = [0]}>
+#cluster1 = #triton_xpu.cluster<{sizePerCore = [1, 16], coresPerGroup = [1, 64], groupsPerCluster = [1, 1], order = [0, 1]}>
+module attributes {triton_xpu.target = "xpu:3", "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 64 : i32} {
+  tt.func public @axis_zero_tile() {
+    %0 = "triton_xpu.alloca"() <{size = 1024 : si64}> : () -> tensor<1024x!tt.ptr<f32, 0>, #cluster>
+    %1 = "triton_xpu.alloca"() <{size = 1024 : si64}> : () -> tensor<1x1024x!tt.ptr<f32, 0>, #cluster1>
+    %cst = arith.constant dense<1.000000e+00> : tensor<1x1024xf32, #cluster1>
+    "triton_xpu.store"(%1, %cst) <{bf16Tofp32Unordered = false, dtype = 0 : i32, operandSegmentSizes = array<i32: 1, 1, 0, 0>, syncMode = 1 : i32, tensorColSize = -1 : si32}> : (tensor<1x1024x!tt.ptr<f32, 0>, #cluster1>, tensor<1x1024xf32, #cluster1>) -> ()
+    %c0 = arith.constant 0 : index
+    %c8 = arith.constant 8 : index
+    %c1 = arith.constant 1 : index
+    scf.for %arg0 = %c0 to %c8 step %c1 {
+      %2 = arith.index_cast %arg0 : index to i32
+      %3 = "triton_xpu.load"(%1) <{SVOpt = false, bf16Tofp32Unordered = false, isDiscrete = false, operandSegmentSizes = array<i32: 1, 0, 0, 0>, stride = 1 : si32, syncMode = 1 : i32, tensorColSize = -1 : si32}> : (tensor<1x1024x!tt.ptr<f32, 0>, #cluster1>) -> tensor<1x1024xf32, #cluster1>
+      %4 = "triton_xpu.reduce"(%3, %2) <{axis = 0 : i32, loopNum = 8 : i32}> ({
+      ^bb0(%arg1: f32, %arg2: f32):
+        %6 = arith.addf %arg1, %arg2 : f32
+        triton_xpu.reduce.return %6 : f32
+      }) : (tensor<1x1024xf32, #cluster1>, i32) -> tensor<1024xf32, #ttg.slice<{dim = 0, parent = #cluster1}>>
+      %5 = triton_xpu.convert_layout %4 : tensor<1024xf32, #ttg.slice<{dim = 0, parent = #cluster1}>> -> tensor<1024xf32, #cluster>
+      "triton_xpu.store"(%0, %5) <{bf16Tofp32Unordered = false, dtype = 0 : i32, operandSegmentSizes = array<i32: 1, 1, 0, 0>, syncMode = 1 : i32, tensorColSize = -1 : si32}> : (tensor<1024x!tt.ptr<f32, 0>, #cluster>, tensor<1024xf32, #cluster>) -> ()
+    }
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(tritonxpu-unroll-control{budget-tiling=true core-num=64 is-use-mask-zero=false lm-buflen=128 open-decision-entry=false pin-unroll-num=0 unroll-num=2 vrf-budget=24})",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+minimal.mlir:4:1: error: Failures have been detected while processing an MLIR pass pipeline
+module attributes {triton_xpu.target = "xpu:3", "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 64 : i32} {
+^
+minimal.mlir:4:1: note: Pipeline failed while executing [`TritonXPUUnrollControl` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+PassManager::run failed: loc("minimal.mlir":21:18): 'triton_xpu.convert_layout' op requires the same shape for all operands and results
+loc("minimal.mlir":4:1): Failures have been detected while processing an MLIR pass pipeline
+  note: Pipeline failed while executing [`TritonXPUUnrollControl` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`

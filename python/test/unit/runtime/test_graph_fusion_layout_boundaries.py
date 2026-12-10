@@ -76,6 +76,75 @@ class LayoutBoundaryTests(unittest.TestCase):
         self.assertEqual(set(excluded), {first})
         self.assertTrue(all(set(group) == {second} for group in proposals.values()))
 
+    def test_composition_keeps_distinct_layouts_on_two_uneven_subgraphs(self):
+        def two(p, v, w, b, p2, v2, w2, b2):
+            return projection(p, v, w, b), projection(p2, v2, w2, b2)
+
+        shapes = self.shapes + [(2, 3, 7, 11), (2, 3, 11, 16), (13, 48), (13,)]
+        graph, examples = observe(two, shapes)
+        p1, p2 = candidates.layout.discover(graph.graph)
+        observed = {p: dict(product=p, decision='explicit') for p in (p1, p2)}
+        sites, _ = candidates.discover(graph, examples, (candidates.COMPOSE,), observed)
+        self.assertEqual(set(sites[candidates.COMPOSE]), {p1, p2})
+
+        def layout_trials(gm, sites, args, tolerance, rows, compile_region):
+            for site, values in sites.items():
+                rows.append(dict(sites=[site], orders={'direct': values.orders[0]},
+                                 median_us={'original': 30, 'direct': 20 if site == p1 else 35}))
+            return {}, {}, {}
+
+        def tile_trials(gm, sites, args, tolerance, rows, compile_region):
+            for site, group in sites.items():
+                rows.append(dict(sites=[group.nodes], plans=[{'tile': (16, 32), 'validated': True},
+                                                              {'tile': (32, 32), 'validated': True},
+                                                              {'tile': (64, 128)}],
+                    median_us={'original': 50, '16x32': 65 if site == p1 else 30, '32x32': 55, '64x128': 1}))
+            return {}, {}
+
+        def region_compiler(*args):
+            raise AssertionError('this test supplies local timing receipts')
+
+        audit = dict(rejected=[], candidate_regions={})
+        with patch.object(candidates.layout, 'choose', side_effect=layout_trials), \
+                patch.object(candidates.joint, 'choose', side_effect=tile_trials):
+            calls = candidates.compile_plans(graph, examples, examples, sites, region_compiler, {}, audit,
+                                             compile_candidate=lambda graph, examples, audit: graph)
+        self.assertIn(candidates.COMPOSE, calls)
+        rows = audit['candidate_regions'][candidates.COMPOSE]
+        self.assertEqual([(row['kind'], row.get('producer') or row['nodes'][0]) for row in rows],
+                         [('matrix_output_layout', p1), ('joint_product_projection', p2)])
+        self.assertLessEqual(len(calls), 3)
+        self.assertFalse(audit['rejected'])
+        self.assertNotIn('tiled_product_projection', graph.code)
+
+        class ReferenceOps(fx.Interpreter):
+            def call_function(self, target, args, kwargs):
+                if target == candidates.layout.product:
+                    p, v, order = args
+                    return (p @ v).permute(*order).contiguous()
+                if target == candidates.joint.project:
+                    p, v, weight, bias, bm, bn = args
+                    return projection(p, v, weight, bias)
+                return super().call_function(target, args, kwargs)
+
+        actual_inputs = [torch.randn(shape) for shape in shapes]
+        expected = graph(*actual_inputs)
+        for plan in calls.values():
+            torch.testing.assert_close(ReferenceOps(plan).run(*actual_inputs), expected, atol=0, rtol=0,
+                                       check_stride=True)
+
+    def test_composition_does_not_replay_writable_storage(self):
+        def mutable(p, v, w, b):
+            result = projection(p, v, w, b)
+            p.add_(1)
+            return result
+        graph, examples = observe(mutable, self.shapes)
+        sites = candidates.layout.discover(graph.graph)
+        observed = {p: dict(product=p, decision='explicit') for p in sites}
+        self.assertTrue(sites)
+        proposals, _ = candidates.discover(graph, examples, (candidates.COMPOSE,), observed)
+        self.assertFalse(proposals)
+
     def test_exposed_product_cannot_be_absorbed_and_failed_probe_keeps_original(self):
         def escapes(p,v,w,b):
             product = p @ v

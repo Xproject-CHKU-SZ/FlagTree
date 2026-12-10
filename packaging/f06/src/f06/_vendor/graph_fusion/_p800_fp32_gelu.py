@@ -13,6 +13,7 @@ import triton.language as tl
 from torch._inductor.select_algorithm import ExternKernelChoice
 
 from ._p800_matmul import is_p800_device
+from ._p800_gelu_plan import active_plan, observe_site, relevant_layout
 
 
 @tle.raw.dialect('xpu3', file='_p800_fp32_gelu.xpu')
@@ -100,8 +101,17 @@ _MIN_DENSE_ELEMENTS = 10 * 1024 * 1024 // 4
 
 def selected_native(x):
     """Keep the ordinary tensor operator on inputs outside the native-graph candidate."""
-    if (not x.is_contiguous() or x.numel() < _MIN_DENSE_ELEMENTS or not can_run(x)
-            or torch.is_autocast_enabled('cuda')):
+    if not can_run(x) or torch.is_autocast_enabled('cuda'):
+        return torch.nn.functional.gelu(x)
+    if not x.is_contiguous() or x.numel() < _MIN_DENSE_ELEMENTS:
+        policy = active_plan.get()
+        if policy is not None:
+            observed, forced = policy
+            key = tuple(x.shape), tuple(x.stride())
+            if forced is None and relevant_layout(*key):
+                observe_site(observed, key, vendor_into)
+            elif forced is not None and key in forced:
+                return forced[key](x, out=torch.empty_like(x))
         return torch.nn.functional.gelu(x)
     return selected_into(x, out=torch.empty_like(x))
 
@@ -166,17 +176,17 @@ def frozen_gelu_candidate(owner, model):
 
 def native_graph_candidate(source):
     """Keep a native FX segment intact and replace just its eligible exact GELUs."""
-    from ._model_inductor import _is_call, _value
+    from ._model_inductor import _value
+    from ._p800_model_layernorm import _gelu_arguments
 
     sites = set()
     for node in source.graph.nodes:
-        if not _is_call(node, (torch.nn.functional.gelu, torch.ops.aten.gelu.default)):
+        args = _gelu_arguments(node)
+        if args is None or args[1] != 'none':
             continue
-        x = node.args[0] if node.args else node.kwargs.get('input', node.kwargs.get('self'))
-        approximate = node.kwargs.get('approximate', node.args[1] if len(node.args) > 1 else 'none')
-        value = _value(x)
-        if (approximate == 'none' and isinstance(value, torch.Tensor) and value.device.type == 'cuda'
-                and value.dtype == torch.float32 and all(type(n) is int for n in value.shape)
+        value = _value(args[0])
+        if (isinstance(value, torch.Tensor) and value.device.type == 'cuda' and value.dtype == torch.float32
+                and value.layout == torch.strided and all(type(n) is int for n in (*value.shape, *value.stride()))
                 and value.numel() >= _MIN_DENSE_ELEMENTS and value.is_contiguous()):
             sites.add(node.name)
     if not sites:
@@ -227,6 +237,12 @@ def _choice_for(device, shape, row_pitch=None):
 
 def selected_into(x, *, out):
     pitch = None if x.is_contiguous() else _row_pitch(x.shape, x.stride())
+    policy = active_plan.get()
+    if policy is not None:
+        observed, forced = policy
+        key = tuple(x.shape), tuple(x.stride())
+        if forced is not None and key in forced:
+            return forced[key](x, out=out)
     choice = _choice_for(x.device, tuple(x.shape), pitch)
     if choice.selected is None:
         if not can_run(x) or torch._C._overlaps(x, out):
@@ -237,6 +253,8 @@ def selected_into(x, *, out):
             with choice.lock:
                 if choice.selected is None:
                     choice.calibrate(x, out, torch.cuda.current_stream(x.device))
+    if policy is not None and forced is None and can_run(x) and relevant_layout(*key):
+        observe_site(observed, key, choice.selected)
     return choice.selected(x, out=out)
 
 

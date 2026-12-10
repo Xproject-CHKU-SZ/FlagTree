@@ -1,0 +1,325 @@
+diff --git a/third_party/xpu/include/triton/Analysis/ReductionScratch.h b/third_party/xpu/include/triton/Analysis/ReductionScratch.h
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/include/triton/Analysis/ReductionScratch.h
+@@ -0,0 +1,32 @@
++#ifndef TRITON_XPU_ANALYSIS_REDUCTION_SCRATCH_H
++#define TRITON_XPU_ANALYSIS_REDUCTION_SCRATCH_H
++
++#include "triton/Dialect/TritonXPU/IR/Dialect.h"
++
++namespace mlir::triton::xpu {
++
++// Communication scratch uses a full logical slice per core. A core-local,
++// loop-carried rank-one result needs just one slot per packed register lane.
++inline SmallVector<unsigned> getReductionScratchShape(ReduceOp op) {
++  auto src = op.getInputTypes().front();
++  auto dims = src.getShape();
++  SmallVector<unsigned> shape(dims.begin(), dims.end());
++  auto axis = op.getAxis();
++  shape[axis] = kCoresPerCluster;
++  if (axis != 0 || shape.size() != 2 || op.getNumResults() != 1 ||
++      !op.getLoopIndex())
++    return shape;
++  auto cache = op->getAttrOfType<BoolAttr>("loopCache");
++  if (!(cache ? cache.getValue() : op.getLoopNum() > 1))
++    return shape;
++  auto result = dyn_cast<RankedTensorType>(op.getType(0));
++  if (result && result.getRank() == 1 &&
++      isa<gpu::SliceEncodingAttr>(result.getEncoding()) &&
++      getCoresPerClusterWithUniqueData(src.getEncoding(), dims)[axis] == 1)
++    shape[1] = xpu::getTotalElemsPerThread(result);
++  return shape;
++}
++
++} // namespace mlir::triton::xpu
++
++#endif
+diff --git a/third_party/xpu/lib/Analysis/NewAnalysis/Utility.cpp b/third_party/xpu/lib/Analysis/NewAnalysis/Utility.cpp
+--- a/third_party/xpu/lib/Analysis/NewAnalysis/Utility.cpp
++++ b/third_party/xpu/lib/Analysis/NewAnalysis/Utility.cpp
+@@ -1,3 +1,4 @@
++#include "triton/Analysis/ReductionScratch.h"
+ #include "triton/Analysis/NewAnalysis/Utility.h"
+ #include "llvm/Support/raw_ostream.h"
+ 
+@@ -30,10 +31,7 @@
+ }
+ 
+ SmallVector<unsigned> ReduceOpHelper::getXPUScratchConfig() {
+-  SmallVector<unsigned> smemShape;
+-  smemShape = convertType<unsigned>(getSrcShape());
+-  smemShape[axis] = 64;
+-  return smemShape;
++  return triton::xpu::getReductionScratchShape(xpu_op);
+ }
+ 
+ unsigned ReduceOpHelper::getXPUScratchSizeInBytes() {
+diff --git a/third_party/xpu/lib/Analysis/Utility.cpp b/third_party/xpu/lib/Analysis/Utility.cpp
+--- a/third_party/xpu/lib/Analysis/Utility.cpp
++++ b/third_party/xpu/lib/Analysis/Utility.cpp
+@@ -1,3 +1,4 @@
++#include "triton/Analysis/ReductionScratch.h"
+ #include "triton/Analysis/Utility.h"
+ 
+ #include <deque>
+@@ -961,12 +962,7 @@
+ }
+ 
+ SmallVector<unsigned> ReduceOpHelper::getXPUScratchConfig() {
+-  SmallVector<unsigned> smemShape;
+-
+-  smemShape = convertType<unsigned>(getSrcShape());
+-  smemShape[axis] = 64; // max_group_size = core_num
+-
+-  return smemShape;
++  return triton::xpu::getReductionScratchShape(xpu_op);
+ }
+ 
+ unsigned ReduceOpHelper::getXPUScratchSizeInBytes() {
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/AllocateXPUSharedMemory.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/AllocateXPUSharedMemory.cpp
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/AllocateXPUSharedMemory.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/AllocateXPUSharedMemory.cpp
+@@ -1,4 +1,5 @@
+ #include "triton/Analysis/Allocation.h"
++#include "triton/Analysis/ReductionScratch.h"
+ #include "triton/Conversion/TritonGPUToLLVM/AllocateSharedMemoryUtility.h"
+ #include "triton/Conversion/TritonXPUToLLVM/Passes.h"
+ #include "triton/Dialect/Triton/IR/Utility.h"
+@@ -15,9 +16,7 @@
+ 
+ unsigned getXPUAllocationAnalysisScratchSize(Operation *op) {
+   if (auto reduceOp = dyn_cast<triton::xpu::ReduceOp>(op)) {
+-    auto srcTy = cast<RankedTensorType>(reduceOp.getOperands()[0].getType());
+-    auto smemShape = convertType<unsigned>(srcTy.getShape());
+-    smemShape[reduceOp.getAxis()] = 64;
++    auto smemShape = triton::xpu::getReductionScratchShape(reduceOp);
+ 
+     unsigned bytesPerElem = 0;
+     for (const auto &ty : reduceOp.getElementTypes()) {
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp
+@@ -12,35 +12,6 @@
+ namespace {
+ 
+ using ::mlir::triton::gpu::getTotalElemsPerThread;
+-
+-// Number of output elements one group slot holds in the reduce scratch area.
+-//
+-// Why: getXPUScratchConfig() replaces the reduction axis with the group size,
+-// so the scratch layout is [groupSlot][element]. The core-synchronous loop
+-// cache below used to address one slot per core, which collapses a rank-1
+-// result with several elements per core into one value (R03 numeric).
+-static unsigned scratchElemsPerSlot(ArrayRef<unsigned> smemShape,
+-                                    unsigned axis) {
+-  unsigned elems = 1;
+-  for (unsigned d = 0; d < smemShape.size(); ++d)
+-    if (d != axis)
+-      elems *= smemShape[d];
+-  return elems;
+-}
+-
+-// Linear index of a full-rank index over shape, skipping the reduction axis.
+-// The index must have one entry per shape dimension (the reduction axis entry
+-// is ignored).
+-static unsigned linearizeSkippingAxis(ArrayRef<unsigned> index,
+-                                      ArrayRef<unsigned> shape, unsigned axis) {
+-  unsigned linear = 0;
+-  for (unsigned d = 0; d < shape.size(); ++d) {
+-    if (d == axis)
+-      continue;
+-    linear = linear * shape[d] + index[d];
+-  }
+-  return linear;
+-}
+ 
+ struct XPUReduceOpConversion
+     : public ConvertOpToLLVMPattern<triton::xpu::ReduceOp> {
+@@ -1417,7 +1388,6 @@
+ 
+     Value coreId = mlir::LLVM::XPU::getThreadId(rewriter, loc);
+     Value notFirst = icmp_ne(op.getLoopIndex(), i32_val(0));
+-    unsigned numElems = scratchElemsPerSlot(smemShape, axis);
+ 
+     SmallVector<Value> results(op.getNumOperands() - 1);
+     for (unsigned i = 0; i < op.getNumOperands() - 1; ++i) {
+@@ -1429,16 +1399,15 @@
+           mlir::LLVM::XPU::emitOffsetForLayoutXPU(resultLayout, resultTy);
+       Type elemTy = getElementType(op, i);
+       SmallVector<Value> resultVals;
+-      for (auto offset : resultOffsets) {
++      for (auto [lane, offset] : llvm::enumerate(resultOffsets)) {
+         auto key = offset;
+         key.insert(key.begin() + axis, 0);
+         SmallVector<Value> acc(accs[key]);
+-        // One cache entry per (core, element), the same layout
+-        // storeCoreReduceToSharedMemory uses. A core can own several output
+-        // elements ([1x128] on 64 cores is two per core); keying the entry by
+-        // the core id alone made those elements overwrite one another.
+-        unsigned elem = linearizeSkippingAxis(key, smemShape, axis);
+-        Value slot = add(mul(coreId, i32_val(numElems)), i32_val(elem));
++        // Both the load and the store use the packed lane's ordinal. The
++        // full logical offset selects the source accumulator above and can
++        // have gaps when its layout is distributed across cores.
++        Value slot = add(mul(coreId, i32_val(resultOffsets.size())),
++                         i32_val(lane));
+         Value cachePtr =
+             gep(ptr_ty(rewriter.getContext(), 2), elemTy, smemBases[i], slot);
+         Value cached = load_sm(elemTy, cachePtr);
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp
+@@ -3326,6 +3326,11 @@
+     SetVector<Operation *> excludeChainOps;
+     getExcludeChainOps(m, excludeChainOps);
+     m.walk([&](triton::xpu::ReduceOp reduceOp) {
++      // This rewrite folds corresponding lanes from successive last-dimension
++      // slices. On any other reduction axis those lanes belong to different
++      // output elements and must remain independent.
++      if (!isReduceOnLastAxis(reduceOp))
++        return;
+       ReduceOpHelper helper(reduceOp);
+       OpBuilder builder(reduceOp);
+       auto loc = reduceOp->getLoc();
+diff --git a/third_party/xpu/test/test_plain_kl3_column_reduction.py b/third_party/xpu/test/test_plain_kl3_column_reduction.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/test/test_plain_kl3_column_reduction.py
+@@ -0,0 +1,74 @@
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _column_reduce(source, result, ROWS: tl.constexpr, COLS: tl.constexpr,
++                   STRIDE: tl.constexpr, MAX: tl.constexpr):
++    pid = tl.program_id(0)
++    rows = pid * ROWS + tl.arange(0, ROWS)
++    cols = tl.arange(0, COLS)
++    values = tl.load(source + rows[:, None] * STRIDE + cols[None, :]).to(tl.float32)
++    if MAX:
++        reduced = tl.max(values, 0)
++    else:
++        reduced = tl.sum(values, 0)
++    tl.store(result + pid * COLS + cols, reduced)
++
++
++def _inputs(rows, cols, dtype, pitched, programs):
++    pitch = cols + (32 if pitched else 0)
++    # Interior columns span positive and negative data, with all-negative
++    # columns as a control against an accidental zero maximum initializer.
++    ix = torch.arange(programs * rows * pitch).reshape(programs * rows, pitch)
++    values = ((ix * 23 + ix // pitch * 7 + ix // 11) % 187 - 94).to(dtype)
++    values[:, 3::11] = -values[:, 3::11].abs() - 1
++    values[:, cols:] = 103
++    return values, pitch
++
++
++def check_column_reduce(rows, cols, dtype, pitched, use_max, programs=3):
++    host, pitch = _inputs(rows, cols, dtype, pitched, programs)
++    device = host.cuda()
++    result = torch.full((programs * cols + 64,), -12345., device="cuda")
++    block = host[:, :cols].float().reshape(programs, rows, cols)
++    ref = (block.amax(1) if use_max else block.sum(1)).flatten()
++    compiled = _column_reduce[(programs,)](
++        device, result[32:], rows, cols, pitch, use_max,
++        num_warps=4, num_stages=1, is_sdnn=False)
++    got = result.cpu()
++    return compiled, {
++        "wrong": int((got[32:-32] != ref).sum()),
++        "max_abs": float((got[32:-32] - ref).abs().max()),
++        "guards": int((got[:32] != -12345).sum() + (got[-32:] != -12345).sum()),
++        "input_changes": int((device.cpu() != host).sum()), "outputs": ref.numel(),
++        "first": got[32].item(), "expected_first": ref[0].item(),
++    }
++
++
++@pytest.mark.parametrize("shape", [(8, 128), (8, 256), (8, 512), (8, 1024),
++                                    (4, 1024), (16, 256), (16, 512)])
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("use_max", [False, True])
++def test_plain_kl3_column_reduction(shape, dtype, use_max):
++    if not torch.cuda.is_available():
++        pytest.skip("requires KL3")
++    target = triton.runtime.driver.active.get_current_target()
++    if target.arch != 3 or target.warp_size != 1:
++        pytest.skip("requires KL3")
++    _, result = check_column_reduce(*shape, dtype, False, use_max)
++    assert result["wrong"] == result["guards"] == result["input_changes"] == 0, result
++
++
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("use_max", [False, True])
++def test_plain_kl3_pitched_column_reduction(dtype, use_max):
++    if not torch.cuda.is_available():
++        pytest.skip("requires KL3")
++    target = triton.runtime.driver.active.get_current_target()
++    if target.arch != 3 or target.warp_size != 1:
++        pytest.skip("requires KL3")
++    _, result = check_column_reduce(8, 1024, dtype, True, use_max)
++    assert result["wrong"] == result["guards"] == result["input_changes"] == 0, result
+diff --git a/third_party/xpu/test/test_reduce_scratch_allocation.py b/third_party/xpu/test/test_reduce_scratch_allocation.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/test/test_reduce_scratch_allocation.py
+@@ -0,0 +1,57 @@
++"""Check the KL3 scratch allocator without compiling or launching a device binary."""
++import pytest
++
++
++def scratch_bytes(native, path, cols, *, cross_core=False, loop_cache=None, operands=1):
++    cores = "[64, 1]" if cross_core else "[1, 64]"
++    rows = 8 if cross_core else 1
++    cache = "" if loop_cache is None else " {loopCache = " + str(loop_cache).lower() + "}"
++    src_ty = f"tensor<{rows}x{cols}xf32, #src>"
++    dst_ty = f"tensor<{cols}xf32, #dst>"
++    arg_list = ", ".join(["%x"] * operands + ["%i"])
++    types = ", ".join([src_ty] * operands + ["i32"])
++    dst = "(" + ", ".join([dst_ty] * operands) + ")" if operands > 1 else dst_ty
++    block_args = ", ".join(f"%{side}{k}: f32" for side in "ab" for k in range(operands))
++    sums = "\n      ".join(f"%sum{k} = arith.addf %a{k}, %b{k} : f32" for k in range(operands))
++    returns = ", ".join(f"%sum{k}" for k in range(operands))
++    values = ", ".join(["f32"] * operands)
++    name = "%result" if operands == 1 else f"%result:{operands}"
++    path.write_text(f"""
++#src = #triton_xpu.cluster<{{sizePerCore = [1, 1], coresPerGroup = {cores},
++                            groupsPerCluster = [1, 1], order = [0, 1]}}>
++#dst = #ttg.slice<{{dim = 0, parent = #src}}>
++module attributes {{"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32,
++                   "ttg.threads-per-warp" = 64 : i32, triton_xpu.target = "xpu:3"}} {{
++  tt.func public @scratch(%x: tensor<{rows}x{cols}xf32, #src>, %i: i32) {{
++    {name} = "triton_xpu.reduce"({arg_list}) <{{axis = 0 : i32, loopNum = 8 : i32}}> ({{
++    ^bb0({block_args}):
++      {sums}
++      triton_xpu.reduce.return {returns} : {values}
++    }}){cache} : ({types}) -> {dst}
++    tt.return
++  }}
++}}
++""")
++    ctx = native.ir.context()
++    native.ir.load_dialects(ctx)
++    native.xpu.load_dialects(ctx)
++    module = native.ir.parse_mlir_module(str(path), ctx)
++    pm = native.ir.pass_manager(ctx)
++    native.xpu.passes.ttxpuir.add_allocate_xpu_shared_memory(pm)
++    pm.run(module, "test_xpu_reduction_scratch")
++    return module.get_int_attr("ttg.shared")
++
++
++@pytest.mark.parametrize("cols,cross_core,loop_cache,operands,expected", [
++    (1024, False, None, 1, 64 * 16 * 4),
++    (2048, False, True, 1, 64 * 32 * 4),
++    (1025, False, True, 1, 64 * 17 * 4),
++    (128, True, True, 1, 64 * 128 * 4),
++    (128, False, False, 1, 64 * 128 * 4),
++    (128, False, True, 2, 64 * 128 * 8),
++])
++def test_reduction_scratch_bytes(tmp_path, cols, cross_core, loop_cache, operands, expected):
++    from triton._C import libtriton
++
++    assert scratch_bytes(libtriton, tmp_path / "tile.mlir", cols,
++                         cross_core=cross_core, loop_cache=loop_cache, operands=operands) == expected

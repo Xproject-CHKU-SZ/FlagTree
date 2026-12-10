@@ -33,6 +33,43 @@ point = 'vec.run(y,out,64,stream=stream0)'
 
 
 class EngineCoverTests(unittest.TestCase):
+    def test_top_level_boxed_wrapper(self):
+        import textwrap
+        src=wrapper([project,fresh,point])
+        prefix,box=src.split('class Runner:\n')
+        src=prefix+textwrap.dedent(box).replace('def call(self,args)','def call(args)')
+        self.assertEqual(len(transform(src)[1]),1)
+        for bad in (src.replace('def call(args)','def call(tensors)'),
+                    src.replace('def call(args)','async def call(args)'),
+                    src+'\nclass Runner:\n    def call(self,args):\n        pass\n',
+                    src.replace('torch.cuda._DeviceGuard(0)','torch.cuda._DeviceGuard(x)'),
+                    src.replace('    with torch.cuda','    while flag:\n        break\n    with torch.cuda')):
+            self.assertEqual(transform(bad)[0],bad)
+
+    def test_external_out_both_orders_and_physical_aliases(self):
+        modules=patch.dict(sys.modules,{"test_tile_package":package})
+        modules.start()
+        self.addCleanup(modules.stop)
+        dims = ['assert_size_stride(x,(8,8),(8,1))','assert_size_stride(w,(8,8),(8,1))']
+        setup = ['backing = empty_strided_cuda((80,), (1,), torch.float32)',
+                 'dst = reinterpret_tensor(backing,(8,8),(8,1),8)']
+        mm = 'extern_kernels.mm(reinterpret_tensor(x,(8,8),(8,1),0),w,out=dst)'
+        for statements in ([mm,fresh,point], [fresh,point,mm]):
+            src=wrapper([*dims,*setup,*statements])
+            generated,sites,_=transform(src)
+            self.assertEqual(len(sites),1)
+            self.assertEqual(generated.count(mm),2)
+        for statements in ([mm,fresh,point.replace('(y,','(backing,')],
+                           [fresh,point.replace('(y,','(dst,'),mm],
+                           [mm.replace('out=dst','out=w'),fresh,point],
+                           [mm.replace('out=dst','out=backing'),fresh,point],
+                           [mm.replace(',w,out', ',dst,out'),fresh,point],
+                           [mm.replace('0),w','0),unknown(w)'),fresh,point],
+                           ['escaped = (dst,)', 'maybe = escaped[0]',mm,fresh,point.replace('(y,','(maybe,')],
+                           ['unknown.resize_(dst)',mm,fresh,point]):
+            src=wrapper([*dims,*setup,*statements])
+            self.assertFalse(transform(src)[1])
+
     def test_fresh_output_both_submission_orders(self):
         for ops in ([project,fresh,point],[fresh,point,project]):
             src = wrapper(ops)
@@ -137,6 +174,46 @@ class EngineCoverTests(unittest.TestCase):
     def test_global_cover_compares_overlapping_windows(self):
         pairs=[Pair(0,4,0,4,(),7),Pair(0,2,0,2,(),4),Pair(3,4,3,4,(),5)]
         self.assertEqual(cover(pairs),pairs[1:])
+
+
+
+class ProjectionForkTests(unittest.TestCase):
+    def apply(self, lines):
+        with patch.dict(sys.modules, {"test_tile_package": package}):
+            from test_tile_package._projection_forks import transform as projection_forks
+            return projection_forks(wrapper(lines), offset=5)
+
+    def test_private_siblings_share_site_and_keep_original_serial_branch(self):
+        lines = ['assert_size_stride(x,(4,8),(8,1))','assert_size_stride(w,(8,6),(6,1))',
+                 'assert_size_stride(y,(6,),(1,))']
+        call = 'extern_kernels.p800_native_row_bias_mm(y,x,w,out={})'
+        alloc = '{} = empty_strided_cuda((4,6), (6,1), torch.float16)'
+        for prefix in ('first', 'next'):
+            for label in ('left', 'right', 'last'):
+                buf = prefix+label
+                lines.extend((alloc.format(buf),call.format(buf)))
+            lines.append('read_siblings('+prefix+'left,'+prefix+'right,'+prefix+'last)')
+        # The opaque reader terminates a scheduling group. Separate private
+        # outputs with the same shapes can use the same calibrated site.
+        out, sites, _ = self.apply(lines)
+        self.assertEqual([(s['site'],s['occurrences']) for s in sites], [(5,2)])
+        self.assertEqual(out.count('if _ft_parallel(5)'), 2)
+        self.assertEqual(out.count('extern_kernels.p800_native_row_bias_mm('), 6)
+        self.assertEqual(out.count('torch.mm(x, w, out='), 4)
+
+    def test_alias_resize_unknown_calls_and_dependencies_end_the_group(self):
+        lines = ['assert_size_stride(x,(4,4),(4,1))','assert_size_stride(w,(4,4),(4,1))',
+                 'assert_size_stride(y,(4,),(1,))','a = empty_strided_cuda((4,4),(4,1),torch.float16)',
+                 'b = empty_strided_cuda((4,4),(4,1),torch.float16)']
+        first = 'extern_kernels.p800_native_row_bias_mm(y,x,w,out=a)'
+        last = 'extern_kernels.p800_native_row_bias_mm(y,x,w,out=b)'
+        for gap, tail in ((['alias = a'],last.replace('out=b','out=alias')),
+                          ([],last.replace('y,x,w','y,a,w')),
+                          (['opaque(a)'],last),
+                          (['tmp = empty_strided_cuda((4,4),(4,1),opaque(a))'],last),
+                          (['tmp = reinterpret_tensor(opaque(a),(4,4),(4,1),0)'],last),
+                          ([],last.replace('out=b','out=w'))):
+            self.assertFalse(self.apply(lines + [first, *gap, tail])[1])
 
 
 if __name__=='__main__':

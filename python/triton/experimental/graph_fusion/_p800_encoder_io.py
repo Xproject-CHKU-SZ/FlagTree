@@ -31,6 +31,116 @@ def _fake_attention_pad(mask, pad):
     return aten.constant_pad_nd.default(mask, [0, pad], 0.0)
 
 
+@torch.library.custom_op("flagtree_p800::packed_attention_bias", mutates_args=())
+def _packed_attention_bias(mask: torch.Tensor, shape: list[int]) -> torch.Tensor:
+    return _pack_bias(mask, shape)
+
+
+def _pack_bias(mask, shape):
+    batch, heads, queries, keys = shape
+    # The P800 efficient-attention ABI accepts an FP32 additive bias. Widen the
+    # already rounded values, including non-finite values and signed zero.
+    dense = mask.expand(batch, 1, queries, keys).to(
+        dtype=torch.float32, copy=True, memory_format=torch.contiguous_format)
+    return dense.expand(batch, heads, queries, keys)
+
+
+@_packed_attention_bias.register_fake
+def _fake_packed_bias(mask, shape):
+    return _pack_bias(mask, shape)
+
+
+def _packed_sdpa_constraint(node, *args, **kwargs):
+    from torch._inductor.lowering import sdpa_constraint
+    # P800 consumes this private FP32 row directly. CUDA's 8-element bias
+    # pitch would rematerialize the same bias at every attention reader.
+    if (len(args) > 3 and isinstance(node.args[3], torch.fx.Node)
+            and node.args[3].target == torch.ops.flagtree_p800.packed_attention_bias.default):
+        constrained, kwargs = sdpa_constraint(node, *args[:3], None, *args[4:], **kwargs)
+        return (*constrained[:3], args[3], *constrained[4:]), kwargs
+    return sdpa_constraint(node, *args, **kwargs)
+
+
+def repeated_padding(graph):
+    """Group private materializations of the same padding within a mutation epoch."""
+    groups = {}
+    for node in graph.nodes:
+        if is_mutation_op(node):
+            yield from (group for group in groups.values() if len(group) > 1)
+            groups.clear()
+        if node.op != 'call_function' or node.target != aten.constant_pad_nd.default or node.kwargs:
+            continue
+        mask, padding, *fill = node.args
+        value = node.meta.get('val')
+        if (isinstance(mask, torch.fx.Node) and isinstance(padding, (tuple, list))
+                and len(padding) == 2 and padding[0] == 0 and type(padding[1]) is int and padding[1] > 0
+                and (not fill or fill == [0.0]) and value is not None and value.device.type == 'cuda'
+                and value.ndim == 4 and _only_attention_bias_users(node)):
+            groups.setdefault((mask, padding[1]), []).append(node)
+    yield from (group for group in groups.values() if len(group) > 1)
+
+
+def packed_reader(pad):
+    """Only discard padding when a full logical slice removes precisely that padding."""
+    source = pad.args[0].meta.get('val')
+    if (source is None or source.dtype != torch.float16 or source.ndim != 4 or
+            any(type(n) is not int or n < 1 for n in source.shape) or source.shape[1] != 1):
+        return None
+    if len(pad.users) != 1:
+        return None
+    sliced, = pad.users
+    if (sliced.target != aten.slice.Tensor or sliced.kwargs or len(sliced.args) not in (4, 5) or
+            sliced.args[1] not in (-1, 3) or sliced.args[2:4] != (0, source.shape[-1]) or
+            sliced.args[4:] not in ((), (1,)) or len(sliced.users) != 1):
+        return None
+    expanded, = sliced.users
+    if expanded.target != aten.expand.default or len(expanded.args) != 2 or expanded.kwargs:
+        return None
+    if not isinstance(expanded.args[1], (tuple, list)):
+        return None
+    shape = tuple(expanded.args[1])
+    if (len(shape) != 4 or any(type(n) is not int or n <= 0 for n in shape) or
+            shape[-1] != source.shape[-1] or any(m not in (1, n) for m, n in zip(source.shape, shape))):
+        return None
+    for user in expanded.users:
+        if (user.target != aten._scaled_dot_product_efficient_attention.default or
+                user.args[3] is not expanded or not isinstance(user.args[0], torch.fx.Node) or
+                user.args[0].meta.get('val') is None or
+                user.args[0].meta['val'].dtype != torch.float16):
+            return None
+    return shape, sliced, expanded
+
+
+def share_attention_inputs(graph, *, pack):
+    count = 0
+    for group in list(repeated_padding(graph)):
+        first = group[0]
+        readers = [packed_reader(node) for node in group] if pack else []
+        if readers and all(r is not None and r[0] == readers[0][0] for r in readers):
+            from torch._inductor import lowering
+            op = aten._scaled_dot_product_efficient_attention.default
+            if lowering.maybe_layout_constraints(op) is lowering.sdpa_constraint:
+                lowering.add_layout_constraint(op, _packed_sdpa_constraint)
+            shape = readers[0][0]
+            with graph.inserting_before(first):
+                packed = graph.call_function(torch.ops.flagtree_p800.packed_attention_bias.default,
+                                             (first.args[0], list(shape)))
+                packed.meta['val'] = _pack_bias(first.args[0].meta['val'], shape)
+            for node, (_, sliced, expanded) in zip(group, readers):
+                expanded.replace_all_uses_with(packed)
+                for dead in (expanded, sliced, node):
+                    graph.erase_node(dead)
+        else:
+            # Keep the first result opaque to Inductor's pointwise inliner.
+            first.target = torch.ops.flagtree_p800.attention_pad.default
+            first.args = (first.args[0], first.args[1][1])
+            for node in group[1:]:
+                node.replace_all_uses_with(first)
+                graph.erase_node(node)
+        count += len(group) - 1
+    return count
+
+
 def _only_attention_bias_users(node):
     """Only share fresh storage when no alias escapes the attention readers."""
     todo = [node]
@@ -70,31 +180,7 @@ class SharedAttentionPadding(CustomGraphPass):
     def __call__(self, graph):
         if self.previous is not None:
             self.previous(graph)
-        groups = {}
-        for node in list(graph.nodes):
-            if is_mutation_op(node):
-                groups.clear()
-                continue
-            if node.op != 'call_function' or node.target != aten.constant_pad_nd.default or node.kwargs:
-                continue
-            mask, padding, *fill = node.args
-            if (len(padding) != 2 or padding[0] != 0 or type(padding[1]) is not int
-                    or padding[1] <= 0 or (fill and fill != [0.0])):
-                continue
-            value = node.meta.get('val')
-            if value is None or value.device.type != 'cuda' or value.ndim != 4:
-                continue
-            if not _only_attention_bias_users(node):
-                continue
-            key = (mask, padding[1])
-            first = groups.setdefault(key, node)
-            if first is node:
-                continue
-            # Keep this materialization opaque to Inductor's pointwise inliner.
-            first.target = torch.ops.flagtree_p800.attention_pad.default
-            first.args = key
-            node.replace_all_uses_with(first)
-            graph.erase_node(node)
+        share_attention_inputs(graph, pack=False)
 
 
 @torch.library.custom_op("flagtree_p800::column_affine", mutates_args=())

@@ -1,0 +1,22 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______________________ test_kl3_scalar_tanh_saturation ________________________
+
+    def test_kl3_scalar_tanh_saturation():
+        if not torch.cuda.is_available() or triton.runtime.driver.active.get_current_target().arch != 3:
+            pytest.skip("requires KL3")
+        values = torch.tensor([-float("inf"), -100., -16., -1., 1., 16., 100., float("inf")])
+        src = values.cuda()
+        dst = torch.empty_like(src)
+        _tanh[(1,)](src, dst, src.numel(), isCloseVectorization=True, num_warps=4)
+>       torch.testing.assert_close(dst.cpu(), values.double().tanh().float(), rtol=2e-6, atol=1e-7)
+E       AssertionError: Tensor-likes are not close!
+E       
+E       Mismatched elements: 4 / 8 (50.0%)
+E       Greatest absolute difference: nan at index (0,) (up to 1e-07 allowed)
+E       Greatest relative difference: nan at index (0,) (up to 2e-06 allowed)
+
+../../../tests/U05/test_kl3_tanh_saturation.py:21: AssertionError
+=========================== short test summary info ============================
+FAILED ../../../tests/U05/test_kl3_tanh_saturation.py::test_kl3_scalar_tanh_saturation
+1 failed in 3.04s

@@ -1,0 +1,83 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp
+index 9fa67030a563786ca574819d78177f44f5102bf8..d8cd4941c7fe340f489a72144a743f8553e25953 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp
+@@ -84,6 +84,31 @@ struct FastDividefToArithDivfPattern
+   }
+ };
+ 
++// exp2(x) -> exp(x * ln2)
++//
++// The XPU backend maps math::ExpOp onto the ISA instruction exp.f.rn, which
++// computes e^x (see the note above). math::Exp2Op has no dedicated lowering of
++// its own, so it also ends up on exp.f.rn and returns e^x instead of 2^x --
++// tl.exp2 is wrong on this backend. Rewriting exp2(x) as exp(x * ln2) restores
++// 2^x semantics while still using the hardware instruction.
++struct Exp2ToExpScaledPattern : public OpRewritePattern<math::Exp2Op> {
++  using OpRewritePattern::OpRewritePattern;
++  LogicalResult matchAndRewrite(math::Exp2Op op,
++                                PatternRewriter &rewriter) const override {
++    Value x = op.getOperand();
++    auto rt = dyn_cast<RankedTensorType>(x.getType());
++    if (!rt || !rt.getElementType().isF32())
++      return failure();
++    auto loc = op.getLoc();
++    Attribute ln2Attr = DenseElementsAttr::get(
++        rt, rewriter.getF32FloatAttr(0.6931471805599453f));
++    auto ln2 = rewriter.create<arith::ConstantOp>(loc, cast<TypedAttr>(ln2Attr));
++    auto scaled = rewriter.create<arith::MulFOp>(loc, rt, x, ln2);
++    rewriter.replaceOpWithNewOp<math::ExpOp>(op, scaled);
++    return success();
++  }
++};
++
+ } // namespace
+ 
+ struct TritonXPULegalizeExternEW
+@@ -95,8 +120,8 @@ struct TritonXPULegalizeExternEW
+   void runOnOperation() override {
+     MLIRContext *context = &getContext();
+     RewritePatternSet patterns(context);
+-    patterns.add<FastExpfToMathExpPattern, FastDividefToArithDivfPattern>(
+-        context);
++    patterns.add<FastExpfToMathExpPattern, FastDividefToArithDivfPattern,
++                 Exp2ToExpScaledPattern>(context);
+     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {
+       signalPassFailure();
+     }
+diff --git a/third_party/xpu/python/test/unit/language/test_xpu_exp2.py b/third_party/xpu/python/test/unit/language/test_xpu_exp2.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2729fea902e9ae7522c92fcc1833878cc21380f4
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_xpu_exp2.py
+@@ -0,0 +1,30 @@
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _exp2_kernel(src, dst, BLOCK: tl.constexpr):
++    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    tl.store(dst + i, tl.math.exp2(tl.load(src + i)))
++
++
++def _run(values, block):
++    x = values.cuda()
++    y = torch.full_like(x, float("nan"))
++    _exp2_kernel[(x.numel() // block,)](x, y, block, num_warps=8, num_stages=1, is_sdnn=False)
++    return y.cpu()
++
++
++@pytest.mark.parametrize("block", [256, 8192])
++def test_kl3_cluster_fp32_exp2(block):
++    if not torch.cuda.is_available() or triton.runtime.driver.active.get_current_target().arch != 3:
++        pytest.skip("requires a KL3 device")
++
++    values = torch.linspace(-3, 3, 65536, dtype=torch.float32)
++    anchors = [-3., -1., 0., 1., 3., 120., -120., float("-inf"), float("inf"), float("nan")]
++    values[:len(anchors)] = torch.tensor(anchors)
++    expected = values.double().exp2().float()
++    actual = _run(values, block)
++    torch.testing.assert_close(actual, expected, rtol=8e-6, atol=0, equal_nan=True)

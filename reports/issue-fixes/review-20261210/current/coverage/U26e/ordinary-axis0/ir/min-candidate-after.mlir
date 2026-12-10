@@ -1,0 +1,52 @@
+#cluster = #triton_xpu.cluster<{sizePerCore = [16], coresPerGroup = [64], groupsPerCluster = [1], order = [0]}>
+#cluster1 = #triton_xpu.cluster<{sizePerCore = [1, 16], coresPerGroup = [1, 64], groupsPerCluster = [1, 1], order = [0, 1]}>
+#cluster2 = #triton_xpu.cluster<{sizePerCore = [1, 2], coresPerGroup = [1, 64], groupsPerCluster = [1, 1], order = [0, 1]}>
+#loc13 = loc("minimal.mlir":17:12)
+#loc14 = loc("minimal.mlir":17:21)
+module attributes {triton_xpu.target = "xpu:3", "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 64 : i32} {
+  tt.func public @axis_zero_tile() {
+    %0 = "triton_xpu.alloca"() <{size = 1024 : si64}> : () -> tensor<1024x!tt.ptr<f32, 0>, #cluster> loc(#loc2)
+    %1 = "triton_xpu.alloca"() <{size = 1024 : si64}> : () -> tensor<1x1024x!tt.ptr<f32, 0>, #cluster1> loc(#loc3)
+    %c0 = arith.constant 0 : index loc(#loc4)
+    %c8 = arith.constant 8 : index loc(#loc4)
+    %c1 = arith.constant 1 : index loc(#loc4)
+    scf.for %arg0 = %c0 to %c8 step %c1 {
+      %2 = arith.index_cast %arg0 : index to i32 loc(#loc4)
+      %cst = arith.constant dense<1.000000e+00> : tensor<1x128xf32, #cluster2> loc(#loc5)
+      "triton_xpu.store"(%1, %cst, %2) <{bf16Tofp32Unordered = false, dtype = 0 : i32, operandSegmentSizes = array<i32: 1, 1, 0, 1>, syncMode = 1 : i32, tensorColSize = -1 : si32}> : (tensor<1x1024x!tt.ptr<f32, 0>, #cluster1>, tensor<1x128xf32, #cluster2>, i32) -> () loc(#loc4)
+    } loc(#loc4)
+    %c0_0 = arith.constant 0 : index loc(#loc6)
+    %c8_1 = arith.constant 8 : index loc(#loc7)
+    %c1_2 = arith.constant 1 : index loc(#loc8)
+    scf.for %arg0 = %c0_0 to %c8_1 step %c1_2 {
+      %2 = arith.index_cast %arg0 : index to i32 loc(#loc10)
+      %3 = "triton_xpu.load"(%1) <{SVOpt = false, bf16Tofp32Unordered = false, isDiscrete = false, operandSegmentSizes = array<i32: 1, 0, 0, 0>, stride = 1 : si32, syncMode = 1 : i32, tensorColSize = -1 : si32}> : (tensor<1x1024x!tt.ptr<f32, 0>, #cluster1>) -> tensor<1x1024xf32, #cluster1> loc(#loc11)
+      %4 = "triton_xpu.reduce"(%3, %2) <{axis = 0 : i32, loopNum = 8 : i32}> ({
+      ^bb0(%arg1: f32 loc("minimal.mlir":17:12), %arg2: f32 loc("minimal.mlir":17:21)):
+        %6 = arith.addf %arg1, %arg2 : f32 loc(#loc15)
+        triton_xpu.reduce.return %6 : f32 loc(#loc16)
+      }) : (tensor<1x1024xf32, #cluster1>, i32) -> tensor<1024xf32, #ttg.slice<{dim = 0, parent = #cluster1}>> loc(#loc12)
+      %5 = triton_xpu.convert_layout %4 : tensor<1024xf32, #ttg.slice<{dim = 0, parent = #cluster1}>> -> tensor<1024xf32, #cluster> loc(#loc17)
+      "triton_xpu.store"(%0, %5) <{bf16Tofp32Unordered = false, dtype = 0 : i32, operandSegmentSizes = array<i32: 1, 1, 0, 0>, syncMode = 1 : i32, tensorColSize = -1 : si32}> : (tensor<1024x!tt.ptr<f32, 0>, #cluster>, tensor<1024xf32, #cluster>) -> () loc(#loc18)
+    } loc(#loc9)
+    tt.return loc(#loc19)
+  } loc(#loc1)
+} loc(#loc)
+#loc = loc("minimal.mlir":4:1)
+#loc1 = loc("minimal.mlir":5:3)
+#loc2 = loc("minimal.mlir":6:15)
+#loc3 = loc("minimal.mlir":7:14)
+#loc4 = loc("minimal.mlir":9:5)
+#loc5 = loc("minimal.mlir":8:13)
+#loc6 = loc("minimal.mlir":10:11)
+#loc7 = loc("minimal.mlir":11:11)
+#loc8 = loc("minimal.mlir":12:11)
+#loc9 = loc("minimal.mlir":13:5)
+#loc10 = loc("minimal.mlir":14:18)
+#loc11 = loc("minimal.mlir":15:17)
+#loc12 = loc("minimal.mlir":16:14)
+#loc15 = loc("minimal.mlir":18:14)
+#loc16 = loc("minimal.mlir":19:9)
+#loc17 = loc("minimal.mlir":21:18)
+#loc18 = loc("minimal.mlir":22:7)
+#loc19 = loc("minimal.mlir":24:5)

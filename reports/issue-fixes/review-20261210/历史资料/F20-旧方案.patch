@@ -1,0 +1,23 @@
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -623,7 +624,18 @@
+             pm.run(mod, 'make_ttxir')
+         except Exception as e:
+             from triton import OutOfResources
+-            raise OutOfResources(0, 0, f"uni_sram {e}")
++            # Only a genuine source-buffer overflow is an OutOfResources. Wrapping
++            # every pipeline failure as "uni_sram" hid verifier/type errors behind
++            # a memory-limit message for months (e.g. the loop-carried encoding
++            # mismatch surfacing as 'arith.subf requires the same encoding').
++            # Keep OutOfResources for real allocation failures, and let anything
++            # else keep its own type/message so the pass name and location survive.
++            msg = str(e)
++            resource_markers = ('Buffer alloc failed', 'out of resource',
++                                'uni_sram', 'SRAM', 'local-memory budget')
++            if isinstance(e, OutOfResources) or any(m in msg for m in resource_markers):
++                raise OutOfResources(0, 0, f"uni_sram {e}") from e
++            raise
+ 
+         return mod
+ 

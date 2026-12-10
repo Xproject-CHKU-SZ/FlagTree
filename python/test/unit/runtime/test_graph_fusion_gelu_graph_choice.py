@@ -15,11 +15,16 @@ class GraphGeluSelection(unittest.TestCase):
         def body(x):
             active = plan.active_plan.get()
             if active is None:
-                return x
+                return storage.copy_(x) if shared else x.clone()
             sites, forced = active
             if forced is None:
                 sites[key] = gelu.vendor_into
-            value = x+1 if forced is gelu.run_into and wrong else x
+            value = x if shared else x.clone()
+            if forced is not None and forced.get(key) is gelu.run_into:
+                if wrong == 'zero_sign':
+                    value = -value
+                elif wrong:
+                    value = value + 1
             return storage.copy_(value) if shared else value
         def measure(options,*args,**kwargs):
             self.assertEqual(set(options), {'normal','vector'})
@@ -31,7 +36,7 @@ class GraphGeluSelection(unittest.TestCase):
             body._torchdynamo_orig_callable = lambda x: x
             call=plan.select_on_graph(body,None,record)
             self.assertIs(innermost_fn(call), call)
-            x=torch.tensor([3.],dtype=dtype)
+            x=torch.tensor([0. if wrong == 'zero_sign' else 3.],dtype=dtype)
             self.assertTrue(torch.equal(call(x),x))
             self.assertTrue(torch.equal(call(x),x))
         self.assertIsNone(plan.active_plan.get())
@@ -43,7 +48,91 @@ class GraphGeluSelection(unittest.TestCase):
     def test_mismatching_output_keeps_normal(self):
         record=self.run_control(wrong=True)
         self.assertEqual(record['selected'],'normal')
-        self.assertIn('vector',record['rejected'])
+        self.assertIn('0:vector',record['rejected'])
+
+    def test_zero_sign_mismatch_keeps_normal(self):
+        record = self.run_control(wrong='zero_sign')
+        self.assertIn('sign of a zero', record['rejected']['0:vector'])
+        self.assertEqual(record['selected'], 'normal')
+
+    def test_distinct_runtime_layouts_can_choose_opposite_implementations(self):
+        a = ((10, 60, 4096), (245760, 4096, 1))
+        b = ((10, 151, 576), (173952, 1152, 1))
+        routes = []
+        record = {}
+        def call(x):
+            state = plan.active_plan.get()
+            forced = {}
+            if state is not None:
+                seen, override = state
+                if override is None:
+                    seen.update({a: gelu.vendor_into, b: gelu.vendor_into})
+                else:
+                    forced = override
+            routes.append((forced.get(a), forced.get(b)))
+            return x
+        def measure(options, args, **kwargs):
+            options['vector'](*args)
+            wins = routes[-1][1] is None
+            return {'normal': [3., 3.] * 4, 'vector': [2., 2. if wins else 4.] * 4}
+        with torch.no_grad(), patch.object(torch.cuda, 'device', return_value=nullcontext()), \
+             patch.object(plan, 'eligible_graph', return_value=torch.device('cuda:0')), \
+             patch.object(torch.cuda, 'is_current_stream_capturing', return_value=False), \
+             patch('triton.experimental.graph_fusion._resource_benchmark.paired_end_to_end', side_effect=measure):
+            invoke = plan.select_on_graph(call, None, record)
+            invoke(torch.tensor([0.]))
+            invoke(torch.tensor([1.]))
+        self.assertEqual(routes[-1], (gelu.run_into, None))
+        decisions = record['exact_gelu_graph_selection']['layouts']
+        self.assertEqual([step['selected'] for step in decisions], ['vector', 'normal'])
+
+    def test_unscoped_output_is_the_reference(self):
+        key = ((10, 60, 4096), (245760, 4096, 1))
+        audit = {}
+        def call(x):
+            policy = plan.active_plan.get()
+            if policy is None:
+                return x.clone()
+            seen, forced = policy
+            if forced is None:
+                plan.observe_site(seen, key, gelu.vendor_into)
+            return x + 1
+        with torch.no_grad(), patch.object(torch.cuda, 'device', return_value=nullcontext()), \
+             patch.object(plan, 'eligible_graph', return_value=torch.device('cuda:0')), \
+             patch.object(torch.cuda, 'is_current_stream_capturing', return_value=False):
+            prepared = plan.select_on_graph(call, None, audit)
+            torch.testing.assert_close(prepared(torch.tensor([3.])), torch.tensor([3.]))
+        self.assertIn('0:vector', audit['exact_gelu_graph_selection']['rejected'])
+
+    def test_gelu_overload_packet_keeps_out_and_tanh_outside_graph_candidate(self):
+        from torch._subclasses.fake_tensor import FakeTensorMode
+        with FakeTensorMode():
+            value = torch.empty((1024, 3072), device='cuda')
+        graph = torch.fx.Graph()
+        x = graph.placeholder('x')
+        x.meta['val'] = value
+        exact = graph.call_function(torch.ops.aten.gelu, (), {'self': x})
+        tanh = graph.call_function(torch.ops.aten.gelu, (), {'self': x, 'approximate':'tanh'})
+        out = graph.call_function(torch.ops.aten.gelu, (x,), {'out': x})
+        graph.output((exact, tanh, out))
+        compiled, regions = gelu.native_graph_candidate(torch.fx.GraphModule({}, graph))
+        self.assertEqual([entry['node'] for entry in regions], [exact.name])
+        self.assertEqual(len([n for n in compiled.__self__.graph.nodes if n.target is gelu.selected_native]), 1)
+
+    def test_pitched_discovery_preserves_normal_vendor_result(self):
+        x = torch.ones(5, 128)[:, :64]
+        key = tuple(x.shape), tuple(x.stride())
+        observed = {}
+        def changed(inp, *, out):
+            return out.copy_(inp + 10)
+        with patch.object(gelu, 'can_run', return_value=True), \
+             patch.object(gelu, 'selected_into', side_effect=AssertionError('changed normal route')):
+            expected = gelu.selected_native(x)
+            normal = plan.scoped(gelu.selected_native, (observed, None))(x)
+            torch.testing.assert_close(normal, expected)
+            self.assertIs(observed[key], gelu.vendor_into)
+            forced = plan.scoped(gelu.selected_native, (observed, {key: changed}))(x)
+            self.assertTrue(torch.equal(forced, x + 10))
 
     def test_scope_survives_exception(self):
         def fail():
@@ -67,19 +156,19 @@ class GraphGeluSelection(unittest.TestCase):
         y=graph.call_function(operator.add,(x,x))
         y.meta['val']=torch.ones(3)
         graph.output(graph.call_function(operator.iadd,(y,x)))
-        self.assertEqual(_calibration_writes(graph,recognize_fresh_add=True),([],[]))
+        self.assertEqual(_calibration_writes(graph,recognize_functional_allocations=True),([],[]))
         direct=torch.fx.Graph()
         x=direct.placeholder('x')
         view=direct.call_method('view',(x,-1))
         direct.output(direct.call_function(operator.iadd,(view,x)))
-        self.assertEqual(_calibration_writes(direct,recognize_fresh_add=True),([0],[]))
+        self.assertEqual(_calibration_writes(direct,recognize_functional_allocations=True),([0],[]))
 
     def test_fp16_graph_with_exact_output_can_choose_the_vector(self):
         self.assertEqual(self.run_control(dtype=torch.float16)['selected'], 'vector')
 
     def test_recycled_output_cannot_hide_vector_mismatch(self):
         record=self.run_control(wrong=True,shared=True)
-        self.assertIn('vector',record['rejected'])
+        self.assertIn('0:vector',record['rejected'])
         self.assertEqual(record['selected'],'normal')
 
     def test_python_mask_operators_and_true_inplace_writes(self):

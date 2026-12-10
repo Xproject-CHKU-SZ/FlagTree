@@ -1,0 +1,21 @@
+{
+  "case": "U13",
+  "target": "GPUTarget(backend='cuda', arch=3, warp_size=1)",
+  "runtime": {
+    "native": "/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/_C/libtriton.so",
+    "jit": "/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py",
+    "compiler": "/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py",
+    "triton": "/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/__init__.py"
+  },
+  "probe": {
+    "exit": 1,
+    "tests": [
+      {
+        "name": "suite/cases/U13/regression.py::test_pitched_in_kernel_descriptor",
+        "result": "failed",
+        "detail": "to_llvm_pass(pm, opt.arch)\n        else:\n            xpu.passes.ttxpuir.add_allocate_xpu_shared_memory(pm)\n            xpu.passes.ttxpuir.add_convert_tritonxpu_to_llvm_pass(pm, opt.arch, XPUBackend.buffer_len,\n                                                                  metadata[\"is_use_mask_zero\"])\n        passes.common.add_canonicalizer(pm)\n        passes.common.add_cse(pm)\n    \n        # passes.convert.add_cf_to_llvmir(pm)\n        # passes.convert.add_arith_to_llvmir(pm)\n        # passes.common.add_canonicalizer(pm)\n        # passes.common.add_cse(pm)\n        passes.common.add_symbol_dce(pm)\n        if os.environ.get(\"TRITON_DISABLE_LINE_INFO\", \"0\") == \"0\":\n            passes.llvmir.add_di_scope(pm)\n    \n        xpu.passes.llvmxpuir.insert_mfence_check(pm)\n    \n>       pm.run(mod, 'make_llir')\nE       RuntimeError: PassManager::run failed: loc(\"src\"(\"/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U13/regression.py\":11:36)): failed to legalize operation 'tt.make_tensor_descriptor' that was explicitly marked illegal\nE       loc(unknown): op conversion: left unconverted\nE       loc(unknown): op conversion: left unconverted\nE       loc(\"src\"(\"/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U13/regression.py\":11:36)): op conversion: left unconverted\nE       loc(\"dst\"(\"/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U13/regression.py\":12:36)): op conversion: left unconverted\nE       loc(\"/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U13/regression.py\":10:0): op conversion: left unconverted\nE       loc(\"/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U13/regression.py\":10:0): op conversion: left unconverted\nE       loc(\"/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U13/regression.py\":10:0): op conversion: left unconverted\nE       loc(\"/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U13/regression.py\":16:4): op conversion: left unconverted\nE       loc(\"/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U13/regression.py\":10:0): Failures have been detected while processing an MLIR pass pipeline\nE         note: Pipeline failed while executing [`ConvertTritonXPUToLLVM` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`\n\n../../../runtime/triton/backends/xpu/compiler.py:752: RuntimeError"
+      }
+    ]
+  },
+  "matches_historical_issue_predicate": true
+}

@@ -144,12 +144,15 @@ def template_tensor_spans(kernel, signature, graph_lookup):
 
 
 def _native_row_bias_mm(inp, mat1, mat2, *, out, alpha=1, beta=1):
-    """Native FP32 contraction and row add without materializing an M*N bias."""
+    """Write the native contraction in its output dtype before adding a bias vector."""
     import torch
     assert alpha == beta == 1
-    assert inp.ndim == 2 and inp.stride(0) == 0
+    if inp.ndim == 2:
+        assert inp.size(0) == 1 or inp.stride(0) == 0
+        inp = inp[0]
+    assert inp.ndim == 1
     torch.mm(mat1, mat2, out=out)
-    torch.add(out, inp[0], out=out)
+    torch.add(out, inp, out=out)
     return out
 
 

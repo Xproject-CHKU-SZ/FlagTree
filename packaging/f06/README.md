@@ -287,6 +287,24 @@ keeps `x * sigmoid(1.702 * x)`. FP16/BF16 intermediates inside these patterns us
 FP32, while their externally visible outputs keep the original dtype. Inductor
 owns allocation, code generation and the final fusion/splitting decisions.
 
+For FP16 inference on P800, the default whole-model search can also propose
+`inductor_p800_fp32_islands`. Adjacent operations that compute in FP32 can
+share a widened input and keep their intermediate result in FP32 until the
+region exits. The pass recognizes explicit precision conversions and reviewed
+P800 arithmetic contracts. An operation that computes in FP16 or has unknown
+arithmetic ends the region. Removing an intermediate FP16 rounding can change
+values, so the original Inductor path competes with this candidate and the
+selector validates outputs on the calibration inputs before comparing timings.
+For FP16 island selection the numerical reference is eager FP32 on the same
+device. The test compares each output value directly to the FP32 result using
+`abs(actual - ref) <= atol + rtol * abs(ref)`. The original graph determines
+the output dtype and storage relationships. A segment reference uses the
+operands available at that segment; the full-model benchmark runs an independent
+eager FP32 forward from the source weights and original inputs. For example,
+`(2048 + 1) - 2048` gives 1 in eager FP32 and 0 with an intermediate FP16
+store. Later inputs with the same guard reuse the calibrated choice. Assess
+model accuracy on the complete evaluation task as well.
+
 Embedding and advanced indexing keep the original vendor operators because
 this XPU toolchain cannot link the generated bounds assertion. Their bounds
 checks are not disabled. Noncontiguous concatenation also retains the vendor

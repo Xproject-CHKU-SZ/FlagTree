@@ -67,6 +67,38 @@ class ModelPrecisionTests(unittest.TestCase):
             actual['indices'][0]=3
             with self.assertRaises(AssertionError):compare_model_outputs(actual,reference,dict(atol=0,rtol=0))
 
+    def test_uncast_reference_compares_before_any_final_rounding(self):
+        # Exactly halfway between adjacent half values; the final cast rounds to 1.
+        ref = torch.tensor([1 + 2**-11, float('inf'), float('nan')])
+        actual = ref.half()
+        rows = []
+        with self.assertRaisesRegex(AssertionError, '1 finite elements'):
+            compare_model_outputs(actual, ref, dict(atol=0, rtol=0), records=rows,
+                                  output_template=actual, uncast_reference=True)
+        self.assertEqual(rows[0]['elements_outside_uncast_tolerance'], 1)
+        self.assertEqual(rows[0]['nonfinite_mismatches'], 0)
+        compare_model_outputs(actual, ref, dict(atol=2**-11, rtol=0), uncast_reference=True)
+        actual[1] = -float('inf')
+        with self.assertRaisesRegex(AssertionError, '1 nonfinite mismatches'):
+            compare_model_outputs(actual, ref, dict(atol=2**-11, rtol=0), uncast_reference=True)
+        with self.assertRaisesRegex(AssertionError, 'FP32 reference'):
+            compare_model_outputs(actual, ref.half(), dict(atol=1, rtol=1), uncast_reference=True)
+        compare_model_outputs({'score': 1.0, 'count': 3}, {'score': 1.0001, 'count': 3},
+                              dict(atol=.0003, rtol=0), uncast_reference=True)
+        with self.assertRaisesRegex(AssertionError, 'count'):
+            compare_model_outputs({'score': 1.0, 'count': 4}, {'score': 1.0001, 'count': 3},
+                                  dict(atol=.0003, rtol=0), uncast_reference=True)
+
+    def test_uncast_sparse_reference_keeps_coordinate_order_and_duplicate_values(self):
+        coords = torch.tensor([[0, 0, 1]])
+        ref = torch.sparse_coo_tensor(coords, torch.tensor([1., 2., 3.]), (2,))
+        tol = dict(atol=0, rtol=0)
+        compare_model_outputs(ref.half(), ref, tol, uncast_reference=True)
+        for changed in (torch.sparse_coo_tensor(coords, torch.tensor([2., 1., 3.]), (2,)),
+                        torch.sparse_coo_tensor(coords.flip([1]), torch.tensor([3., 2., 1.]), (2,))):
+            with self.assertRaises(AssertionError):
+                compare_model_outputs(changed.half(), ref, tol, uncast_reference=True)
+
     def test_public_structure_and_dtype_remain_strict(self):
         reference={'x':torch.ones(4)};template={'x':torch.ones(4).half()}
         with self.assertRaisesRegex(AssertionError,'dtype'):

@@ -23,6 +23,31 @@ def trace(model, args):
 
 
 class WholeGraphTests(unittest.TestCase):
+    def test_p800_broadcast_tiles_regenerate_the_mask_for_the_largest_config(self):
+        from types import SimpleNamespace as NS
+        from torch._inductor.codegen.triton import TritonScheduling
+        from torch._inductor.virtualized import V
+        from triton.experimental.graph_fusion._native_candidate_scope import native_candidate_scope
+
+        graph = NS(graph_inputs={'bias': None}, name_to_buffer={}, constants={},
+                   get_dtype=lambda name: torch.float16, get_numel=lambda name: 384,
+                   sizevars=NS(statically_known_equals=operator.eq,
+                               statically_known_multiple_of=lambda size, block: size % block == 0))
+        original = TritonScheduling.kernel_type
+        with native_candidate_scope(None, packet_search=True), V.set_graph_handler(graph):
+            for n, expected in [(16384, True), (12288, False), (12289, False)]:
+                k = object.__new__(TritonScheduling.kernel_type)
+                node = NS(read_writes=NS(reads=[NS(name='bias')]))
+                k.features = NS(numel=n, scheduler_nodes=lambda: [node])
+                k.numels = {'x': n}
+                k.fixed_config = None
+                k.inside_reduction = k.no_x_dim = k.cooperative_reduction = False
+                k.optimize_mask = True
+                tree = NS(prefix='x', numel=n, is_reduction=False, grid_dim=0)
+                self.assertEqual(k.max_block('x'), 8192)
+                self.assertEqual(k._has_constant_mask(tree), expected)
+        self.assertIs(TritonScheduling.kernel_type, original)
+
     def test_default_and_explicit_native_delegate_candidate_generation(self):
         from unittest.mock import patch
         from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
@@ -932,6 +957,35 @@ def generated(in_ptr0,out_ptr0,xnumel,XBLOCK):
             gm=trace(Model(),(x,w));before=gm.code
             self.assertIsNone(packed_weight_candidate(gm,(x,w)))
             self.assertEqual(gm.code,before)
+
+    def test_native_column_major_changes_only_private_frozen_weight_layout(self):
+        from triton.experimental.graph_fusion._operator_precision import _linear
+        from triton.experimental.graph_fusion._p800_model_gemm import (
+            column_major_weight_sites, pack_column_major, packed_weight_candidate,
+        )
+        class Projection(torch.nn.Module):
+            def forward(self, x, weight, bias):
+                return torch.ops.flagtree_p800.precision_linear.default(x, weight, bias)
+
+        inputs = (torch.randn(4096, 512), torch.nn.Parameter(torch.randn(128, 512), requires_grad=False),
+                  torch.randn(128))
+        graph = trace(Projection(), inputs)
+        self.assertFalse(column_major_weight_sites(graph, inputs))
+        sites = column_major_weight_sites(graph, inputs, include_native=True)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual((sites[0]['original_stride'], sites[0]['packed_stride']), ((512, 1), (1, 128)))
+        packed, examples, indices, _ = packed_weight_candidate(graph, inputs, include_native=True)
+        self.assertEqual(indices, [1])
+        self.assertEqual(examples[1].stride(), (1, 128))
+        self.assertEqual([n.target for n in packed.graph.nodes if n.op == 'call_function'], [_linear._opoverload])
+        x, w, b = inputs
+        torch.testing.assert_close(packed(x, pack_column_major(w), b), graph(x, w, b), rtol=0.0003, atol=0.0003)
+        self.assertFalse(column_major_weight_sites(graph, (x, torch.nn.Parameter(w), b), include_native=True))
+        # An observable use of the same weight prevents changing its strides.
+        output = next(n for n in graph.graph.nodes if n.op == 'output')
+        parameter = next(n for n in graph.graph.nodes if n.op == 'placeholder' and n.name == 'weight')
+        output.args = ((output.args[0], parameter),)
+        self.assertFalse(column_major_weight_sites(graph, inputs, include_native=True))
 
     def test_weight_layout_cache_invalidates_without_caching_activations(self):
         from triton.experimental.graph_fusion._model_inductor import _ParameterPack

@@ -1798,6 +1798,16 @@ public:
               shape, tensorTy.getElementType(), newClusterEncoding);
         }
         op->getResult(i).setType(controledTensorTy);
+        // M103: nested region operations use this same type rewrite. A
+        // dense splat carries its own tensor type in the value attribute.
+        // Rebuild it here, not only in the top-level createLoopBody switch.
+        if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
+          if (auto value = dyn_cast<DenseElementsAttr>(constant.getValue())) {
+            if (value.isSplat())
+              constant.setValueAttr(DenseElementsAttr::get(
+                  controledTensorTy, value.getSplatValue<Attribute>()));
+          }
+        }
       }
     }
   }
@@ -2119,7 +2129,10 @@ public:
         auto result = expandDimOp.getResult();
         if (auto srcTy = dyn_cast<RankedTensorType>(src.getType())) {
           if (auto resTy = dyn_cast<RankedTensorType>(result.getType())) {
-            if (expandDimOp.getAxis() == 1) {
+            // Only inserting the innermost dimension makes the source
+            // invariant across column tiles. Axis 1 is a middle axis for
+            // rank-three tensors (M141).
+            if (expandDimOp.getAxis() == resTy.getRank() - 1) {
               if (postReduce) {
                 getOpChainBwdPostReduce(outerChain, expandDimOp);
               } else {
@@ -2636,8 +2649,11 @@ public:
       // Insert ExtractSliceOp for TensorType
       SmallVector<Value> newIterArgs(iterArgs.size());
       for (int i = 0; i < iterArgs.size(); ++i) {
-        auto iterArgDefOp = iterArgs[i].getDefiningOp();
-        bool isOuter = inOpChain(outerChain, iterArgDefOp);
+        // M140: every carried accumulator belongs to the reduction tile.
+        // Its producer may also feed another reduction or a broadcast, but
+        // that does not make this consumer's count/variance state unsliced.
+        // Keep the shared producer intact; slice only this loop's initial use.
+        bool isOuter = false;
         auto extractSliceOp = builder.create<triton::xpu::ExtractSliceOp>(
             loc, iterArgs[i].getType(), iterArgs[i]);
         setTensorType(context, extractSliceOp, iterNum, isOuter);
@@ -3044,7 +3060,10 @@ public:
       };
       auto forArg = forOp.getRegionIterArgs()[i];
       forArg.replaceUsesWithIf(inputLoadOp, notUsedForYield);
-      inputLoadOp->moveBefore(&block.front());
+      // M119: the iter_arg is used by both conditional branches and
+      // post-branch selects. The incoming value must dominate all of them;
+      // the block containing the first store can be a child scf.if region.
+      inputLoadOp->moveBefore(&forOp.getBody()->front());
       // Create Store for Output
       auto outputStoreOp = builder.create<triton::xpu::StoreOp>(
           loc, newAllocaOp, yield, Value(), Value(), tensorColSize, false,
@@ -3122,38 +3141,14 @@ public:
                          << "[Unroll Control] Hit Unroll Control For\n");
               vistedForOps.insert(forOp);
               auto &forBlock = forOp.getRegion().front();
-              bool hasIf = false;
+              // Materialize the loop's carried state from its own yield.
+              // A nested if can reorder or partially update its results and
+              // is not the loop's state contract. Using the then-yield swaps
+              // Welford mean/m2, loses masked selects and loads in only one
+              // branch. The regular DAG cloner handles the conditional body.
               SetVector<Operation *> visitedOps;
-              for (auto &inForBlockOp : forBlock) {
-                if (auto ifOp = dyn_cast<scf::IfOp>(inForBlockOp)) {
-                  SmallVector<Operation *> storeOps;
-                  auto &ifBlock = ifOp.getThenRegion().front();
-                  auto yieldOp = cast<scf::YieldOp>(ifBlock.getTerminator());
-                  for (auto [i, yield] :
-                       llvm::enumerate(yieldOp.getOperands())) {
-                    createLoadStore(forOp, yieldOp, yield, i, ifBlock,
-                                    storeOps);
-                  }
-                  // Unroll control
-                  for (auto storeOp : storeOps) {
-                    if (visitedOps.count(storeOp))
-                      continue;
-                    SmallVector<SetVector<Operation *>> unrollOpTrees;
-                    getDAG(storeOp, visitedOps, unrollOpTrees, excludeChainOps,
-                           true, true);
-                    // Find ptr chain of discrete for moving to loop body
-                    SmallVector<int64_t> plan =
-                        planIterNums(unrollOpTrees, "reduce-for");
-                    SmallVector<SetVector<Operation *>> newUnrollOpTrees(
-                        unrollOpTrees);
-                    findDiscretePtrChains(unrollOpTrees, newUnrollOpTrees,
-                                          plan);
-                    unrollControl(context, newUnrollOpTrees, plan);
-                  }
-                  hasIf = true;
-                }
-              }
-              if (!hasIf) {
+              {
+
                 SmallVector<Operation *> storeOps;
                 auto yieldOp = cast<scf::YieldOp>(forBlock.getTerminator());
                 for (auto [i, yield] : llvm::enumerate(yieldOp.getOperands())) {
@@ -3174,7 +3169,7 @@ public:
                   findDiscretePtrChains(unrollOpTrees, newUnrollOpTrees, plan);
                   unrollControl(context, newUnrollOpTrees, plan);
                 }
-              }
+                            }
             }
           }
         }

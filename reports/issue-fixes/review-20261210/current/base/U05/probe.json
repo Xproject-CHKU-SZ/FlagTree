@@ -1,0 +1,36 @@
+{
+  "case": "U05",
+  "target": "GPUTarget(backend='cuda', arch=3, warp_size=1)",
+  "runtime": {
+    "native": "/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/_C/libtriton.so",
+    "jit": "/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/runtime/jit.py",
+    "compiler": "/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/backends/xpu/compiler.py",
+    "triton": "/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/runtime/triton/__init__.py"
+  },
+  "probe": {
+    "exit": 1,
+    "tests": [
+      {
+        "name": "suite/cases/U05/regression.py::test_kl3_tanh_saturation[default-regular]",
+        "result": "failed",
+        "detail": "local = False, scalar = False\n\n    @pytest.mark.parametrize(\"local\", [False, True], ids=[\"regular\", \"tle\"])\n    @pytest.mark.parametrize(\"scalar\", [False, True], ids=[\"default\", \"scalar\"])\n    def test_kl3_tanh_saturation(local, scalar):\n        if not torch.cuda.is_available():\n            pytest.skip(\"requires P800\")\n        target = triton.runtime.driver.active.get_current_target()\n        if target.arch != 3 or target.warp_size != 1:\n            pytest.skip(\"requires KL3\")\n        values = [-float(\"inf\"), -100., -16., -1., -0., 0., 1., 16., 100., float(\"inf\"),\n                  float(\"nan\"), -(2. ** -26), 2. ** -26, -(2. ** -12), 2. ** -12, 0.125]\n        n = 1024 if local else 128\n        x = torch.tensor(values, dtype=torch.float32).repeat(n // len(values))\n        xpu = x.cuda()\n        out = torch.full_like(xpu, -7.)\n        if local:\n            src, dst = [TensorDescriptor.from_tensor(t.reshape(8, 128), [8, 128]) for t in (xpu, out)]\n            _local[(1,)](src, dst, 8, 128, isCloseVectorization=scalar, num_warps=8, num_stages=1)\n        else:\n            _regular[(1,)](xpu, out, n, isCloseVectorization=scalar, num_warps=4)\n        got = out.cpu()\n        expected = x.double().tanh().float()\n>       torch.testing.assert_close(got, expected, rtol=2e-6, atol=1e-7, equal_nan=True)\nE       AssertionError: Tensor-likes are not close!\nE       \nE       Mismatched elements: 32 / 128 (25.0%)\nE       Greatest absolute difference: nan at index (0,) (up to 1e-07 allowed)\nE       Greatest relative difference: nan at index (0,) (up to 2e-06 allowed)\n\n../../../suite/cases/U05/regression.py:49: AssertionError"
+      },
+      {
+        "name": "suite/cases/U05/regression.py::test_kl3_tanh_saturation[default-tle]",
+        "result": "passed",
+        "detail": ""
+      },
+      {
+        "name": "suite/cases/U05/regression.py::test_kl3_tanh_saturation[scalar-regular]",
+        "result": "failed",
+        "detail": "local = False, scalar = True\n\n    @pytest.mark.parametrize(\"local\", [False, True], ids=[\"regular\", \"tle\"])\n    @pytest.mark.parametrize(\"scalar\", [False, True], ids=[\"default\", \"scalar\"])\n    def test_kl3_tanh_saturation(local, scalar):\n        if not torch.cuda.is_available():\n            pytest.skip(\"requires P800\")\n        target = triton.runtime.driver.active.get_current_target()\n        if target.arch != 3 or target.warp_size != 1:\n            pytest.skip(\"requires KL3\")\n        values = [-float(\"inf\"), -100., -16., -1., -0., 0., 1., 16., 100., float(\"inf\"),\n                  float(\"nan\"), -(2. ** -26), 2. ** -26, -(2. ** -12), 2. ** -12, 0.125]\n        n = 1024 if local else 128\n        x = torch.tensor(values, dtype=torch.float32).repeat(n // len(values))\n        xpu = x.cuda()\n        out = torch.full_like(xpu, -7.)\n        if local:\n            src, dst = [TensorDescriptor.from_tensor(t.reshape(8, 128), [8, 128]) for t in (xpu, out)]\n            _local[(1,)](src, dst, 8, 128, isCloseVectorization=scalar, num_warps=8, num_stages=1)\n        else:\n            _regular[(1,)](xpu, out, n, isCloseVectorization=scalar, num_warps=4)\n        got = out.cpu()\n        expected = x.double().tanh().float()\n>       torch.testing.assert_close(got, expected, rtol=2e-6, atol=1e-7, equal_nan=True)\nE       AssertionError: Tensor-likes are not close!\nE       \nE       Mismatched elements: 32 / 128 (25.0%)\nE       Greatest absolute difference: nan at index (0,) (up to 1e-07 allowed)\nE       Greatest relative difference: nan at index (0,) (up to 2e-06 allowed)\n\n../../../suite/cases/U05/regression.py:49: AssertionError"
+      },
+      {
+        "name": "suite/cases/U05/regression.py::test_kl3_tanh_saturation[scalar-tle]",
+        "result": "failed",
+        "detail": "local = True, scalar = True\n\n    @pytest.mark.parametrize(\"local\", [False, True], ids=[\"regular\", \"tle\"])\n    @pytest.mark.parametrize(\"scalar\", [False, True], ids=[\"default\", \"scalar\"])\n    def test_kl3_tanh_saturation(local, scalar):\n        if not torch.cuda.is_available():\n            pytest.skip(\"requires P800\")\n        target = triton.runtime.driver.active.get_current_target()\n        if target.arch != 3 or target.warp_size != 1:\n            pytest.skip(\"requires KL3\")\n        values = [-float(\"inf\"), -100., -16., -1., -0., 0., 1., 16., 100., float(\"inf\"),\n                  float(\"nan\"), -(2. ** -26), 2. ** -26, -(2. ** -12), 2. ** -12, 0.125]\n        n = 1024 if local else 128\n        x = torch.tensor(values, dtype=torch.float32).repeat(n // len(values))\n        xpu = x.cuda()\n        out = torch.full_like(xpu, -7.)\n        if local:\n            src, dst = [TensorDescriptor.from_tensor(t.reshape(8, 128), [8, 128]) for t in (xpu, out)]\n            _local[(1,)](src, dst, 8, 128, isCloseVectorization=scalar, num_warps=8, num_stages=1)\n        else:\n            _regular[(1,)](xpu, out, n, isCloseVectorization=scalar, num_warps=4)\n        got = out.cpu()\n        expected = x.double().tanh().float()\n>       torch.testing.assert_close(got, expected, rtol=2e-6, atol=1e-7, equal_nan=True)\nE       AssertionError: Tensor-likes are not close!\nE       \nE       Mismatched elements: 256 / 1024 (25.0%)\nE       Greatest absolute difference: nan at index (0,) (up to 1e-07 allowed)\nE       Greatest relative difference: nan at index (0,) (up to 2e-06 allowed)\n\n../../../suite/cases/U05/regression.py:49: AssertionError"
+      }
+    ]
+  },
+  "matches_historical_issue_predicate": true
+}

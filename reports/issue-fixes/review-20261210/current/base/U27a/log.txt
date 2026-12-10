@@ -1,0 +1,116 @@
+XCCL /root/miniconda/envs/python310_torch29_cuda/lib/python3.10/site-packages/torch_xmlir/xccl//so/libbkcl.so loaded
+[35mSYMBOL_REWRITE [0m[32mtorch success[0m
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U27a/case.py:9:0: error: invalid element type in packLLElements. Expected '!llvm.ptr<2>' but got '!llvm.ptr'
+LLVM ERROR: element type mismatch when packing elements for LLVM struct
+#cluster = #triton_xpu.cluster<{sizePerCore = [1], coresPerGroup = [1], groupsPerCluster = [64], order = [0]}>
+#cluster1 = #triton_xpu.cluster<{sizePerCore = [1, 8], coresPerGroup = [1, 1], groupsPerCluster = [64, 1], order = [0, 1]}>
+#cluster2 = #triton_xpu.cluster<{sizePerCore = [1, 1], coresPerGroup = [1, 1], groupsPerCluster = [64, 1], order = [0, 1]}>
+#cluster3 = #triton_xpu.cluster<{sizePerCore = [8], coresPerGroup = [1], groupsPerCluster = [1], order = [0]}>
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>
+#shared1 = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module attributes {triton_xpu.target = "xpu:3", "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 64 : i32, "ttg.threads-per-warp" = 1 : i32} {
+  tt.func public @row_sum(%arg0: !tt.tensordesc<tensor<64x8xf32>>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64, %arg5: !tt.tensordesc<tensor<64xf32>>, %arg6: i32, %arg7: i64, %arg8: i32 {tt.divisibility = 16 : i32}, %arg9: i32, %arg10: i32, %arg11: i32) attributes {noinline = false} {
+    %c64_i32 = arith.constant 64 : i32
+    %c0_i32 = arith.constant 0 : i32
+    %c8_i32 = arith.constant 8 : i32
+    %cst = arith.constant dense<0.000000e+00> : tensor<64xf32, #cluster>
+    %c16_i32 = arith.constant 16 : i32
+    %c24_i32 = arith.constant 24 : i32
+    %0 = triton_xpu.get_cluster_id : i32
+    %1 = triton_xpu.get_num_cluster : i32
+    %2 = arith.muli %arg9, %arg10 : i32
+    %3 = arith.muli %2, %arg11 : i32
+    %4 = arith.index_cast %0 : i32 to index
+    %5 = arith.index_cast %3 : i32 to index
+    %6 = arith.index_cast %1 : i32 to index
+    scf.for %arg12 = %4 to %5 step %6 {
+      %7 = arith.index_cast %arg12 : index to i32
+      %8 = arith.divsi %7, %arg11 : i32
+      %9 = arith.divsi %8, %arg10 : i32
+      %10 = arith.muli %9, %c64_i32 : i32
+      %11 = ttg.local_alloc {xpu.tile_layout = #cluster1} : () -> !ttg.memdesc<64x8xf32, #shared, #smem, mutable>
+      %12 = ttg.local_alloc {xpu.tile_layout = #cluster1} : () -> !ttg.memdesc<64x8xf32, #shared, #triton_xpu.smem, mutable>
+      %13 = ttg.local_alloc {xpu.tile_layout = #cluster1} : () -> !ttg.memdesc<64x8xf32, #shared, #smem, mutable>
+      %14 = ttg.local_alloc {xpu.tile_layout = #cluster1} : () -> !ttg.memdesc<64x8xf32, #shared, #triton_xpu.smem, mutable>
+      %15 = ttg.local_alloc {xpu.tile_layout = #cluster} : () -> !ttg.memdesc<64xf32, #shared1, #smem, mutable>
+      %16 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32, #cluster>
+      %17 = triton_xpu.convert_layout %16 : tensor<64xi32, #cluster> -> tensor<64xi32>
+      %18 = triton_xpu.convert_layout %16 : tensor<64xi32, #cluster> -> tensor<64xi32, #ttg.slice<{dim = 1, parent = #cluster2}>>
+      %19 = tt.expand_dims %18 {axis = 1 : i32} : tensor<64xi32, #ttg.slice<{dim = 1, parent = #cluster2}>> -> tensor<64x1xi32, #cluster2>
+      %20 = triton_xpu.broadcast %19 : tensor<64x1xi32, #cluster2> -> tensor<64x8xi32, #cluster1>
+      %21 = triton_xpu.convert_layout %20 : tensor<64x8xi32, #cluster1> -> tensor<64x8xi32>
+      %22 = tt.make_range {end = 8 : i32, start = 0 : i32} : tensor<8xi32, #cluster3>
+      %23 = triton_xpu.convert_layout %22 : tensor<8xi32, #cluster3> -> tensor<8xi32, #ttg.slice<{dim = 0, parent = #cluster1}>>
+      %24 = tt.expand_dims %23 {axis = 0 : i32} : tensor<8xi32, #ttg.slice<{dim = 0, parent = #cluster1}>> -> tensor<1x8xi32, #cluster1>
+      %25 = triton_xpu.broadcast %24 : tensor<1x8xi32, #cluster1> -> tensor<64x8xi32, #cluster1>
+      %26 = triton_xpu.convert_layout %25 : tensor<64x8xi32, #cluster1> -> tensor<64x8xi32>
+      %27 = "triton_xpu.tle_local_ptr"(%15, %17) <{operandSegmentSizes = array<i32: 1, 1, 0>}> : (!ttg.memdesc<64xf32, #shared1, #smem, mutable>, tensor<64xi32>) -> tensor<64x!tt.ptr<f32, 0>>
+      %28 = arith.cmpi sgt, %arg8, %c0_i32 : i32
+      scf.if %28 {
+        "triton_xpu.tle_copy_g2l"(%arg0, %10, %c0_i32, %11, %arg3, %arg4, %arg1, %arg2) <{is_sync = false, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> {xpu.tile_layout = #cluster1} : (!tt.tensordesc<tensor<64x8xf32>>, i32, i32, !ttg.memdesc<64x8xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+      }
+      %29 = arith.cmpi sgt, %arg8, %c8_i32 : i32
+      scf.if %29 {
+        "triton_xpu.tle_copy_g2l"(%arg0, %10, %c8_i32, %12, %arg3, %arg4, %arg1, %arg2) <{is_sync = false, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> {xpu.tile_layout = #cluster1} : (!tt.tensordesc<tensor<64x8xf32>>, i32, i32, !ttg.memdesc<64x8xf32, #shared, #triton_xpu.smem, mutable>, i64, i64, i32, i32) -> ()
+      }
+      %30:5 = scf.for %arg13 = %c0_i32 to %arg8 step %c16_i32 iter_args(%arg14 = %cst, %arg15 = %11, %arg16 = %12, %arg17 = %13, %arg18 = %14) -> (tensor<64xf32, #cluster>, !ttg.memdesc<64x8xf32, #shared, #smem, mutable>, !ttg.memdesc<64x8xf32, #shared, #triton_xpu.smem, mutable>, !ttg.memdesc<64x8xf32, #shared, #smem, mutable>, !ttg.memdesc<64x8xf32, #shared, #triton_xpu.smem, mutable>)  : i32 {
+        triton_xpu.tle_wait
+        %32 = arith.addi %arg13, %c16_i32 : i32
+        %33 = arith.cmpi slt, %32, %arg8 : i32
+        scf.if %33 {
+          "triton_xpu.tle_copy_g2l"(%arg0, %10, %32, %arg17, %arg3, %arg4, %arg1, %arg2) <{is_sync = false, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> {xpu.tile_layout = #cluster1} : (!tt.tensordesc<tensor<64x8xf32>>, i32, i32, !ttg.memdesc<64x8xf32, #shared, #smem, mutable>, i64, i64, i32, i32) -> ()
+        }
+        %34 = "triton_xpu.tle_local_ptr"(%arg15, %21, %26) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x8xf32, #shared, #smem, mutable>, tensor<64x8xi32>, tensor<64x8xi32>) -> tensor<64x8x!tt.ptr<f32, 0>, #cluster1>
+        %35 = tt.load %34 : tensor<64x8x!tt.ptr<f32, 0>, #cluster1>
+        %36 = "triton_xpu.reduce"(%35, %c0_i32) <{axis = 1 : i32, loopNum = 1 : i32}> ({
+        ^bb0(%arg19: f32, %arg20: f32):
+          %42 = arith.addf %arg19, %arg20 : f32
+          triton_xpu.reduce.return %42 : f32
+        }) : (tensor<64x8xf32, #cluster1>, i32) -> tensor<64xf32, #ttg.slice<{dim = 1, parent = #cluster1}>>
+        %37 = triton_xpu.convert_layout %36 : tensor<64xf32, #ttg.slice<{dim = 1, parent = #cluster1}>> -> tensor<64xf32, #cluster>
+        %38 = arith.addf %arg14, %37 : tensor<64xf32, #cluster>
+        %39 = arith.addi %arg13, %c8_i32 : i32
+        %40 = arith.cmpi slt, %39, %arg8 : i32
+        %41 = scf.if %40 -> (tensor<64xf32, #cluster>) {
+          triton_xpu.tle_wait {mask = 2 : i32}
+          %42 = arith.addi %arg13, %c24_i32 : i32
+          %43 = arith.cmpi slt, %42, %arg8 : i32
+          scf.if %43 {
+            "triton_xpu.tle_copy_g2l"(%arg0, %10, %42, %arg18, %arg3, %arg4, %arg1, %arg2) <{is_sync = false, operandSegmentSizes = array<i32: 1, 2, 1, 2, 2>}> {xpu.tile_layout = #cluster1} : (!tt.tensordesc<tensor<64x8xf32>>, i32, i32, !ttg.memdesc<64x8xf32, #shared, #triton_xpu.smem, mutable>, i64, i64, i32, i32) -> ()
+          }
+          %44 = "triton_xpu.tle_local_ptr"(%arg16, %21, %26) <{operandSegmentSizes = array<i32: 1, 2, 0>}> : (!ttg.memdesc<64x8xf32, #shared, #triton_xpu.smem, mutable>, tensor<64x8xi32>, tensor<64x8xi32>) -> tensor<64x8x!tt.ptr<f32, 2>, #cluster1>
+          %45 = tt.load %44 : tensor<64x8x!tt.ptr<f32, 2>, #cluster1>
+          %46 = "triton_xpu.reduce"(%45, %c0_i32) <{axis = 1 : i32, loopNum = 1 : i32}> ({
+          ^bb0(%arg19: f32, %arg20: f32):
+            %49 = arith.addf %arg19, %arg20 : f32
+            triton_xpu.reduce.return %49 : f32
+          }) : (tensor<64x8xf32, #cluster1>, i32) -> tensor<64xf32, #ttg.slice<{dim = 1, parent = #cluster1}>>
+          %47 = triton_xpu.convert_layout %46 : tensor<64xf32, #ttg.slice<{dim = 1, parent = #cluster1}>> -> tensor<64xf32, #cluster>
+          %48 = arith.addf %38, %47 : tensor<64xf32, #cluster>
+          scf.yield %48 : tensor<64xf32, #cluster>
+        } else {
+          scf.yield %38 : tensor<64xf32, #cluster>
+        }
+        scf.yield %41, %arg17, %arg18, %arg15, %arg16 : tensor<64xf32, #cluster>, !ttg.memdesc<64x8xf32, #shared, #smem, mutable>, !ttg.memdesc<64x8xf32, #shared, #triton_xpu.smem, mutable>, !ttg.memdesc<64x8xf32, #shared, #smem, mutable>, !ttg.memdesc<64x8xf32, #shared, #triton_xpu.smem, mutable>
+      } {triton_xpu.tle_pipelined, tt.num_stages = 3 : i32}
+      %31 = triton_xpu.convert_layout %30#0 : tensor<64xf32, #cluster> -> tensor<64xf32>
+      tt.store %27, %31 : tensor<64x!tt.ptr<f32, 0>>
+      "triton_xpu.tle_copy_l2g"(%arg5, %10, %15, %arg7, %arg6) <{is_sync = true, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1>}> {xpu.tile_layout = #cluster} : (!tt.tensordesc<tensor<64xf32>>, i32, !ttg.memdesc<64xf32, #shared1, #smem, mutable>, i64, i32) -> ()
+    }
+    tt.return
+  }
+}
+
+{-#
+  external_resources: {
+    mlir_reproducer: {
+      pipeline: "builtin.module(convert-scf-to-cf{allow-pattern-rollback=true}, allocate-xpu-shared-memory, convert-triton-xpu-to-llvm{buffer_size=128 is-use-mask-zero=false xpu_arch=3}, canonicalize{  max-iterations=10 max-num-rewrites=-1 region-simplify=normal test-convergence=false top-down=true}, cse, symbol-dce, enable-line-info, llvm.func(llvmxpu-mfence-check))",
+      disable_threading: true,
+      verify_each: true
+    }
+  }
+#-}
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U27a/case.py:9:0: error: Failures have been detected while processing an MLIR pass pipeline
+/data2/zhaoweiming/flagtree-review-62a0-TohdekKx/suite/cases/U27a/case.py:9:0: note: Pipeline failed while executing [`ConvertTritonXPUToLLVM` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+probe: U27a True

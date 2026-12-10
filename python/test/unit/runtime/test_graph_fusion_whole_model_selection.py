@@ -8,6 +8,65 @@ from triton.experimental.graph_fusion._whole_model_selection import (
 
 
 class SelectionTests(unittest.TestCase):
+    def test_layout_compile_rejection_preserves_parent_and_device_fault_propagates(self):
+        from torch._dynamo.exc import Unsupported
+        class Native:
+            def __call__(self, x):
+                return x
+            def _f06_gemm_variants(self):
+                def packed(x):
+                    raise Unsupported(message)
+                return {'column_major': packed}
+        base = Native()
+        def choose(record):
+            return select_whole_model({'native': ModelRoute(base)}, validation_inputs=[((3,), {})],
+                validate=lambda name, out, args, kwargs: self.assertEqual(out, 3),
+                measure=lambda call: [1.], record=record)
+        message = 'unsupported layout'
+        record = {}
+        self.assertIs(choose(record), base)
+        self.assertEqual(record['rejected'][0]['route'], 'native__column_major')
+        self.assertEqual(record['rejected'][0]['stage'], 'variant_compilation')
+        message = 'device-side assert triggered'
+        with self.assertRaisesRegex(Unsupported, 'device-side assert'):
+            choose({})
+
+    def test_fp16_without_rounding_edge_validates_only_native(self):
+        def prepare(name):
+            self.assertEqual(name, 'inductor_native')
+            return lambda x: (x, x + 1), set(), False
+
+        with patch('triton.experimental.graph_fusion._resource_benchmark.end_to_end') as timer:
+            record = {}
+            call, route = select_p800_inference_paths(prepare, 2, lambda out: self.assertEqual(out, (2, 3)),
+                                                       record, dtype='float16')
+        self.assertEqual((route, call(2)), ('inductor_native', (2, 3)))
+        timer.assert_not_called()
+
+    def test_fp16_candidate_needs_all_outputs_and_faster_end_to_end_time(self):
+        from triton.experimental.graph_fusion._model_inductor import FP16_ISLAND_ROUTE
+
+        native = 'inductor_native'
+        for auxiliary, micros, winner in [(3, 50, FP16_ISLAND_ROUTE), (3, 200, native), (4, 50, native)]:
+            with self.subTest(auxiliary=auxiliary, micros=micros):
+                calls = {native: lambda x: (x, x + 1), FP16_ISLAND_ROUTE: lambda x: (x, auxiliary)}
+                prepared, measured, record = [], [], {}
+
+                def prepare(name):
+                    prepared.append(name)
+                    return calls[name], {FP16_ISLAND_ROUTE} if name == native else set(), name != native
+
+                def measure(call, args, *, count):
+                    measured.append(call)
+                    return [100 if call is calls[native] else micros] * count
+
+                with patch('triton.experimental.graph_fusion._resource_benchmark.end_to_end', side_effect=measure):
+                    _, route = select_p800_inference_paths(prepare, 2, lambda out: self.assertEqual(out, (2, 3)),
+                                                           record, dtype='float16')
+                self.assertEqual(prepared, [native, FP16_ISLAND_ROUTE])
+                self.assertEqual(route, winner)
+                self.assertEqual(calls[FP16_ISLAND_ROUTE] in measured, auxiliary == 3)
+
     def test_public_paths_validate_auxiliary_output_and_skip_unchanged_layout(self):
         native = 'inductor_native'
         tuned = 'inductor_p800_tuned'

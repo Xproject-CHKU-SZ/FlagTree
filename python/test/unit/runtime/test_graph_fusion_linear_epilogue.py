@@ -47,6 +47,96 @@ class LinearEpilogueTest(unittest.TestCase):
         graph.output((linear, gelu) if also_return_linear else gelu)
         return fx.GraphModule({}, graph)
 
+    def test_fp16_row_bias_accepts_views_and_retains_native_scaling_and_mutations(self):
+        gm = self.graph(dtype=torch.float16, addmm=True, rows=5)
+        node = next(n for n in gm.graph.nodes if n.target == torch.ops.aten.addmm.default)
+        bias = node.args[0]
+        def set_bias(shape, stride):
+            bias.meta['val'] = FakeTensor(FakeTensorMode(), torch.empty_strided(
+                shape, stride, dtype=torch.float16, device='meta'), torch.device('cuda:0'))
+
+        for shape, stride, expected in (((1536,), (2,), True), ((1, 1536), (1536, 1), True),
+                                        ((5, 1536), (0, 2), True), ((5, 1536), (1536, 1), False),
+                                        ((5, 1), (1, 1), False)):
+            set_bias(shape, stride)
+            self.assertEqual(list(epilogue.fp16_row_bias_sites(gm.graph)), [node] if expected else [])
+        set_bias((1536,), (1,))
+        for kwargs in ({'alpha': 2}, {'beta': 0}, {'beta': float('nan')}, {'out': bias}):
+            node.kwargs = kwargs
+            self.assertEqual(list(epilogue.fp16_row_bias_sites(gm.graph)), [])
+        node.kwargs = {}
+        node.target = torch.ops.aten.addmm.out
+        self.assertEqual(list(epilogue.fp16_row_bias_sites(gm.graph)), [])
+        for dtype in (torch.float32, torch.bfloat16):
+            self.assertEqual(list(epilogue.fp16_row_bias_sites(self.graph(dtype=dtype, addmm=True).graph)), [])
+
+    def test_fp16_vector_bias_keeps_rounded_product_and_input_aliases(self):
+        # The unrounded product plus -2048 would be one; the stored half product is 2048.
+        lhs = torch.tensor([[2048., 1.], [2048., 1.]], dtype=torch.float16)
+        rhs = torch.ones(3, 2, dtype=torch.float16).t()
+        bias = torch.full((6,), -2048., dtype=torch.float16)[::2]
+        for view in (bias, bias[None], bias.expand(2, 3)):
+            got = epilogue._fp16_row_bias_mm(view, lhs, rhs)
+            self.assertTrue(torch.equal(got, torch.zeros_like(got)))
+            self.assertFalse(torch._C._is_alias_of(got, lhs))
+            self.assertFalse(torch._C._is_alias_of(got, view))
+        torch.testing.assert_close(bias, torch.full_like(bias, -2048.), atol=0, rtol=0)
+
+    def test_engine_rejects_an_fp16_rounding_difference_at_the_last_output_element(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from triton.experimental.graph_fusion import _engine_runtime as engine
+        x = torch.zeros(128, 2, dtype=torch.float16)
+        x[-1] = torch.tensor([2048., 1.], dtype=torch.float16)
+        w = torch.ones(2, 1, dtype=x.dtype)
+        b = torch.tensor([-2048.], dtype=x.dtype)
+        def native(args):
+            return b, torch.addmm(b, x, w)
+        def split(args):
+            return b, epilogue._fp16_row_bias_mm(b, x, w)
+        self.assertEqual((native([])[1] != split([])[1]).nonzero().tolist(), [[127, 0]])
+        functions = {'fused': native, 'vector-bias': split}
+        receipt = {'covers': {k: {'pairs': []} for k in functions}}
+        runner = engine.bind(SimpleNamespace(current_callable=native), functions, receipt, False,
+                             {k: ((), ()) for k in functions})
+        # Device selection requires a P800-like caller. The alternatives above run
+        # on CPU and exercise the production output admission and search functions.
+        device_arg = FakeTensor(FakeTensorMode(), torch.empty(1, device='meta'), torch.device('cuda:0'))
+        with patch.object(torch.cuda, 'device', return_value=nullcontext()), \
+                patch.object(torch.cuda, 'current_stream', return_value=SimpleNamespace(synchronize=lambda: None)), \
+                patch.object(torch.cuda, 'is_current_stream_capturing', return_value=False):
+            got = runner.current_callable([device_arg])
+        self.assertTrue(torch.equal(got[1], native([])[1]))
+        self.assertEqual(receipt['selected'], 'fused/single')
+        self.assertIn('vector-bias/single', receipt['ineligible_output'])
+        self.assertNotIn('vector-bias/single', receipt['calibration_ms'])
+
+    def test_fp16_vector_bias_competes_on_a_graph_without_an_engine_fork(self):
+        from types import SimpleNamespace
+        from torch._inductor import config
+        from triton.experimental.graph_fusion import _engine_runtime as engine
+        gm = self.graph(rows=3, addmm=True, dtype=torch.float16)
+        graph = gm.graph
+        node = next(n for n in graph.nodes if n.target == torch.ops.aten.addmm.default)
+        gelu = next(n for n in graph.nodes if n.target == torch.ops.flagtree_p800.vendor_gelu.default)
+        gelu.replace_all_uses_with(node)
+        graph.erase_node(gelu)
+        gm.recompile()
+        receipt = {}
+        def compiler(g):
+            if config.post_grad_custom_post_pass:
+                config.post_grad_custom_post_pass(g.graph)
+            return SimpleNamespace(current_callable=g.forward, mutated_input_idxs=[], output_strides=[])
+        with patch.dict(os.environ, {'FLAGTREE_P800_ENGINE_SCHEDULE': 'auto'}), patch.object(
+                engine, 'install_codegen'), patch.object(engine, 'bind') as race:
+            engine.compile_plans(gm, (), {}, compiler, receipt, fuse_graph=False)
+        covers = receipt['graph_fusion'][0]['covers']
+        self.assertEqual(covers['vector-bias']['fp16_row_bias_nodes'], [node.name])
+        self.assertEqual(covers['vector-bias']['pairs'], [])
+        self.assertIn('vector-bias', race.call_args.args[1])
+        self.assertIn('fused', race.call_args.args[1])
+        self.assertEqual(node.target, torch.ops.aten.addmm.default)
+
     def test_unvalidated_projection_preserves_exact_gelu_for_any_module(self):
         for owner in (None, 'transformers.models.roberta.modeling_roberta.RobertaIntermediate',
                       'transformers.models.bert.modeling_bert.BertIntermediate'):
