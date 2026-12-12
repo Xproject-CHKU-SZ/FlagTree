@@ -1,0 +1,23 @@
+diff --git a/bishengir/include/bishengir/Interfaces/CopyOpInterface.h b/bishengir/include/bishengir/Interfaces/CopyOpInterface.h
+index b6a7fc02..7c434d21 100644
+--- a/bishengir/include/bishengir/Interfaces/CopyOpInterface.h
++++ b/bishengir/include/bishengir/Interfaces/CopyOpInterface.h
+@@ -22,9 +22,18 @@
+ // definition generated from bishengir/Interfaces/CopyOpInterface.td. On
+ // LLVM < 22 MLIR still ships it (pulled in transitively via MemRef.h etc.),
+ // so this wrapper is a no-op there.
++//
++// LLVM releases that still ship the interface keep their own copy: defining
++// the vendored one as well would redefine mlir::CopyOpInterface, because the
++// include guard of the tablegen source is not carried over into the generated
++// header. Prefer the MLIR copy whenever it is still available.
+ #ifdef __LLVM_MAJOR_VERSION_22_COMPATIBLE__
++#if __has_include("mlir/Interfaces/CopyOpInterface.h")
++#include "mlir/Interfaces/CopyOpInterface.h"
++#else
+ #include "mlir/IR/OpDefinition.h"
+ #include "bishengir/Interfaces/CopyOpInterface.h.inc"
+ #endif
++#endif
+ 
+ #endif // BISHENGIR_INTERFACES_COPYOPINTERFACE_H
