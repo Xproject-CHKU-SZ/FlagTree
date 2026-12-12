@@ -436,7 +436,9 @@ class TilingAxesParser(AxesKeyParser):
     1. Tiling axis parameters must be calculated within the `tl.arange` function and the `for` loop
        using `tl.range`.
     2. Without mask comparision, it is impossible to confirm the exact tiling axis, which would lead
-       to parameter parsing failure. (eg. mask = offsets < n_elements).
+       to parameter parsing failure. (eg. mask = offsets < n_elements). When the mask comparison is not
+       available, the axis is inferred from the bound of the tiling loop instead.
+       (eg. `for k in range(0, tl.cdiv(K, BLOCK_K))` tiles the axis whose length is K).
     3. The identified tiling axes are limited to the list of candidated parameters, ensuring that
        only those parameters that can be dynamically adjusted through the autotune process are considered.
     """
@@ -457,37 +459,122 @@ class TilingAxesParser(AxesKeyParser):
         self.tiling_axes = dict()
         self.candidates_params = candidates_params
         self.candidates_params_for_loop = list()
+        # tiling parameter -> the axis bound expression of the loop that tiles it
+        self.loop_bounds = dict()
 
     def parse(self) -> Dict[str, str]:
+        # Two-pass parsing: the loop-driven candidates must be known *before* the
+        # `tl.arange` assignments are inspected, otherwise the result depends on the
+        # order of the statements in the source code.
+        self._collect_loop_candidates()
         super().parse()
         return self.tiling_axes
 
-    def visit_For(self, node):
-        if isinstance(node.iter, ast.Call) and len(node.iter.args) == 3:
-            step_expr = node.iter.args[2]
-            for_loop_param = self._extract_unique_candidate(step_expr)
-            if (for_loop_param is not None and for_loop_param not in self.candidates_params_for_loop):
-                self.candidates_params_for_loop.append(for_loop_param)
-        self.generic_visit(node)
-
     def visit_Assign(self, node):
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            # handle FloorDiv
-            if isinstance(node.value, ast.BinOp) and isinstance(node.value.op, ast.FloorDiv):
-                denominator = node.value.right
-                denominator_param = self._extract_unique_candidate(denominator)
-                if denominator_param is not None and \
-                   denominator_param not in self.candidates_params_for_loop:
-                    self.candidates_params_for_loop.append(denominator_param)
-                    self.visit(self.func_ast)
-
             tiling_axes_val = self.get_tiling_axes_val(node.value)
             if tiling_axes_val is not None and \
                tiling_axes_val in self.candidates_params_for_loop:
                 tiling_axes_key = self.get_axis(tiling_axes_val)
+                if not tiling_axes_key:
+                    # Fall back to the loop bound, e.g. `for k in range(0, tl.cdiv(K, BLOCK_K))`
+                    # tells that BLOCK_K tiles the axis whose length is K.
+                    tiling_axes_key = self._infer_axis_from_loop_bound(tiling_axes_val)
                 if tiling_axes_key:
                     self.tiling_axes[tiling_axes_key] = tiling_axes_val
         self.generic_visit(node)
+
+    # ------------------------------------------------------------------
+    # candidate collection (first pass)
+    # ------------------------------------------------------------------
+    def _collect_loop_candidates(self):
+        """
+        Collect the constexpr parameters that are used as the tiling step of a loop.
+
+        The supported loop forms are:
+          1. `range(start, end, step)` / `tl.range(start, end, step)` -> `step`
+          2. `range(start, tl.cdiv(extent, step))`                     -> `step`
+          3. `range(start, (extent + step - 1) // step)`               -> `step`
+        The step may also be stored in a variable first:
+          4. `n_iter = extent // step` / `n_iter = tl.cdiv(extent, step)`
+        """
+        for node in ast.walk(self.func_ast):
+            if isinstance(node, ast.For):
+                self._collect_from_for(node)
+            elif isinstance(node, ast.Assign):
+                self._collect_from_assign(node)
+
+    def _collect_from_for(self, node):
+        if not isinstance(node.iter, ast.Call):
+            return
+        args = node.iter.args
+        if len(args) == 0:
+            return
+        if len(args) >= 3:
+            step_expr = args[2]
+            bound_expr = args[1]
+        elif len(args) == 2:
+            step_expr, bound_expr = self._split_step_and_bound(args[1])
+            if step_expr is None:
+                return
+        else:
+            return
+        self._add_candidate(step_expr, bound_expr)
+
+    def _collect_from_assign(self, node):
+        if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
+            return
+        value = node.value
+        if isinstance(value, ast.BinOp) and isinstance(value.op, ast.FloorDiv):
+            # `n_iter = extent // step`
+            self._add_candidate(value.right, value.left)
+        elif self._is_cdiv_call(value):
+            # `n_iter = tl.cdiv(extent, step)`
+            self._add_candidate(value.args[1], value.args[0])
+
+    def _add_candidate(self, step_expr, bound_expr):
+        step_param = self._extract_unique_candidate(step_expr)
+        if step_param is None:
+            return
+        if step_param not in self.candidates_params_for_loop:
+            self.candidates_params_for_loop.append(step_param)
+        if bound_expr is not None and step_param not in self.loop_bounds:
+            self.loop_bounds[step_param] = bound_expr
+
+    def _split_step_and_bound(self, stop_expr):
+        """
+        Split the stop expression of a 2-argument `range()` into the tiling step and
+        the axis bound. Returns (None, None) when the step cannot be determined.
+        """
+        if self._is_cdiv_call(stop_expr):
+            return stop_expr.args[1], stop_expr.args[0]
+        if isinstance(stop_expr, ast.BinOp) and isinstance(stop_expr.op, ast.FloorDiv):
+            return stop_expr.right, stop_expr.left
+        return None, None
+
+    @staticmethod
+    def _is_cdiv_call(node):
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'cdiv' and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == 'tl' and len(node.args) == 2)
+
+    # ------------------------------------------------------------------
+    # axis inference
+    # ------------------------------------------------------------------
+    def _infer_axis_from_loop_bound(self, param):
+        """
+        Infer the axis tiled by `param` from the bound of the loop that uses it.
+
+        e.g. `for k in range(0, tl.cdiv(K, BLOCK_K))` tiles the axis whose length is K.
+        """
+        bound = self.loop_bounds.get(param, None)
+        if bound is None:
+            return None
+        matched = [axis for axis, length_name in self.keys.items()
+                   if self.contains_target_var(bound, length_name)]
+        if len(matched) == 1:
+            return matched[0]
+        return None
 
     def get_tiling_axes_val(self, node):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):

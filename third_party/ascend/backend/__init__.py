@@ -21,8 +21,6 @@
 import logging
 from triton._C.libtriton.ascend import ir as ascend_ir
 
-from .testing import do_bench_npu
-
 
 def _apply_ascend_patch():
     from triton.compiler.code_generator import CodeGenerator
@@ -49,6 +47,19 @@ def _apply_ascend_patch():
 
         CodeGenerator.__init__ = _patched_cg_init
         CodeGenerator._ascend_patch_applied = True
+
+
+def __getattr__(name):
+    # `do_bench_npu` lives in a module that imports torch, and this package is
+    # imported while triton itself is being initialized. Importing torch that
+    # early breaks `import triton`, because torch's dynamo imports triton back
+    # and then looks up `triton.language.dtype` on a partially initialized
+    # triton module. Resolve the symbol lazily instead.
+    if name == "do_bench_npu":
+        from .testing import do_bench_npu
+        globals()["do_bench_npu"] = do_bench_npu
+        return do_bench_npu
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = ["do_bench_npu"]

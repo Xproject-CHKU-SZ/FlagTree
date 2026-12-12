@@ -279,6 +279,65 @@ def bc_to_linalg_by_bishengir_opt(bc_data: bytes, metadata, opt):
         return linalg_text
 
 
+_MLIR_TYPE_RE = r"(?:[A-Za-z_][A-Za-z0-9_.]*)?<(?:[^<>]|<[^<>]*>)*>"
+
+
+def _downgrade_mlir_syntax(linalg: str) -> str:
+    """
+    Rewrite the MLIR text so that an older MLIR can parse it.
+
+    `bufferization.to_tensor` gained an explicit result type in newer MLIR:
+
+        LLVM >= 20:  %t = bufferization.to_tensor %m restrict writable
+                    : memref<1024xf32> to tensor<1024xf32>
+        LLVM 19:     %t = bufferization.to_tensor %m restrict writable
+                    : memref<1024xf32>
+
+    The bishengir toolchain of CANN is built against LLVM 19 and reports
+    "custom op 'to' is unknown" for the newer form.
+    """
+    pattern = re.compile(
+        r"(bufferization\.to_tensor\b[^\n]*?: )(" + _MLIR_TYPE_RE + r") to (" + _MLIR_TYPE_RE + r")")
+    return pattern.sub(r"\1\2", linalg)
+
+
+def normalize_mlir_syntax(linalg: str, metadata, opt):
+    """
+    Normalize the Linalg IR so that the CANN bishengir toolchain can parse it.
+
+    The Triton side of the Ascend backend is built against a newer LLVM than
+    the bishengir tools shipped by CANN, so a few op custom assembly formats
+    differ between the two. The IR is first rewritten to the older syntax and
+    then round-tripped through bishengir-opt, which parses it with CANN's MLIR
+    and prints it back with the assembly formats bishengir-compile expects.
+    The semantics of the module are not changed.
+    """
+    linalg = _downgrade_mlir_syntax(linalg)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        src_path = os.path.join(tmpdir, "kernel.ttadapter.mlir")
+        out_path = os.path.join(tmpdir, "kernel.normalized.mlir")
+        Path(src_path).write_text(linalg)
+
+        bishengir_opt_path, env = _get_bishengir_opt_path()
+        result = subprocess.run([
+            bishengir_opt_path,
+            src_path,
+            "--mlir-print-debuginfo",
+            "-o",
+            out_path,
+        ], env=env, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"bishengir-opt failed to parse the Linalg IR:\n{result.stderr}")
+
+        normalized = Path(out_path).read_text()
+
+        if opt.debug:
+            dump_manager = get_dump_manager(metadata["hash"])
+            dump_manager.put(normalized, "kernel.normalized.mlir", binary=False)
+
+        return normalized
+
+
 def __get_metadata_attr_by_callback(lib, postfix: str, metadata, meta_key: str):
     func_symbol = metadata["kernel_name"] + postfix
     if hasattr(lib, func_symbol):
@@ -396,6 +455,8 @@ def _save_npuir_debug_output(stdout_bytes: bytes, stderr_bytes: bytes, tmpdir: s
 def linalg_to_bin_enable_npu_compile_910_95(linalg: str, metadata, opt):
     linalg, metadata = _parse_linalg_metadata(linalg, metadata)
     with tempfile.TemporaryDirectory() as tmpdir:
+        if not opt.use_bytecode:
+            linalg = normalize_mlir_syntax(linalg, metadata, opt)
         tmp_file_name = "kernel.mlir" if opt.use_bytecode else "kernel.ttadapter.mlir"
         ttadapter_path = os.path.join(tmpdir, tmp_file_name)
         Path(ttadapter_path).write_text(linalg)
@@ -647,6 +708,8 @@ def _compile_linalg_to_npu_bin(linalg: str, metadata, opt):
 def linalg_to_bin_enable_npu_compile_A2_A3(linalg: str, metadata, opt):
     linalg, metadata = _parse_linalg_metadata(linalg, metadata)
     with tempfile.TemporaryDirectory() as tmpdir:
+        if not opt.use_bytecode:
+            linalg = normalize_mlir_syntax(linalg, metadata, opt)
         tmp_file_name = "kernel.mlir" if opt.use_bytecode else "kernel.ttadapter.mlir"
         ttadapter_path = os.path.join(tmpdir, tmp_file_name)
         Path(ttadapter_path).write_text(linalg)
@@ -960,7 +1023,15 @@ class NPUOptions:
     #
     # If False, the compilation flow is:
     #   Linalg IR → LLIR → Binary (via bishengir-compile directly)
-    use_bytecode: bool = True
+    #
+    # The bytecode flow requires the MLIR bytecode emitted by triton-mlir-opt
+    # to be readable by the bishengir tools, i.e. both must be built against
+    # the same LLVM. The bishengir toolchain shipped by CANN is usually built
+    # against an older LLVM than the one Triton is built with, in which case
+    # bishengir-opt fails with "custom op 'to' is unknown". The textual flow
+    # normalizes the IR before handing it to bishengir-compile and therefore
+    # works with a bishengir toolchain from a different LLVM version.
+    use_bytecode: bool = False
     # take effect on the reorder instruction pattern for SIMT. The pattern is disabled by default.
     enable_simt_reorder_instruction: bool = False
     # disable simt fma optimization to get high precision

@@ -42,6 +42,16 @@ from .autoparser import (LowDimsAxesParser, PtrNumsParser, ReductionAxesParser, 
 from .utils import get_byte_per_numel, is_valid_axis_name, valid_axis_names
 
 
+def _make_config(kwargs, **extra):
+    """
+    Build a `Config`, dropping the NPU specific fields that the installed
+    `triton.runtime.autotuner.Config` does not know about.
+    """
+    import inspect
+    supported = inspect.signature(Config.__init__).parameters
+    return Config(kwargs, **{k: v for k, v in extra.items() if k in supported})
+
+
 class AutoTilingTuner(Autotuner):
     """
     Automatic generateing candidate tiling configs and evaluating their performance to get the best config.
@@ -350,8 +360,14 @@ class AutoTilingTuner(Autotuner):
                 _kv_dict = {k: _args[v] for k, v in self.keys.items() if v in _args}
                 self._gen_tile_configs(_kv_dict, dtype)
             if len(self.gen_configs) == 0 and len(self.user_configs) == 0:
+                if self.split_params or self.tiling_params:
+                    raise ValueError(
+                        "The Ascend auto-tiling could not generate any candidate config for this kernel "
+                        f"(split_params: {self.split_params}, tiling_params: {self.tiling_params}). "
+                        "Please provide the candidate configs explicitly, e.g. "
+                        "@triton.autotune(configs=[triton.Config({'BLOCK_SIZE': 1024})], key=[...]).")
                 self.configs = [
-                    Config(
+                    _make_config(
                         {},
                         num_warps=4,
                         num_stages=2,
@@ -409,8 +425,15 @@ class AutoTilingTuner(Autotuner):
         return ret
 
     def _batch_bench(self, *args, configs, **kwargs):
-        from triton.compiler.errors import CompileTimeAssertionFailure, MLIRCompilationError
+        from triton.compiler.errors import CompilationError, CompileTimeAssertionFailure, MLIRCompilationError
         from triton.runtime.errors import OutOfResources
+
+        # A candidate that cannot be compiled (or does not fit into the device
+        # resources) has to be skipped instead of aborting the whole search.
+        # `CompilationError` is the base class of the frontend errors raised by the
+        # code generator, `MLIRCompilationError` is raised by the backend and is not
+        # a subclass of `CompilationError`, so both have to be listed.
+        skipped_errors = (CompilationError, CompileTimeAssertionFailure, MLIRCompilationError, OutOfResources)
 
         kernels_call = {config: self._make_kernel_call(*args, config=config, **kwargs) for config in configs}
         run_fns = {}
@@ -428,26 +451,39 @@ class AutoTilingTuner(Autotuner):
                         triton.AsyncCompileMode(executor),
                 ):
                     for config, fn in kernels_call.items():
-                        future_kernels.append((config, fn(warmup=True)))
+                        try:
+                            future_kernels.append((config, fn(warmup=True)))
+                        except skipped_errors as e:
+                            import traceback
+                            exc_stack = traceback.format_exc()
+                            exc = e
 
+                    # Every candidate is resolved on its own: a candidate that fails to
+                    # compile must not prevent the remaining ones from being benchmarked.
                     for config, fut in future_kernels:
                         try:
                             if hasattr(fut, "result"):
                                 fut = fut.result()
                             run_fns[config] = functools.partial(kernels_call[config], warmup=False)
-                        except (CompileTimeAssertionFailure, MLIRCompilationError) as e:
+                        except skipped_errors as e:
                             import traceback
                             exc_stack = traceback.format_exc()
                             exc = e
             except Exception as e:
-                # ignore exception from __exit__() of AsyncCompileMode
+                # `AsyncCompileMode.__exit__` re-raises the error of the candidates
+                # that failed to compile. Those candidates have already been skipped
+                # above, so the error is only relevant when nothing survived.
                 triton.runtime._async_compile.active_mode.set(None)
+                if exc is None:
+                    import traceback
+                    exc = e
+                    exc_stack = traceback.format_exc()
         else:
             for config, fn in kernels_call.items():
                 try:
                     fn(warmup=False)
                     run_fns[config] = functools.partial(fn, warmup=False)
-                except (CompileTimeAssertionFailure, MLIRCompilationError, OutOfResources) as e:
+                except skipped_errors as e:
                     import traceback
                     exc_stack = traceback.format_exc()
                     exc = e
@@ -1078,11 +1114,14 @@ def get_max_configs(config, kernel_type="mixcv", **kwargs):
                 # Overwrite or add the parameter to kwargs
                 new_kwargs[pname] = val
 
-        new_config = Config(kwargs=new_kwargs, num_warps=config.num_warps,
-                            num_stages=num_stages_val if num_stages_val is not None else config.num_stages,
-                            num_ctas=config.num_ctas, num_buffers_warp_spec=config.num_buffers_warp_spec,
-                            num_consumer_groups=config.num_consumer_groups, reg_dec_producer=config.reg_dec_producer,
-                            reg_inc_consumer=config.reg_inc_consumer, maxnreg=config.maxnreg, pre_hook=config.pre_hook)
+        new_config = _make_config(kwargs=new_kwargs, num_warps=config.num_warps,
+                                  num_stages=num_stages_val if num_stages_val is not None else config.num_stages,
+                                  num_ctas=config.num_ctas,
+                                  num_buffers_warp_spec=getattr(config, "num_buffers_warp_spec", 0),
+                                  num_consumer_groups=getattr(config, "num_consumer_groups", 0),
+                                  reg_dec_producer=getattr(config, "reg_dec_producer", 0),
+                                  reg_inc_consumer=getattr(config, "reg_inc_consumer", 0),
+                                  maxnreg=config.maxnreg, pre_hook=config.pre_hook)
         new_configs.append(new_config)
 
     return new_configs

@@ -38,14 +38,33 @@ from typing import (
 )
 
 import triton
-import torch
-import torch_npu  # noqa: F401
-
-torch_device_fn = torch.npu
 
 from .code_cache import config_cache_dir  # noqa: E402
 
-DEVICE_COUNT = torch_device_fn.device_count()
+# `torch` and `torch_npu` are imported lazily on purpose. Importing them while
+# triton itself is being initialized breaks `import triton`, because torch's
+# dynamo imports triton back and then looks up `triton.language.dtype` on a
+# partially initialized triton module.
+_torch_device_fn = None
+_device_count = None
+
+
+def _get_torch_device_fn():
+    global _torch_device_fn
+    if _torch_device_fn is None:
+        import torch
+        import torch_npu  # noqa: F401
+        _torch_device_fn = torch.npu
+    return _torch_device_fn
+
+
+def _get_device_count():
+    global _device_count
+    if _device_count is None:
+        _device_count = _get_torch_device_fn().device_count()
+    return _device_count
+
+
 version = triton.__version__.split(".")
 major_version, minor_version = eval(version[0]), eval(version[1])
 
@@ -208,7 +227,7 @@ class LibEntry(triton.KernelInterface):
         self.fn = fn
         self.arg_names = fn.arg_names
         self.divisibility = 16
-        self.kernel_cache = tuple(dict() for _ in range(DEVICE_COUNT))
+        self.kernel_cache = tuple(dict() for _ in range(_get_device_count()))
 
         while not isinstance(fn, triton.runtime.JITFunction):
             fn = fn.fn
@@ -296,7 +315,7 @@ class LibEntry(triton.KernelInterface):
                 k_args[p.name] = val
 
         entry_key = self.key(spec_args, dns_args, const_args)
-        device = torch_device_fn.current_device()
+        device = _get_torch_device_fn().current_device()
         cache = self.kernel_cache[device]
         while entry_key not in cache:
             # NOTE: we serialize the first run of a jit function regardless of which device to run on

@@ -124,7 +124,7 @@ class Autotuner(KernelInterface):
         return self._do_bench
 
     def _bench(self, *args, config, **meta):
-        from ..compiler.errors import CompileTimeAssertionFailure, MLIRCompilationError
+        from ..compiler.errors import CompilationError, CompileTimeAssertionFailure, MLIRCompilationError
 
         verbose = knobs.autotuning.print
         if verbose:
@@ -160,7 +160,7 @@ class Autotuner(KernelInterface):
 
         try:
             return self.do_bench(kernel_call, quantiles=(0.5, 0.2, 0.8))
-        except (OutOfResources, CompileTimeAssertionFailure, MLIRCompilationError) as e:
+        except (OutOfResources, CompilationError, CompileTimeAssertionFailure, MLIRCompilationError) as e:
             if verbose:
                 print(f"Autotuning failed with {e}")
             return [float("inf"), float("inf"), float("inf")]
@@ -432,11 +432,46 @@ def autotune(configs, key, prune_configs_by=None, reset_to_zero=None, restore_va
     """
 
     def decorator(fn):
+        backend_autotune = _get_backend_autotune()
+        if backend_autotune is not None:
+            return backend_autotune(
+                configs,
+                key,
+                prune_configs_by=prune_configs_by,
+                reset_to_zero=reset_to_zero,
+                restore_value=restore_value,
+                pre_hook=pre_hook,
+                post_hook=post_hook,
+                warmup=warmup,
+                rep=rep,
+                use_cuda_graph=use_cuda_graph,
+                do_bench=do_bench,
+            )(fn)
         return Autotuner(fn, fn.arg_names, configs, key, reset_to_zero, restore_value, pre_hook=pre_hook,
                          post_hook=post_hook, prune_configs_by=prune_configs_by, warmup=warmup, rep=rep,
                          use_cuda_graph=use_cuda_graph, do_bench=do_bench, cache_results=cache_results)
 
     return decorator
+
+
+def _get_backend_autotune():
+    """
+    Return the Ascend native auto-tiling decorator when it is enabled.
+
+    The native auto-tiling is opt-in through the `FLAGTREE_USE_BACKEND_AUTOTUNING`
+    environment variable. It is resolved lazily (at decoration time) because the
+    backend runtime imports torch, which must not happen while triton itself is
+    still being initialized.
+    """
+    try:
+        import triton
+        if not triton.knobs.autotuning.use_backend_autotuning:
+            return None
+        from triton.backends.ascend.runtime.autotuner import autotune as backend_autotune
+        return backend_autotune
+    except Exception as e:
+        print(f"[WARNING] Failed to enable the Ascend native auto-tuning: {type(e).__name__}: {e}")
+        return None
 
 
 class Heuristics(KernelInterface):

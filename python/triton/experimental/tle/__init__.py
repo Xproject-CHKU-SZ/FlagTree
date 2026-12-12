@@ -4,13 +4,17 @@ from . import language
 
 try:
     from . import raw
-except ModuleNotFoundError:
+except (ModuleNotFoundError, ImportError):
+    # `raw` is optional and needs the MLIR python bindings (the `mlir` package).
+    # Those bindings are built for one specific Python version, so an
+    # ImportError here just means the raw MLIR frontend is unavailable.
     raw = None
 
 # Copyright 2026- Xcoresigma Technology Co., Ltd
 
 import ast
 import importlib
+import threading
 from typing import Dict, Optional
 
 from triton._C.libtriton import ir
@@ -25,6 +29,24 @@ except ImportError:
     raise RuntimeError("tle is not available")
 
 triton_compiler = importlib.import_module("triton.compiler", package=__package__)
+
+# The pinned MLIR context is kept per thread: several kernels may be compiled in
+# parallel (e.g. by the autotuner), and a global swap would let one thread use
+# the context of another one.
+_tle_context = threading.local()
+_original_ir_context = ir.context
+
+
+def _tle_patched_context():
+    ctx = getattr(_tle_context, "ctx", None)
+    if ctx is None:
+        return _original_ir_context()
+    return ctx
+
+
+# Install the dispatcher once instead of swapping `ir.context` around every
+# single compilation.
+ir.context = _tle_patched_context
 
 
 class scope:
@@ -66,25 +88,21 @@ def _emit_tle_scope(generator, node):
 def tle_patch_for_triton_compile():
     original_compile_fn = triton_compiler.compile
 
-    def tle_compile(src, target=None, options=None):
+    def tle_compile(src, target=None, options=None, **kwargs):
         # ir.context() will return a new MLIRContext each time, here should keep the same context
-        cur_context = ir.context()
+        cur_context = _original_ir_context()
         tle_ir.load_dialects(cur_context)
         # commonir: load tile.* dialect only when the Ascend DSA plugin is present.
         if hasattr(tle_ir, "dsa_ir"):
             tle_ir.dsa_ir.load_tile_dialects(cur_context)
 
-        original_context_fn = ir.context
-
-        def patched_context():
-            return cur_context
-
-        ir.context = patched_context
-
+        _tle_context.ctx = cur_context
         try:
-            compiled_kernel = original_compile_fn(src, target, options)
+            # `kwargs` carries `_env_vars`, which is only passed by the
+            # asynchronous compilation path used by the autotuner.
+            compiled_kernel = original_compile_fn(src, target, options, **kwargs)
         finally:
-            ir.context = original_context_fn
+            _tle_context.ctx = None
 
         return compiled_kernel
 
