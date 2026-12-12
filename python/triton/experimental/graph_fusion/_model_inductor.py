@@ -780,8 +780,8 @@ class _SelectGraph:
         self.reference = None
 
 
-def compile_native_inductor(graph, examples, *, on_p800, config_patches=None, vendor_fp16_gelu=False,
-                            vendor_fp16_norm=False, vendor_fp16_softmax=False, engine_audit=None):
+def compile_native_inductor(graph, examples, *, on_p800, config_patches=None, vendor_fp16_linear=False, vendor_fp16_gelu=False,
+                            vendor_fp16_norm=False, vendor_fp16_softmax=False, engine_audit=None, fp16_lm_audit=None):
     """Pass the captured graph to Inductor's own lowering, scheduler and choice generator."""
     from torch._inductor.compile_fx import compile_fx
     # Keep Dynamo metadata and the identity of bound module tensors, including
@@ -792,8 +792,20 @@ def compile_native_inductor(graph, examples, *, on_p800, config_patches=None, ve
     protect_explicit_rounding(captured)
     options = {}
     aot_scope = nullcontext()
+    lm_scope = nullcontext()
     checked_embedding = False
     if on_p800:
+        if fp16_lm_audit is not None:
+            # M58 is a distinct schedule of the same arithmetic graph. Never
+            # reuse the stock AOT wrapper for this temporary codegen policy.
+            from torch._functorch import config as aot_config
+            from ._p800_model_schedule import p800_lm_schedule
+            aot_scope = aot_config.patch(enable_autograd_cache=False, enable_remote_autograd_cache=False)
+            lm_scope = p800_lm_schedule(buffer_bytes=1024, split_addmm=False, fp16_pointwise_only=True,
+                                        buffer_audit=fp16_lm_audit)
+        if vendor_fp16_linear and _fp16_replay_safe(captured.graph):
+            from ._operator_precision import retain_vendor_fp16_linear
+            retain_vendor_fp16_linear(captured)
         # M01: the vendor Dynamo alias touches data_ptr under FakeTensor.
         # Expose the equivalent ATen operator before AOT traces its implementation.
         expose_linear(captured)
@@ -830,12 +842,13 @@ def compile_native_inductor(graph, examples, *, on_p800, config_patches=None, ve
              if on_p800 else nullcontext())
     if config_patches:
         options['config_patches'] = config_patches
-    with scope, aot_scope:
+    with scope, aot_scope, lm_scope:
         return compile_fx(captured, examples, **options)
 
 
-def native_inductor_backend(*, audit, environment_key, dynamic=False, discover_fp16_islands=False,
-                            vendor_fp16_gelu=False, vendor_fp16_norm=False, vendor_fp16_softmax=False, engine_schedule=False):
+def native_inductor_backend(*, audit, environment_key, dynamic=False, discover_fp16_islands=False, vendor_fp16_linear=False,
+                            vendor_fp16_gelu=False, vendor_fp16_norm=False, vendor_fp16_softmax=False, engine_schedule=False,
+                            fp16_lm=False):
     """Let Inductor generate and select kernels for each Dynamo graph."""
     def backend(graph, examples, *, mode=None, options=None):
         devices = [x.device for x in examples if isinstance(x, torch.Tensor)]
@@ -858,6 +871,12 @@ def native_inductor_backend(*, audit, environment_key, dynamic=False, discover_f
             if proposals:
                 record.update(precision_proposals=[FP16_ISLAND_ROUTE], precision_sites=proposals)
         vendor_fp16 = vendor_fp16_gelu or vendor_fp16_norm or vendor_fp16_softmax or engine_schedule
+        linears = (_fp16_linear_regions(graph) if on_p800 and (discover_fp16_islands or vendor_fp16_linear) else [])
+        if linears:
+            if discover_fp16_islands:
+                record.setdefault('precision_proposals', []).append(FP16_LINEAR_ROUTE)
+            if vendor_fp16_linear:
+                record.update(route=FP16_LINEAR_ROUTE, regions=linears)
         sites = (_fp16_gelu_regions(graph) if on_p800 and (discover_fp16_islands or vendor_fp16) else [])
         norms = (_fp16_norm_regions(graph) if on_p800 and (discover_fp16_islands or vendor_fp16_norm or vendor_fp16_softmax or engine_schedule)
                  else [])
@@ -883,17 +902,35 @@ def native_inductor_backend(*, audit, environment_key, dynamic=False, discover_f
                 record.setdefault('precision_proposals', []).append(FP16_SOFTMAX_ROUTE)
             if vendor_fp16_softmax:
                 record.update(route=FP16_SOFTMAX_ROUTE, regions=sites + norms + softmax)
+        lm = _fp16_lm_regions(graph) if on_p800 and (discover_fp16_islands or fp16_lm) else []
+        if discover_fp16_islands and (linears or norms or lm):
+            record.setdefault('precision_proposals', []).extend(_fp16_combinations(linears, norms, lm))
+        if fp16_lm or (vendor_fp16_linear and vendor_fp16_norm):
+            enabled = dict(vendor_fp16_linear=bool(vendor_fp16_linear and linears),
+                           vendor_fp16_norm=bool(vendor_fp16_norm and norms), fp16_lm=bool(fp16_lm and lm))
+            # A task tower can contain only a subset of the original sites.
+            # Attribute only the options actually applied in this graph.
+            route_options = {k: True for k, v in enabled.items() if v}
+            for name, flags in FP16_SCHEDULE_ROUTES.items():
+                if flags == route_options:
+                    regions = (linears if vendor_fp16_linear else []) + (sites + norms if vendor_fp16_norm else [])
+                    record.update(route=name, regions=regions + (lm if fp16_lm else []))
+                    break
         try:
             patches = None
             if mode not in (None, 'default') or options:
                 patches = torch._TorchCompileInductorWrapper(mode, options, dynamic).config
             options = {'vendor_fp16_gelu': True} if vendor_fp16 and sites else {}
+            if vendor_fp16_linear and linears:
+                options['vendor_fp16_linear'] = True
             if (vendor_fp16_norm or vendor_fp16_softmax or engine_schedule) and norms:
                 options['vendor_fp16_norm'] = True
             if vendor_fp16_softmax and softmax:
                 options['vendor_fp16_softmax'] = True
             if engine_schedule and matrices:
                 options['engine_audit'] = record
+            if fp16_lm and lm:
+                options['fp16_lm_audit'] = record.setdefault('lm_codegen', [])
             compiled = compile_native_inductor(graph, examples, on_p800=on_p800, config_patches=patches, **options)
         except Exception as exc:
             record.update(state='failed', error=str(exc))
@@ -911,10 +948,58 @@ def native_inductor_backend(*, audit, environment_key, dynamic=False, discover_f
 
 FP16_ISLAND_ROUTE = 'inductor_p800_fp32_islands'
 FP16_LOCAL_ROUTE = 'inductor_p800_source_local_precision'
+FP16_LINEAR_ROUTE = 'inductor_p800_vendor_fp16_linear'
 FP16_GELU_ROUTE = 'inductor_p800_vendor_fp16_gelu'
 FP16_NORM_ROUTE = 'inductor_p800_vendor_fp16_layernorm'
 FP16_SOFTMAX_ROUTE = 'inductor_p800_vendor_fp16_softmax'
 FP16_ENGINE_ROUTE = 'inductor_p800_fp16_engine_schedule'
+
+
+# Independent M58 scheduling and M60 operator boundaries. Shared by whole
+# graphs, segmented capture and task towers. Existing singletons stay intact.
+FP16_LM_ROUTE = 'inductor_p800_fp16_lm'
+FP16_LINEAR_NORM_ROUTE = 'inductor_p800_vendor_fp16_linear_layernorm'
+FP16_SCHEDULE_ROUTES = {
+    FP16_LM_ROUTE: dict(fp16_lm=True),
+    FP16_LINEAR_ROUTE + '_lm': dict(vendor_fp16_linear=True, fp16_lm=True),
+    FP16_NORM_ROUTE + '_lm': dict(vendor_fp16_norm=True, fp16_lm=True),
+    FP16_LINEAR_NORM_ROUTE: dict(vendor_fp16_linear=True, vendor_fp16_norm=True),
+    FP16_LINEAR_NORM_ROUTE + '_lm': dict(vendor_fp16_linear=True, vendor_fp16_norm=True, fp16_lm=True),
+}
+
+
+def _fp16_combinations(linears, norms, lm):
+    available = {k for k, sites in (('vendor_fp16_linear', linears), ('vendor_fp16_norm', norms),
+                                     ('fp16_lm', lm)) if sites}
+    return [key for key, flags in FP16_SCHEDULE_ROUTES.items() if flags.keys() <= available]
+
+
+def _fp16_lm_regions(graph):
+    """Invite scheduling only. Final tile legality is decided before mask codegen."""
+    from ._p800_guard_combinations import has_cuda_autocast
+    from ._p800_inductor_gelu import _on_p800
+    if has_cuda_autocast(graph.graph) or not _fp16_replay_safe(graph.graph):
+        return []
+    elementary = (operator.add, operator.mul, operator.sub, operator.truediv, torch.add, torch.mul,
+                  torch.sub, torch.div, torch.sigmoid, torch.relu, torch.tanh, torch.exp, F.gelu, F.silu, F.relu)
+    for n in graph.graph.nodes:
+        if n.op == 'call_function':
+            if n.target not in elementary and torch.Tag.pointwise not in getattr(n.target, 'tags', ()):
+                continue
+        elif n.op != 'call_method' or n.target not in ('add', 'mul', 'sub', 'div', 'sigmoid', 'tanh', 'exp', 'relu'):
+            continue
+        value = _value(n)
+        if (isinstance(value, torch.Tensor) and value.device.type == 'cuda' and value.dtype == torch.float16
+                and value.layout == torch.strided and all(isinstance(d, int) for d in value.shape)
+                and value.numel() >= 65536 and _on_p800(value.device)):
+            return [dict(kind='fp16_pointwise_schedule', anchor=n.name, xblock=32768, buffer_bytes=1024)]
+    return []
+
+
+def _fp16_linear_regions(graph):
+    from ._operator_precision import vendor_fp16_linear_sites
+    sites = [dict(kind='vendor_fp16_linear', node=node.name) for node, _ in vendor_fp16_linear_sites(graph)]
+    return sites if sites and _fp16_replay_safe(graph.graph) else []
 
 
 def _fp16_gelu_regions(graph):
@@ -960,28 +1045,49 @@ def _fp16_engine_regions(graph):
     return regions
 
 
-def _append_fp16_gelu(candidates, graph, examples, record):
-    regions = _fp16_gelu_regions(graph)
+def _append_fp16_vendor(candidates, graph, examples, record, route):
+    if route == FP16_LINEAR_ROUTE:
+        regions, options = _fp16_linear_regions(graph), {'vendor_fp16_linear': True}
+    else:
+        regions, options = _fp16_gelu_regions(graph), {'vendor_fp16_gelu': True}
     if regions:
         try:
-            candidates[FP16_GELU_ROUTE] = compile_native_inductor(graph, examples, on_p800=True, vendor_fp16_gelu=True)
+            candidates[route] = compile_native_inductor(graph, examples, on_p800=True, **options)
         except Exception as exc:
             raise_if_device_fault(exc)
-            record['rejected'].append(dict(route=FP16_GELU_ROUTE, reason='compile', error=str(exc)))
+            record['rejected'].append(dict(route=route, reason='compile', error=str(exc)))
         else:
-            record['candidate_regions'][FP16_GELU_ROUTE] = regions
+            record['candidate_regions'][route] = regions
 
 
 def _append_fp16_norm_and_schedule(candidates, graph, examples, record, wanted):
-    routes = (FP16_NORM_ROUTE, FP16_ENGINE_ROUTE, FP16_SOFTMAX_ROUTE)
+    routes = (FP16_NORM_ROUTE, FP16_ENGINE_ROUTE, FP16_SOFTMAX_ROUTE, *FP16_SCHEDULE_ROUTES)
     if wanted is not None and wanted.isdisjoint(routes):
         return
     norms = _fp16_norm_regions(graph)
     matrices = _fp16_engine_regions(graph) if wanted is None or FP16_ENGINE_ROUTE in wanted else []
     softmax = _fp16_softmax_regions(graph) if wanted is None or FP16_SOFTMAX_ROUTE in wanted else []
-    if not norms and not matrices and not softmax:
-        return
     gelu = _fp16_gelu_regions(graph)
+    if wanted is None or not wanted.isdisjoint(FP16_SCHEDULE_ROUTES):
+        linears, lm = _fp16_linear_regions(graph), _fp16_lm_regions(graph)
+        for route in _fp16_combinations(linears, norms, lm):
+            if wanted is not None and route not in wanted:
+                continue
+            options = dict(FP16_SCHEDULE_ROUTES[route])
+            regions = list(linears) if options.get('vendor_fp16_linear') else []
+            if options.get('vendor_fp16_norm'):
+                options['vendor_fp16_gelu'] = bool(gelu)
+                regions += gelu + norms
+            if options.pop('fp16_lm', False):
+                options['fp16_lm_audit'] = record.setdefault('lm_codegen', {}).setdefault(route, [])
+                regions += lm
+            try:
+                candidates[route] = compile_native_inductor(graph, examples, on_p800=True, **options)
+            except Exception as exc:
+                raise_if_device_fault(exc)
+                record['rejected'].append(dict(route=route, reason='compile', error=str(exc)))
+            else:
+                record['candidate_regions'][route] = regions
     for route, sites in ((FP16_NORM_ROUTE, norms), (FP16_ENGINE_ROUTE, matrices), (FP16_SOFTMAX_ROUTE, softmax)):
         if not sites or wanted is not None and route not in wanted:
             continue
@@ -1363,8 +1469,9 @@ def _select_p800_graph(gm, examples, requested, tolerance, environment_key, audi
         return candidates['inductor_native']
     propose = None
     if on_p800:
-        if FP16_GELU_ROUTE in requested:
-            _append_fp16_gelu(candidates, gm, examples, record)
+        for route in (FP16_LINEAR_ROUTE, FP16_GELU_ROUTE):
+            if route in requested:
+                _append_fp16_vendor(candidates, gm, examples, record, route)
         _append_fp16_norm_and_schedule(candidates, gm, examples, record, requested)
         if FP16_ISLAND_ROUTE in requested:
             _append_fp16_island(candidates, gm, examples, tolerance, record)
@@ -1461,7 +1568,8 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         if on_p800 and precision_policy == 'fp32_reference' and resource_policy == 'auto' and graph_choice is None:
             propose_islands = requested is None and bool(_fp16_island_sites(gm, example_inputs))
             if requested is not None:
-                direct.update(requested & {FP16_GELU_ROUTE, FP16_NORM_ROUTE, FP16_ENGINE_ROUTE, FP16_SOFTMAX_ROUTE})
+                direct.update(requested & {FP16_LINEAR_ROUTE, FP16_GELU_ROUTE, FP16_NORM_ROUTE, FP16_ENGINE_ROUTE,
+                                           FP16_SOFTMAX_ROUTE, *FP16_SCHEDULE_ROUTES})
             if propose_islands and default_direct:
                 direct.add(FP16_ISLAND_ROUTE)
             if requested is not None and FP16_ISLAND_ROUTE in requested and requested <= {FP16_ISLAND_ROUTE, 'inductor_native'}:
@@ -1827,7 +1935,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                                 from ._p800_weighted_rectified_max import optimize_weighted_rectified_log_max
                                 def inner(gm, example_inputs, **options):
                                     if options.get('is_inference') and not options.get('is_backward'):
-                                        record['weighted_max_rewrites'] = optimize_weighted_rectified_log_max(gm)
+                                        record['weighted_max_rewrites'] = optimize_weighted_rectified_log_max(gm, audit=record)
                                     return compile_fx_inner(gm, example_inputs, **options)
                             if subgraph_schedule is None:
                                 kwargs['inner_compile'] = with_broadcast_trig(with_strided_maxima(inner))
@@ -2077,12 +2185,13 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             native_gelu = native_graph_candidate(original)
             if native_gelu is not None:
                 candidates['native_fp32_gelu'], record['candidate_regions']['native_fp32_gelu'] = native_gelu
-        if on_p800 and graph_choice is None and (wanted is None or FP16_GELU_ROUTE in wanted):
-            _append_fp16_gelu(candidates, gm, example_inputs, record)
         if on_p800 and graph_choice is None:
+            for route in (FP16_LINEAR_ROUTE, FP16_GELU_ROUTE):
+                if wanted is None or route in wanted:
+                    _append_fp16_vendor(candidates, gm, example_inputs, record, route)
             _append_fp16_norm_and_schedule(candidates, gm, example_inputs, record, wanted)
             if (wanted is None and 'inductor_native' not in candidates
-                    and candidates.keys() & {FP16_NORM_ROUTE, FP16_ENGINE_ROUTE}):
+                    and candidates.keys() & {FP16_LINEAR_ROUTE, FP16_NORM_ROUTE, FP16_ENGINE_ROUTE, *FP16_SCHEDULE_ROUTES}):
                 try:
                     candidates['inductor_native'] = compile_native_inductor(gm, example_inputs, on_p800=True)
                     record['candidate_regions']['inductor_native'] = []

@@ -28,10 +28,10 @@ def select_p800_inference_paths(prepare, inputs, validate, record, *, dtype='flo
 
     native = 'inductor_native'
     tuned = 'inductor_p800_tuned'
-    from ._model_inductor import (FP16_ENGINE_ROUTE, FP16_GELU_ROUTE, FP16_ISLAND_ROUTE, FP16_LOCAL_ROUTE,
-                                  FP16_NORM_ROUTE, FP16_SOFTMAX_ROUTE)
-    half_routes = (FP16_LOCAL_ROUTE, FP16_ISLAND_ROUTE, FP16_GELU_ROUTE, FP16_NORM_ROUTE, FP16_SOFTMAX_ROUTE,
-                   FP16_ENGINE_ROUTE)
+    from ._model_inductor import (FP16_ENGINE_ROUTE, FP16_GELU_ROUTE, FP16_ISLAND_ROUTE, FP16_LINEAR_ROUTE, FP16_LOCAL_ROUTE,
+                                  FP16_NORM_ROUTE, FP16_SCHEDULE_ROUTES, FP16_SOFTMAX_ROUTE)
+    half_routes = (FP16_LINEAR_ROUTE, FP16_LOCAL_ROUTE, FP16_ISLAND_ROUTE, FP16_GELU_ROUTE, FP16_NORM_ROUTE, FP16_SOFTMAX_ROUTE,
+                   FP16_ENGINE_ROUTE, *FP16_SCHEDULE_ROUTES)
     candidates = [native] if dtype == 'float16' else [native, tuned]
     prepared = {}
     preparation = record['preparation'] = {}

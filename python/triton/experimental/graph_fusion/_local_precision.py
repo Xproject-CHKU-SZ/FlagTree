@@ -45,6 +45,21 @@ class _InputBoundary(torch.nn.Module):
 
 
 class LocalPrecisionSpace:
+    @classmethod
+    def from_arithmetic_capture(cls, model, *, graphs, arithmetic, **kwargs):
+        """Use the original operator contracts at every P800 search entry."""
+        if arithmetic['domain'] == 'not_p800':
+            return cls(model, **kwargs)
+        from ._arithmetic_boundaries import ArithmeticBoundaryError
+        try:
+            return cls(model, **kwargs, _captured_graphs=graphs or None, granularity='operator',
+                       arithmetic_reviewed_sdk=arithmetic.get('runtime', {}).get('matched', False))
+        except ArithmeticBoundaryError as exc:
+            # These source bindings are optional. The untouched model remains
+            # a candidate with its own preprocessing, guards and output gate.
+            kwargs['record'].update(state='no_equivalent_local_baseline', native_baseline_error=str(exc))
+            return None
+
     def __init__(self, model, *, source_tensors, prepare, source_prepare,
                  validation_inputs, record, granularity='block', _captured_graphs=None,
                  arithmetic_reviewed_sdk=None):
@@ -64,6 +79,7 @@ class LocalPrecisionSpace:
             raise ValueError('Arithmetic SDK review must be a bool or None')
         self.arithmetic_reviewed_sdk = arithmetic_reviewed_sdk
         self.arithmetic_contracts = None
+        self.promotable_parents = None
         self.groups, self.contracts, self.boundaries = {}, {}, set()
         # Tied state needs an indivisible precision group. Reject rather than
         # silently assigning two precisions to a shared mutable tensor.
@@ -204,15 +220,48 @@ class LocalPrecisionSpace:
             from ._arithmetic_boundaries import arithmetic_contract
             self.arithmetic_contracts = [arithmetic_contract(gm, reviewed_sdk=arithmetic_reviewed_sdk)
                                          for gm in self.captured_graphs]
+            # A split container can carry residuals or masks past a selected
+            # child. Widen its ingress only with a proof for the whole scope.
+            # Children still choose their own input and parameter precision.
+            kinds = {path: set() for path in self.boundaries}
+            for gm, contract in zip(self.captured_graphs, self.arithmetic_contracts):
+                paths = {node.name: module_path(node) for node in gm.graph.nodes}
+                for row in contract:
+                    path = paths[row['node']]
+                    while path:
+                        if path in kinds:
+                            kinds[path].add(row['arithmetic'])
+                        path = path.rpartition('.')[0]
+            self.promotable_parents = {path for path, arithmetic in kinds.items() if arithmetic == {'fp32'}}
+            record['native_parent_inputs'] = sorted(self.boundaries-self.promotable_parents)
             record['arithmetic_boundary_checks'] = []
         # Zero changes must reproduce the captured application, including its
         # input narrowing. This prevents preprocessing from biasing screening.
-        baseline = self.build(())
-        for args, kwargs in validation_inputs:
-            low_args, low_kw = prepare(*args, **kwargs)
-            raw_args, raw_kw = source_prepare(*args, **kwargs)
-            torch.testing.assert_close(baseline(*raw_args, **raw_kw), model(*low_args, **low_kw),
-                                       atol=0, rtol=0)
+        from ._arithmetic_boundaries import ArithmeticBoundaryError
+        def verify_native():
+            baseline = self.build(())
+            for args, kwargs in validation_inputs:
+                low_args, low_kw = prepare(*args, **kwargs)
+                raw_args, raw_kw = self.prepare(*args, **kwargs)
+                actual, original = baseline(*raw_args, **raw_kw), model(*low_args, **low_kw)
+                try:
+                    torch.testing.assert_close(actual, original, atol=0, rtol=0)
+                except AssertionError as mismatch:
+                    if self.arithmetic_contracts is None:
+                        raise
+                    raise ArithmeticBoundaryError('Zero-promotion output differs from native') from mismatch
+        try:
+            verify_native()
+        except ArithmeticBoundaryError as exc:
+            if self.arithmetic_contracts is None or self.prepare is self.native_prepare:
+                raise
+            # Source input can reach a functional FP16 operation before the
+            # first module boundary. Keep that input native while searching
+            # for independently promotable parameters farther downstream.
+            record['source_input_rejected'] = str(exc)[:500]
+            self.prepare = self.native_prepare
+            verify_native()
+        record['input_precision'] = 'original_preprocessing' if self.prepare is self.native_prepare else 'source_preprocessing'
         record['zero_promotion_bitwise_equal'] = True
 
     def refined(self, selected, record):
@@ -270,7 +319,8 @@ class LocalPrecisionSpace:
         for path in sorted(self.boundaries, key=lambda p:p.count('.'), reverse=True):
             parent, _, field = path.rpartition('.')
             container = model.get_submodule(parent) if parent else model
-            promoted = any(self.groups[key]['path'].startswith(path+'.') for key in selected)
+            can_promote = self.promotable_parents is None or path in self.promotable_parents
+            promoted = can_promote and any(self.groups[key]['path'].startswith(path+'.') for key in selected)
             container._modules[field] = _InputBoundary(container._modules[field],
                 self.contracts[path], promoted).eval()
         model.eval().requires_grad_(False)
@@ -392,12 +442,22 @@ def compile_source_local_candidate(model, prepare, source_model, source_prepare,
     """Recover accuracy on a replay-safe original-dtype graph using frozen checkpoint values."""
     from ._model_pipeline import compile_pipeline
     from ._model_precision import compare_model_outputs
+    from ._arithmetic_search import inspect_model_arithmetic
     if type(model) is not type(source_model) or model is source_model:
         raise ValueError('Local precision requires matching independent model structures')
     examples = [((inputs,), {})]
+    arithmetic = record['arithmetic_search'] = {}
+    graphs = inspect_model_arithmetic(model, prepare=prepare, validation_inputs=examples, record=arithmetic)
+    # This is the recovery sibling of the native candidate. Even if the
+    # latter failed validation, that does not authorize changing its math.
+    if not graphs or not arithmetic.get('fp32_nodes'):
+        record.update(state='no_verified_fp32_compute', selected_regions=[], trials=[])
+        return None
     source = _state(source_model)
-    space = LocalPrecisionSpace(model, source_tensors=source, prepare=prepare, source_prepare=source_prepare,
-                                validation_inputs=examples, record=record)
+    space = LocalPrecisionSpace.from_arithmetic_capture(model, graphs=graphs, arithmetic=arithmetic,
+        source_tensors=source, prepare=prepare, source_prepare=source_prepare, validation_inputs=examples, record=record)
+    if space is None:
+        return None
     scores = {}
     def validate(name, output, args, kwargs):
         rows = []
@@ -413,10 +473,12 @@ def compile_source_local_candidate(model, prepare, source_model, source_prepare,
     if not profiles:
         return None
     candidate = space.build(profiles[0]['selected'])
-    return compile_pipeline(candidate, prepare=source_prepare, output_template=output_template,
+    return compile_pipeline(candidate, prepare=space.prepare, output_template=output_template,
                             tolerance=tolerance, environment_key='p800-source-local-precision',
                             precision_policy='preserve_operator', resource_policy='cluster',
                             precision_options=dict(linear_schedule='native', weight_layout='auto', pointwise_policy='generated',
+                                                   arithmetic_boundaries=dict(contracts=space.arithmetic_contracts,
+                                                                              reviewed_sdk=space.arithmetic_reviewed_sdk),
                                                    require_compiled=True), audit=audit)
 
 

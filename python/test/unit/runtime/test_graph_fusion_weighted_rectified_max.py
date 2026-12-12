@@ -72,6 +72,73 @@ def test_dynamo_private_inplace_on_fresh_multiply():
     assert gm.code == original
 
 
+def _pool_graph(cols, case):
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    def fn(x, w):
+        value = torch.log1p(torch.relu(x * w)).max(dim=1)[0]
+        limit = 0.5 if case == 'clamp' else -float('inf')
+        bound = torch.full((1, cols), limit, device=x.device)
+        if case == 'mutation':
+            bound.fill_(1.)
+        result = torch.maximum(bound, value)
+        return (value, result) if case == 'shared' else (x, result)
+
+    with FakeTensorMode():
+        gm = make_fx(fn)(torch.empty((2, 5, cols), device='cuda'), torch.empty((2, 5, 1), device='cuda'))
+    # AOT removes the unused getitem for the indices before routing.
+    gm.graph.eliminate_dead_code()
+    gm.recompile()
+    return gm, fn
+
+
+@pytest.mark.parametrize('cols', [15, 16, 257])
+def test_offer_only_when_strided_routing_can_reach_the_pool(cols):
+    gm, _ = _pool_graph(cols, 'private')
+    offered = candidate.has_weighted_rectified_log_max(gm)
+    routing.route_strided_maxima(gm)
+    assert offered == bool(candidate.optimize_weighted_rectified_log_max(gm)) == (cols >= 16)
+
+
+@pytest.mark.parametrize('case', ['private', 'shared', 'clamp', 'mutation', 'off', 'unproven'])
+def test_weighted_candidate_only_elides_proven_private_tail(case, monkeypatch):
+    monkeypatch.setenv('FLAGTREE_P800_STORAGE_CONTRACT', 'off' if case == 'off' else 'both')
+    if case == 'unproven':
+        from triton.experimental.graph_fusion import _scalar_projection
+        monkeypatch.setattr(_scalar_projection, '_scalar_body', lambda *args: None)
+    gm, fn = _pool_graph(17, case)
+    routing.route_strided_maxima(gm)
+    audit = {}
+    assert candidate.optimize_weighted_rectified_log_max(gm, audit=audit) == 1
+    assert audit['weighted_max_scalar_projections'] == int(case == 'private')
+    targets = [n.target for n in gm.graph.nodes]
+    assert targets.count(candidate.pool_op) == 1
+    assert targets.count(torch.ops.aten.maximum.default) == int(case != 'private')
+    assert targets.count(torch.ops.aten.full.default) == int(case != 'private')
+    # Execute the transformed graph using the same public outputs and the CPU composite.
+    for n in gm.graph.nodes:
+        if n.target == torch.ops.aten.full.default:
+            n.kwargs = dict(n.kwargs, device=torch.device('cpu'))
+    gm.recompile()
+    x = torch.randn(2, 5, 17)
+    x[..., :5] = torch.tensor([-0., 0., float('inf'), -float('inf'), float('nan')])
+    w = torch.tensor([1., -1., 2., -.5, 1.]).repeat(2, 1).unsqueeze(-1)
+    actual = gm(x, w)
+    torch.testing.assert_close(actual, fn(x, w), rtol=0, atol=0, check_stride=True, equal_nan=True)
+    assert torch._C._is_alias_of(actual[0], x) == (case != 'shared')
+    assert not torch._C._is_alias_of(*actual)
+
+
+def test_weighted_candidate_cache_respects_storage_policy(monkeypatch):
+    from triton.experimental.graph_fusion._p800_row_producers import RowProducerPass
+
+    monkeypatch.setenv('FLAGTREE_P800_STORAGE_CONTRACT', 'both')
+    key = RowProducerPass().uuid()
+    assert key is not None
+    monkeypatch.setenv('FLAGTREE_P800_STORAGE_CONTRACT', 'off')
+    assert RowProducerPass().uuid() != key
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='requires a P800 device')
 @pytest.mark.parametrize('shape,keep', [((17, 19), False), ((2, 41, 257), True), ((2, 1, 1024, 16), False)])
 def test_device_special_values_and_strided_weights(shape, keep):

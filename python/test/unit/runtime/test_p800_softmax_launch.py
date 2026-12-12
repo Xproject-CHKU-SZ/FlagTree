@@ -47,7 +47,7 @@ def test_softmax_warm_launch_reads_live_inputs(p800, dtype, m, n, row_bias, monk
         assert result.dtype == dtype and result.data_ptr() != first.data_ptr() and torch.equal(first, saved)
 
 
-@pytest.mark.parametrize('shape', [(0, 513), (2, 0), (5, 67)])
+@pytest.mark.parametrize('shape', [(0, 513), (2, 0), (5, 66), (5, 67), (5, 80), (5, 81)])
 def test_method_softmax_reversed_add_and_empty(p800, shape):
     from triton.experimental.graph_fusion import _p800_reduce
 

@@ -1,6 +1,6 @@
 """Compare whole inference covers and lower cross-engine forks at physical buffer planning."""
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 from functools import wraps
@@ -159,7 +159,9 @@ _PURE_P800 = {'model_short_softmax','precision_linear','precision_matmul','vendo
                      'pointwise_region','shared_pointwise_region','tile_row','signed_half_mix',
                      'matrix_output_layout','compact_trig_bank','weighted_rectified_log_max',
                      'indexed_contraction'}
-_REPLAY_ONLY = {'model_contiguous', 'model_attention_probs', 'model_layernorm',
+# The linear epilogue writes a fresh output, but its vendor plan can issue
+# multiple calls. Allow serial replay without assuming a movable single launch.
+_REPLAY_ONLY = {'linear_epilogue', 'model_contiguous', 'model_attention_probs', 'model_layernorm',
                 'scaled_add_row_softmax', 'tiled_product_projection', 'projection_residual'}
 
 
@@ -220,7 +222,7 @@ def replay_barriers(gm):
                       'maximum','minimum','le','lt','eq','ne','logical_not','device_put','broadcast_in_dim',
                       'amax','sum','mean','var','var_mean','cumsum','constant_pad_nd','pow','cos','sin','cat','to','_to_copy','ge','gt',
                       'masked_fill','rsub','max','numpy_T','_unsafe_view','collapse_view','squeeze','split_dim','mm','bmm','matmul','linear','native_layer_norm','_softmax','split','split_with_sizes',
-                      'bitwise_not','bitwise_and','bitwise_or','relu','gelu','layer_norm','clamp','addmm','scalar_tensor','view_of'}:
+                      'bitwise_not','bitwise_and','bitwise_or','relu','gelu','layer_norm','clamp','clamp_min','addmm','scalar_tensor','view_of'}:
             barriers[str(n.target)] = None
     return list(barriers)
 
@@ -338,6 +340,42 @@ def bind(compiled, functions, receipt, force_matrix, identities):
     return compiled
 
 
+def _private_edge(producer, consumer):
+    # SchedulerBuffer.users includes graph outputs. A single use is private
+    # only if it is the consumer reading this buffer, not an alias or mutation.
+    from torch._inductor.dependencies import MemoryDep
+    if producer.is_template() or consumer.is_template():
+        return False
+    reads = {dep.name for dep in consumer.read_writes.reads if isinstance(dep, MemoryDep)}
+    for buf in producer.get_outputs():
+        if (buf.get_name() in reads and len(buf.users) == 1 and not buf.users[0].is_weak and
+                not buf.get_aliases() and not buf.get_mutations() and
+                buf.users[0].node.get_name() in consumer.get_operation_names()):
+            return True
+    return False
+
+
+@contextmanager
+def _scheduler_candidates(stats):
+    """Rank legal pairs in the active Inductor schedule, preserving its primary score."""
+    from torch._inductor.virtualized import V
+    original = V.choices
+
+    class Choices:
+        def __getattr__(self, name):
+            return getattr(original, name)
+
+        def score_fusion(self, scheduler, node1, node2):
+            score = original.score_fusion(scheduler, node1, node2)
+            private = _private_edge(node1, node2)
+            stats['scored_pairs'] += 1
+            stats['private_edges'] += int(private)
+            return score, private
+
+    with V.set_choices_handler(Choices()):
+        yield
+
+
 def compile_plans(gm,args,kwargs,compiler,audit,*,fuse_graph=True):
     from torch._inductor import config
     if fuse_graph:
@@ -380,6 +418,11 @@ def compile_plans(gm,args,kwargs,compiler,audit,*,fuse_graph=True):
                 replayable=safe_replay,replay_barrier=barrier,replay_barriers=barriers,covers={})
     original = torch.fx.GraphModule(gm,deepcopy(gm.graph)) if len(alternatives)>1 else None
     for cover in alternatives:
+        if (cover == 'materialized' and 'fused' in record['covers'] and
+                record['covers']['fused'].get('tile_families') == 0):
+            # Same FX graph and local placement. Keep the other physical placements.
+            record['covers'][cover] = dict(duplicate_of='fused')
+            continue
         module=gm if cover==alternatives[0] else torch.fx.GraphModule(original,deepcopy(original.graph))
         shared_nodes = 0
         if cover in ('shared-mask', 'shared-projections'):
@@ -414,7 +457,8 @@ def compile_plans(gm,args,kwargs,compiler,audit,*,fuse_graph=True):
             has_bias = cover in ('vector-bias', 'projection-siblings', 'shared-projections')
             if has_bias:
                 patches['post_grad_custom_post_pass'] = fp16_row_bias_pass(config.post_grad_custom_post_pass, bias_nodes)
-            with config.patch(patches):
+            stats = dict(scored_pairs=0, private_edges=0)
+            with config.patch(patches), (_scheduler_candidates(stats) if fuse_graph else nullcontext()):
                 binary=compiler(module,*args,**kwargs)
         except Exception as exc:
             if result is None:
@@ -437,7 +481,9 @@ def compile_plans(gm,args,kwargs,compiler,audit,*,fuse_graph=True):
             if not bias_nodes:
                 continue
         if fuse_graph:
-            record['covers'][cover]['global_plan_score']=next(r['score'] for r in rows if r['kind']=='global_plan')
+            plan = next(r for r in rows if r['kind'] == 'global_plan')
+            record['covers'][cover].update(global_plan_score=plan['score'], tile_families=plan['tile_families'],
+                                           scheduler=stats)
         if not callable(getattr(binary,'current_callable',None)):
             return result
         if binary is not result and (binary.mutated_input_idxs or binary.output_strides!=result.output_strides):

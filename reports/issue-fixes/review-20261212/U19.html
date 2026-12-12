@@ -1,0 +1,229 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>U19 · Sigmoid 为什么慢</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f5;color:#142f40;font:16px/1.72 "Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}header{background:#103549;color:white;padding:30px 0 25px}header div,main,nav>div{width:min(1150px,94%);margin:auto}h1,h2,h3,p{margin:0 0 14px}h1{font-size:clamp(26px,4vw,40px);line-height:1.35}h2{font-size:24px;line-height:1.45}h3{font-size:19px;margin-top:22px}header p{margin:0;max-width:1000px}header small{display:block;letter-spacing:1px;font-weight:bold;color:#a4e6d9;margin-bottom:10px}nav{background:white;box-shadow:0 2px 12px #18334213}nav div{display:flex;gap:8px 22px;align-items:center;flex-wrap:wrap;padding:12px 4px}a{color:#095d8b;text-decoration:underline;text-decoration-color:#a3c2d2;text-underline-offset:4px}a:hover,a:focus{color:#007766}nav a{font-size:15px;font-weight:bold;text-decoration:none}section,figure{background:#fff;padding:25px 30px;margin:19px 0;border-radius:14px;box-shadow:0 2px 12px #18334208}figure{padding:10px}figure img{width:100%;display:block}section:target{outline:2px solid #72bbb4}b,strong{color:#045d57}div.scroll{overflow-x:auto;margin:12px 0 18px}table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:left;vertical-align:top;padding:10px 13px;border-bottom:1px solid #dce6ea}td:first-child,th{font-weight:bold}th{color:#244c60;background:#e8f0f4;white-space:nowrap}tr.hit td{background:#e4f5f1;color:#025c52;font-weight:bold}tr:hover td{background:#f0f7fa}#stock table,#control table{min-width:760px}#pc table,#chain table{min-width:690px}#proof table{min-width:580px}.note{background:#ecf7f4;border-left:4px solid #067b70;border-radius:4px;padding:12px 18px}pre,code{font:14px/1.7 "SFMono-Regular",Consolas,monospace}pre{background:#102e40;color:#e5fcfc;overflow-x:auto;padding:14px;border-radius:6px}details{margin:14px 0}summary{cursor:pointer;color:#21506a;font-weight:bold}summary:hover{text-decoration:underline}#proof td{font-size:14px}#proof a{display:inline-block;margin:2px 0}footer{text-align:center;padding:10px 0 30px}section>:last-child{margin-bottom:0}
+@media(max-width:720px){body{font-size:15px}section{padding:17px}h2{font-size:20px}figure{padding:3px}nav div{gap:6px 14px}td,th{padding:9px}nav a{font-size:14px}}
+@media print{body{background:#fff;font-size:12px}section{padding:4px;box-shadow:none}table,td,th{font-size:11px;padding:4px}div.scroll{overflow:visible}th{white-space:normal}nav,footer{display:none}figure{break-inside:avoid}h2,h3{break-after:avoid}}
+</style><header><div><small>U19　 /　 FLAGTREE-OFFICIAL　 /　 c85deb785　 /　 2026-12-12</small>
+<h1>Sigmoid 慢在哪里</h1><p>相同的输入和算式，默认路径每核搬 128 个数就停下来等。把一次搬运扩大到 512 个数，原生编译器能消除约七成的耗时差距。</p></div></header>
+<nav><div><a href="审核.html#U19">← 审核表</a><a href="U19-tune.html">流水与补丁</a><a href="#stock">原生复测</a><a href="#chain">中间产物</a><a href="#pc">机器码</a><a href="#control">等价对照</a><a href="#proof">回执</a><a href="U19.md">Markdown</a></div></nav><main>
+<figure><a href="U19.svg"><img src="U19.svg" width="1120" style="height:auto" alt="原生调参时延对照与每核搬运流程"></a></figure>
+<section id="stock"><h2>01　原生复测　每核一次能搬多少数据</h2>
+<p class="">原生 c85deb785，FP32 单次中位数 84.147 µs。BLOCK 和 buffer_size_limit 同时调到 32768 和 2048 B 后降到 66.015 µs，下降 21.5%。同轮 eager 61.509 µs，预分配输出 57.994 µs。</p>
+<p class="note">为了让两边都复用输出空间，主对照取 torch.sigmoid(x, out=y)。差距从 26.153 降到 8.021 µs，缩小 69.3%。调参版在 123 对里全部快于默认，仍全部慢于预分配 eager。</p>
+<p class="">下表使用同一份官方编译器、同一个 kernel 和完整 FP32 输入。只改 BLOCK、缓冲上限及覆盖完整输入所需的 grid。点第一列可看各自的二进制反汇编。所有耗时均为 µs。</p>
+<div class="scroll"><table><thead><tr><th>路径</th><th>BLOCK</th><th>上限 B</th><th>实搬 B</th><th>单次</th><th>单次 P25–P75</th><th>连发 8 次均摊</th></tr></thead><tbody>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/official.dis">默认</a></td><td>8192</td><td>512</td><td>512</td><td>84.147</td><td>83.86–84.74</td><td>76.399</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/t_8192_2048.dis">仅增缓冲</a></td><td>8192</td><td>2048</td><td>512</td><td>84.398</td><td>84.04–85.16</td><td>76.314</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/t_16384_512.dis">加倍块长</a></td><td>16384</td><td>512</td><td>512</td><td>84.764</td><td>84.31–85.48</td><td>76.941</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/t_16384_1024.dis">两项加倍</a></td><td>16384</td><td>1024</td><td>1024</td><td>71.509</td><td>71.11–72.22</td><td>63.495</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/t_32768_512.dis">仅增块长</a></td><td>32768</td><td>512</td><td>512</td><td>87.152</td><td>86.66–87.95</td><td>79.281</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/t_32768_1024.dis">中档缓冲</a></td><td>32768</td><td>1024</td><td>1024</td><td>70.958</td><td>70.64–71.49</td><td>63.007</td></tr>
+<tr class="hit"><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/t_32768_2048.dis">联合调整</a></td><td>32768</td><td>2048</td><td>2048</td><td>66.015</td><td>65.63–66.74</td><td>58.146</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/t_65536_2048.dis">更大块长</a></td><td>65536</td><td>2048</td><td>2048</td><td>69.803</td><td>69.30–70.51</td><td>61.735</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/eager.dis">eager</a></td><td>—</td><td>—</td><td>—</td><td>61.509</td><td>60.20–62.65</td><td>50.376</td></tr>
+<tr class="hit"><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/eager.dis">eager 预分配</a></td><td>—</td><td>—</td><td>—</td><td>57.994</td><td>56.96–59.04</td><td>49.719</td></tr>
+</tbody></table></div>
+<p class="">默认 8192 ÷ 64 核 = 每核 128 个 FP32，正好 512 B。只把缓冲上限提高到 2048 B，输入仍只有 128 个数，生成的机器码与默认逐字节相同。只把 BLOCK 增到 32768，每核虽分到 512 个数，默认上限仍让它做 4 轮读写。</p>
+<p class="">固定 BLOCK=32768 和 grid=128，缓冲上限为 512、1024、2048 B 时，单次分别为 87.152、70.958、66.015 µs。此时总输入输出仍各 16 MiB，变化的是搬运粒度、等待和循环开销。BLOCK=65536 再次变慢。</p>
+<h3>只复现这次原生调参</h3>
+<pre>launch = sigmoid[(128,)]
+launch(x, y, 32768, num_warps=8, num_stages=1,
+       is_sdnn=False, buffer_size_limit=2048)</pre>
+<p class="">限本例 N=4194304，输入和输出均为连续 FP32，整除且不需掩码。不要把这个固定网格套到其他长度。这里没有改变设备库、LLVM IR 或全局默认值。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/inputs/U19/case.py">原始 kernel</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/stock.py">原生测试</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/t_32768_2048.ll">调参 LLVM</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/t_32768_2048.s">调参汇编</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/results.json">配对统计</a></p>
+</section>
+<section id="chain"><h2>02　中间产物　一个向量调用怎样变成 8 组标量运算</h2>
+<p class="">下表从官方原始用例追到实际发出的镜像。TTIR 和 TTXIR 采用编译器遍历接口记录的算子和输入输出类型。之后保存了设备库链接前、链接后、优化后及 LLVM 19 后端接收的文本。</p>
+<div class="scroll"><table><thead><tr><th>产物</th><th>观察</th><th>含义</th></tr></thead><tbody>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/ttir.json">TTIR</a></td><td>tt.load → subf → exp → addf → divf → tt.store</td><td>原公式为 1 / (1 + exp(−x))，没有额外启动。</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/ttxir.json">TTXIR</a></td><td>gm2lm → mfence → load → svsubf → vsigmoidf → store → lm2gm</td><td>已融合。每个程序 512 个 16 路向量，每核 8 个向量。</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/pre-link.ll">链接前</a></td><td>8 次 &lt;16 x float&gt; 的 vsigmoidf 调用</td><td>8 × 16 = 128。搬运和写回附近已有 3 个本地栅栏。</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/before-o3.ll">设备库链接后</a></td><td>第 170 行起，每个函数有两个临时数组和 2 个栅栏</td><td>单组先存到本地内存，逐个做 16 次指数、加法和除法，再成组读出。</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/after-o3.ll">LLVM 22 优化后</a></td><td>8 次调用已内联，16 个临时数组，19 个本地栅栏</td><td>每个展开体各有 128 条指数、浮点加法和浮点除法。调用开销已消失。</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/final.ll">LLVM 19 输入</a></td><td>第 289 行附近搬入 512 B，第 1004 行附近写回</td><td>保留全部 128 组标量算术。IR 的 llvm.xpu.exp2f 对应此目标的 exp.f.rn。</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/final.s">官方汇编</a></td><td>同一函数内静态可见 20 条 mfence</td><td>按回跳范围拆开，循环内 19 条，返回前还有 1 条全局栅栏。</td></tr>
+</tbody></table></div>
+<h3>对应的官方源码</h3>
+<p class="">以下位置相对 FlagTree-official 的 third_party/xpu，提交为 c85deb785b2b99c656c77767390b72cd5871b875。</p>
+<div class="scroll"><table><thead><tr><th>阶段</th><th>文件与行号</th><th>与本例的关系</th></tr></thead><tbody>
+<tr><td>每核分块</td><td>backend/compiler.py 149、359–366、534–535，triton_xpu.cc 685–715</td><td>默认上限为 512 B。get_buffer_len 按 FP32 的 4 B 换算为 128 个数，传给 CoreTiling。</td></tr>
+<tr><td>融合与调用</td><td>lib/Dialect/TritonXPU/Transforms/Vectorize.cpp 2921–2976，lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp 54</td><td>识别 sigmoid 公式并映射到 FP32 设备库入口 _ZN3xpu9vsigmoidfEDv16_f。</td></tr>
+<tr><td>本地中转</td><td>device/trigonometric.xpu 1267–1290</td><td>vstore 写入 in_lm，mfence_lm 后标量计算，结果写入 out_lm，再次同步后 vload。实链 bitcode 与此结构一致。</td></tr>
+<tr><td>调度次序</td><td>backend/compiler.py 569–587，Transforms/AsyncLoadSchedule.cpp 43–62、408–412，Transforms/LoopGrid.cpp 82</td><td>先调度现有 DMA 并在消费者前插栅栏，后建立网格循环。该次调度看不到后来生成的网格迭代。最终产物也没有跨迭代预取。</td></tr>
+<tr><td>写回</td><td>lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp 3025–3263</td><td>同步 LM2GM 路径在写回后插入 LM 栅栏。链接前 IR 可直接核对写回前后这两次同步。</td></tr>
+</tbody></table></div>
+</section>
+<section id="pc"><h2>03　机器码　读下一块之前，核心在等什么</h2>
+<p class="">用单独的采集进程记录运行时发出的代码，计时进程未挂采集器。两边都是 12 个 cluster、每个 64 核。下列 PC 均为镜像起点的十六进制字节偏移，范围包含首尾。GM 是全局内存，LM 是每核本地内存。</p>
+<p class="">官方镜像 3872 B，与编译缓存和前次 p19d 基线的 SHA-256 一致。ELF 中的 .text.sigmoid 位于文件偏移 0x34，长 3076 B，逐字节对应镜像 0x00dc 起的函数体。厂商两种输出分配方式发出的 1504 B 镜像相同。</p>
+<div class="scroll"><table><thead><tr><th>路径</th><th>PC</th><th>能确认的行为</th></tr></thead><tbody>
+<tr><td>官方默认</td><td>011c–0ccc</td><td>blt.s −2992 回到 011c。循环处理 128 个数。两次 div.s 用于整数网格地址，和 div.f.rn 分开计。</td></tr>
+<tr><td>搬入</td><td>0150、0154</td><td>l_gm2lm 后紧接 mfence { lm }。当前块依赖这次搬入，后面没有另一块可供计算。</td></tr>
+<tr><td>第 1 组</td><td>01b8–0308</td><td>vstore → mfence → 16 次 loadli.w → 标量 exp / add / div 与 storeli.w → mfence → vload。其余 7 组重复该结构。</td></tr>
+<tr><td>写回</td><td>0cbc、0cc4、0cc8</td><td>写前同步，s_lm2gm，写后再次同步，然后才回跳。</td></tr>
+<tr><td>联合调参</td><td>0194、0198、019c–0cac、0cd0、0cdc</td><td>一次读入 2048 B。内循环步长 512 B，4 次计算共用一次读写。单次循环的 128 条 exp 和 div 都在。</td></tr>
+<tr><td>eager 缓冲</td><td>0194、01e0、01f8、0230、0248</td><td>首块先读。两处对 3 取模，偏移左移 11 位，得到 3 个间隔为 2048 B 的缓冲位置。</td></tr>
+<tr><td>eager 预读</td><td>0254、0270–033c、0344</td><td>有下一块时先发 l_gm2lm，再循环处理当前块，每次 8 个值。此处没有 mfence。整块完成后回到 01b8，在 01c0 同步、01f0 写回。</td></tr>
+</tbody></table></div>
+<p class="note">按同样 512 个数计，默认循环发出 4 读 4 写、4 × 19 = 76 次 LM 栅栏。原生联合调参后是 1 读 1 写、2 + 4 × 17 = 70 次。收益来自减少短传输及相关等待和控制开销。栅栏条数本身不能代表等待时长。</p>
+<p class="">官方循环每 128 个数有 128 次 loadli.w、128 次 storeli.w、16 次向量加载、16 次向量写入和 8 次向量减法。原先计的 20 条栅栏里，0x0cd8 是退出时的 mfence { lm, sm, gm }，不在回跳内。按 512 个程序 × 64 核推算，循环的 19 次同步合计 622592 次。这是按控制流推算的核级执行数，没有测量停顿周期。</p>
+<p class="">官方镜像全部解码。XTDK LLVM 19 对 eager 的 376 个指令字有 15 个不能解码，其中 8 个在 02b8–02d4。可确认前面的负号和后面的 8 次加法、8 次除法及写回。不能据此认定厂商指数指令的具体形式，也不能直接比较不同展开度的静态指令总数。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/official.dis">默认机器码</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/t_32768_512.dis">只增大 BLOCK</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/t_32768_2048.dis">联合调参</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/eager.dis">eager 机器码</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/launches.json">实发记录</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/sections.txt">ELF 节区</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/run.log.zst">采集日志</a></p>
+<details><summary>默认路径的首组和回跳　·　展开查看 PC、原始字节与指令</summary><pre>014c  0b287810  add.ul r[17:18], r[17:18], r[8:9]
+0150  ff25c800  l_gm2lm r11, r12, 0(r[17:18])
+0154  00a00000  mfence { lm }
+0158  c2900202  vload_mask16.mz vr1{mr1}, 0(r5)
+…
+01b4  1a10a002  vsub.f.mz.rn vr0{mr1}, zero, vr10
+01b8  46901202  vstore_mask16.mz vr1{mr1}, 0(r5)
+01bc  00a00000  mfence { lm }
+01c0  63088ff8  loadli.w r16,  -960(r30)
+01c4  e3488ff8  loadli.w r17,  -956(r30)
+…
+0200  0f080800  exp.f.rn r16, r16
+0204  8f880800  exp.f.rn r17, r17
+…
+021c  0b68f810  add.f.rn r16, r16, r15
+…
+0238  0f880719  div.f.rn r16, r15, r16
+…
+0250  67000ff9  storeli.w r16, -1024(r30)
+…
+0304  00a00000  mfence { lm }
+0308  c2900202  vload_mask16.mz vr1{mr1}, 0(r5)
+…
+0cbc  00a00000  mfence { lm }
+0cc0  97925600  or r5, r13, r5
+0cc4  ffb2c300  s_lm2gm r5, r12, 0(r[8:9])
+0cc8  00a00000  mfence { lm }
+0ccc  3fc141fa  blt.s r3, r4, -2992
+0cd0  9f0e0ff4  addli sp, r30, -1536
+0cd4  9f8e0e0c  addli sp, sp, 1536
+0cd8  00a00300  mfence { lm, sm, gm }</pre></details>
+<details><summary>原生联合调参后的内外循环　·　展开查看 PC、原始字节与指令</summary><pre>0180  1f010010  addli r2, zero, 2048
+0184  9f028ffb  addli r5, r30, -576
+0188  1f030ffb  addli r6, r30, -640
+018c  97101100  or r1, r2, r1
+0190  1f010fe8  addli r2, r30, -3072
+0194  ffa02400  l_gm2lm r1, r2, 0(r[10:11])
+0198  00a00000  mfence { lm }
+019c  9f000fe8  addli r1, r30, -3072
+01a0  8b90b010  add.s r1, r1, r11
+01a4  9f850504  addli r11, r11, 512
+01a8  42900002  vload_mask16.mz vr0{mr1}, 0(r1)
+…
+0ca0  469c0022  vstore_mask16.mz vr0{mr1}, 448(r1)
+0ca4  9f000010  addli r1, zero, 2048
+0ca8  00a00000  mfence { lm }
+0cac  bbc315fa  bneq r11, r1, -2832
+…
+0cc4  9f020010  addli r5, zero, 2048
+0cc8  97901200  or r1, r5, r1
+0ccc  9f020fe8  addli r5, r30, -3072
+0cd0  ff305100  s_lm2gm r1, r5, 0(r[3:4])
+0cd4  6341ffe7  loadli.w r2,  -3076(r30)
+0cd8  e300dfe7  loadli.w r1,  -3096(r30)
+0cdc  00a00000  mfence { lm }
+0ce0  0b111110  add.s r2, r2, r1
+0ce4  e340dfe7  loadli.w r1,  -3092(r30)
+0ce8  bf6011fa  blt.s r2, r1, -3016</pre></details>
+<details><summary>厂商的缓冲轮换与预读　·　展开查看 PC、原始字节与指令</summary><pre>01b4  5b0a0000  j 80
+01b8  9f220000  addli r5, zero, 2
+01bc  9f05ffcf  addli r11, r30, -6152
+01c0  00a00000  mfence { lm }
+…
+01dc  1f340000  addli r8, zero, 3
+01e0  0b998338  mod.s r18, r7, r8
+01e4  ab0300f0  lui r7, 983040
+01e8  27840900  addli.d r[9:10], r[20:21], 0
+01ec  97137d00  or r7, r26, r7
+01f0  ffb31201  s_lm2gm r7, r17, 0(r[6:7])
+01f4  1f030fd0  addli r6, r30, -6144
+01f8  9b32b900  slli r5, r18, 11
+01fc  8b185310  add.s r17, r6, r5
+…
+021c  9f1c0900  addli r25, r18, 1
+0220  9f320000  addli r5, zero, 3
+…
+0230  8b9c5c38  mod.s r25, r25, r5
+…
+0248  1bb3bc00  slli r6, r25, 11
+024c  8b2ca511  add.ul r[26:27], r[11:12], r[27:28]
+0250  0b936310  add.s r6, r7, r6
+0254  ffa26c00  l_gm2lm r5, r6, 0(r[26:27])
+0258  abf2ffff  lui r5, 1048575
+…
+0270  e302edff  loadli.w r5,  -16(r26)
+…
+02b4  0b660658  neg.f r12, r12
+02b8  8f825200  &lt;unknown&gt;
+02bc  0f036300  &lt;unknown&gt;
+02c0  0f07e700  &lt;unknown&gt;
+02c4  8f837300  &lt;unknown&gt;
+02c8  0f05a500  &lt;unknown&gt;
+02cc  0f080801  &lt;unknown&gt;
+02d0  8f85b500  &lt;unknown&gt;
+02d4  0f06c600  &lt;unknown&gt;
+02d8  8be2d210  add.f.rn r5, r5, r13
+…
+02f8  8f825618  div.f.rn r5, r13, r5
+…
+0334  e740cd00  storeli.w r12, 12(r26)
+0338  1f0d4d00  addli r26, r26, 32
+033c  bfdc9dff  blt.s r27, r25, -204
+0340  1bbd2b00  slli r26, r23, 2
+0344  cbd99bff  ble.s r23, r25, -396</pre></details>
+</section>
+<section id="control"><h2>04　保持 sigmoid 公式，分别改变搬运与等待</h2>
+<p class="">这里使用 LLVM 19 输入的隔离改写，通过同一后端重新编译。没有修改二进制指令。每行只比较同组、同轮随机交错的两个版本。配对节省为每对“前减后”的中位数，正数表示后者更快。各行有重叠，不能相加。</p>
+<div class="scroll"><table><thead><tr><th>改动</th><th>前 µs</th><th>后 µs</th><th>配对节省 µs</th><th>后者更快</th><th>连发均摊 µs</th></tr></thead><tbody>
+<tr class="hit"><td>保留计算，4 块合搬</td><td>84.232</td><td>65.374</td><td>18.869</td><td>123/123</td><td>76.427 → 57.548</td></tr>
+<tr><td>只合并 8 组同步</td><td>84.232</td><td>80.136</td><td>3.996</td><td>121/123</td><td>76.427 → 72.394</td></tr>
+<tr class="hit"><td>合搬后再合并同步</td><td>65.374</td><td>61.582</td><td>3.708</td><td>123/123</td><td>57.548 → 53.812</td></tr>
+<tr><td>简化两次网格整数除法</td><td>84.232</td><td>84.702</td><td>-0.480</td><td>37/123</td><td>76.427 → 76.868</td></tr>
+<tr><td>保留向量取负，在原缓冲计算</td><td>84.142</td><td>75.082</td><td>9.059</td><td>123/123</td><td>76.427 → 67.250</td></tr>
+<tr><td>8 路原地循环，128 改 512</td><td>80.580</td><td>65.042</td><td>15.396</td><td>123/123</td><td>72.717 → 57.466</td></tr>
+<tr class="hit"><td>三缓冲，下一块由后读改为预读</td><td>62.317</td><td>58.466</td><td>3.855</td><td>123/123</td><td>54.571 → 50.780</td></tr>
+<tr><td>预读后立即等，改为延后等</td><td>65.340</td><td>58.466</td><td>6.728</td><td>123/123</td><td>57.505 → 50.780</td></tr>
+<tr><td>预读版与预分配 eager</td><td>58.466</td><td>58.699</td><td>-0.017</td><td>61/123</td><td>50.780 → 50.034</td></tr>
+</tbody></table></div>
+<p class="">把同一段 128 个数的计算放进本地循环，4 次共用一次搬入和写回，仍然保留全部逐元素指数、加法和除法，已能省约 19 µs。独立的 8 路原地循环中，128 和 512 两版在 [0x0144, 0x0250) 的机器码逐字节相同，放大分块仍省约 15.5 µs。</p>
+<p class="">合并同步时，8 组向量先写各自的临时区，再一起同步，标量计算后再一起同步。每 128 个值的组内栅栏从 16 次降到 2 次。调度也随之改变，不能用节省时间除以 14 当作一次栅栏的延迟。</p>
+<p class="">另用相同 3 个缓冲区、每核 512 个值、8 路循环做预读对照。把下一次读从当前块写完之后移到计算之前，单次再省约 3.85 µs。若在 0x0198 发出读后立刻插入 0x019c 的等待，时间回升至 65.340 µs。两份代码从该点之后有连续 256 B 的相同计算段。</p>
+<p class="note">预读实验版单次 58.466 µs，预分配 eager 58.699 µs。连发均摊分别为 50.780 和 50.034 µs。单次接近，连发仍稍慢。此处同时换了本地计算和缓冲策略，只用来验证优化方向。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/transform.py">对照生成器</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/controls.py">计时脚本</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/copy_512.dis">合搬</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/group_512.dis">合并同步</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/direct_128_8.dis">128 原地</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/direct_512_8.dis">512 原地</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/serial_512_8.dis">后读</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/early_512_8.dis">预读</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/wait_512_8.dis">预读即等</a></p>
+<h3>建议的修改顺序</h3>
+<p class="">先在连续、无掩码、无别名的 FP32 一元算子上联合选择 BLOCK 和每核缓冲上限，保留小尺寸及尾块原路径。再在 LoopGrid 已生成后评估跨迭代预取，核对本地存储上限、最后一块和写回复用时序。设备库的 16 路接口可另测批量同步或本地原位计算，不能直接删掉生产者和消费者之间的等待。</p>
+</section>
+<section id="proof"><h2>05　怎么复核</h2>
+<p class="">2026-12-12 在物理 6 号 P800 复用官方干净构建，Triton 3.6.0，非 SDNN。三个实验组分别运行三个独立进程，每个进程先预热，再打乱执行顺序，另丢弃前 5 轮，保留 41 轮。单次和连续 8 次除以 8 各有 123 个事件样本。表中单次和均摊列是各自全部样本的中位数。没有把采集机器码、编译、张量校验或 CPU 计时混进来。</p>
+<p class="">同一组内，原生版及各实验版均先编译再调用。单次事件仍可能包含宿主提交间隙。eager 原接口会分配输出，另测 out= 复用输出。连续发射得到相同的主要趋势。早期 p19d 的拆算式实验和本轮独立统计。</p>
+<p class="">原输入为等距 [-3,3]，随机输入为种子 57 的标准正态分布乘 7，各 4194304 个 FP32。两组分别与相同实际输入的 P800 eager 对照，所有纳入计时的版本输出 SHA-256 一致，最大绝对误差为 0，前后各 4096 个哨兵均未变化。计时后再次核对原输入输出和哨兵。这里只验证本算子，不外推到半精度、SDNN、掩码尾块、非连续输入或整模。</p>
+<p class="">正式统计仅取 stock、cross、paired 各三轮。试跑 ablation-a 的收尾打印失败，pipeline-a 的 1024 三缓冲变体在重编译时触发原始 IR 形状校验，均未取用。ablation-b 为预试验，也不计入。没有重启整模队列或改写官方仓库。</p>
+<div class="scroll"><table><thead><tr><th>凭据</th><th>完整 SHA-256</th></tr></thead><tbody>
+<tr><td>libtriton.so</td><td>6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de</td></tr>
+<tr><td>libdevice-xpu3.bc</td><td>27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae</td></tr>
+<tr><td>官方实发镜像</td><td>23b12b047f1757d3219654a0764e07678d3ed64cd677ef9b49bc333ec370c535</td></tr>
+<tr><td>eager 实发镜像</td><td>90a58e6acdb1d0a0f2d388ecff0966a1019379c49abc1774b8c1d1b14fa351ee</td></tr>
+<tr><td>调参镜像</td><td>dd6424aa6da61e7672ac153c39762cbcb15c9539911361d4d62b95438e3187ed</td></tr>
+<tr><td>原输入</td><td>bebdbe3b8fdddedcc23931fdd3aaad10b19acc6b4c13767f912689c471f16129</td></tr>
+<tr><td>原输入输出</td><td>0d70a25f3916f63314dc61ffaa7c4a710ee5310f5b5fc7cb635cfd88e59f6454</td></tr>
+<tr><td>随机输入输出</td><td>1d3ea701c83cceccb7d4b778113ac91f43c7ad206a5dff9c981cf35b51ecc0cd</td></tr>
+</tbody></table></div>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/capture.py">采集脚本</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/receipt.json">采集回执</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/data.json">采集结果</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/sigmoid.elf">ELF</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/sha.23b12b047f1757d3219654a0764e07678d3ed64cd677ef9b49bc333ec370c535.code">官方实发字节</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/isa19-v1/sha.90a58e6acdb1d0a0f2d388ecff0966a1019379c49abc1774b8c1d1b14fa351ee.code">厂商实发字节</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/decode.py">反汇编脚本</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/analyze.py">统计校验脚本</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/results.json">全部配对统计</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/runs/p19d/data.json">早期记录</a></p>
+<h3>原生参数　/　stock</h3>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/data.json">stock-a · 种子 1951</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/receipt.json">回执与哈希</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/run.log.zst">归档日志</a></p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-b/data.json">stock-b · 种子 1952</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-b/receipt.json">回执与哈希</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-b/run.log.zst">归档日志</a></p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-c/data.json">stock-c · 种子 1953</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-c/receipt.json">回执与哈希</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-c/run.log.zst">归档日志</a></p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/base.ll">base</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/t_8192_2048.ll">t_8192_2048</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/t_16384_512.ll">t_16384_512</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/t_16384_1024.ll">t_16384_1024</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/t_32768_512.ll">t_32768_512</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/t_32768_1024.ll">t_32768_1024</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/t_32768_2048.ll">t_32768_2048</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/stock-a/t_65536_2048.ll">t_65536_2048</a></p>
+<h3>保留官方计算段与地址对照　/　cross</h3>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/data.json">cross-a · 种子 1941</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/receipt.json">回执与哈希</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/run.log.zst">归档日志</a></p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-b/data.json">cross-b · 种子 1942</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-b/receipt.json">回执与哈希</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-b/run.log.zst">归档日志</a></p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-c/data.json">cross-c · 种子 1943</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-c/receipt.json">回执与哈希</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-c/run.log.zst">归档日志</a></p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/base.ll">base</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/flat_base.ll">flat_base</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/batch8.ll">batch8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/copy_256.ll">copy_256</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/copy_512.ll">copy_512</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/flat_copy_512.ll">flat_copy_512</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/group_512.ll">group_512</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/flat_group_512.ll">flat_group_512</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/direct_128_8.ll">direct_128_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/flat_direct_128_8.ll">flat_direct_128_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/direct_512_8.ll">direct_512_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/flat_direct_512_8.ll">flat_direct_512_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/serial_512_8.ll">serial_512_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/cross-a/early_512_8.ll">early_512_8</a></p>
+<h3>本地计算与预读　/　paired</h3>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/data.json">paired-a · 种子 1931</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/receipt.json">回执与哈希</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/run.log.zst">归档日志</a></p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-b/data.json">paired-b · 种子 1932</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-b/receipt.json">回执与哈希</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-b/run.log.zst">归档日志</a></p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-c/data.json">paired-c · 种子 1933</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-c/receipt.json">回执与哈希</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-c/run.log.zst">归档日志</a></p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/base.ll">base</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/batch8.ll">batch8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/vec_128_128.ll">vec_128_128</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/direct_128_128.ll">direct_128_128</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/direct_128_8.ll">direct_128_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/direct_256_8.ll">direct_256_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/direct_512_8.ll">direct_512_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/direct_1024_8.ll">direct_1024_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/serial_128_8.ll">serial_128_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/early_128_8.ll">early_128_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/serial_512_8.ll">serial_512_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/wait_512_8.ll">wait_512_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/early_512_8.ll">early_512_8</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/runs/paired-a/early_512_16.ll">early_512_16</a></p>
+</section><footer><a href="审核.html#U19">返回 U19 审核条目</a>　·　<a href="根因定位.html#U19">查看前次拆算式对照</a></footer></main></html>

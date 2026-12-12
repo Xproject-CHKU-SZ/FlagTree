@@ -183,7 +183,7 @@ def test_mixed_sdnn_store_rounds_ties_in_one_kernel(p800, dtype):
         a[:, 0] = 1
         b[0].copy_(torch.tensor([64.] * 3 + [64. + step] * 3, dtype=dtype)[columns])
         bias = torch.tensor(offsets * 2, dtype=dtype)[columns].cuda()
-        kernel, proof = _p800_fp32_mm.prepare({'M': 64, 'N': 1024, 'act': 0}, final_only=True)
+        kernel, proof = _p800_fp32_mm.prepare({'M': 64, 'N': 1024, 'K': a.shape[1], 'act': 0}, final_only=True)
         result, = kernel((a, b, bias))
         expected = (a.float() @ b.float() + bias.float()).to(dtype)
         assert torch.equal(result.cpu().view(torch.int16), expected.cpu().view(torch.int16))

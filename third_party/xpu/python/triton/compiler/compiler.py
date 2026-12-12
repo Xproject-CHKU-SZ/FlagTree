@@ -632,8 +632,14 @@ class CompiledKernel:
             if stream is None:
                 device = driver.active.get_current_device()
                 stream = driver.active.get_current_stream(device)
-            launch_metadata = self.launch_metadata(grid, stream, *args)
+            runtime = knobs.runtime
+            enter, leave = runtime.launch_enter_hook, runtime.launch_exit_hook
+            if (not runtime.disable_launch_fast_path and type(enter) is knobs.HookChain and not enter.calls
+                    and type(leave) is knobs.HookChain and not leave.calls and hasattr(self.run, "launch_bound")):
+                enter = leave = launch_metadata = None
+            else:
+                launch_metadata = self.launch_metadata(grid, stream, *args)
             self.run(grid[0], grid[1], grid[2], stream, self.function, self.packed_metadata, launch_metadata,
-                     knobs.runtime.launch_enter_hook, knobs.runtime.launch_exit_hook, *args)
+                     enter, leave, *args)
 
         return runner

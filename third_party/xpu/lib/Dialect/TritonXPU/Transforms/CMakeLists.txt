@@ -2,6 +2,7 @@ add_triton_library(TritonXPUTransforms
   Alloca.cpp
   AsyncLoadSchedule.cpp
   CoreTiling.cpp
+  KL3Storage.cpp
   CreateGM2LM.cpp
   DtypeConvert.cpp
   Legalize.cpp

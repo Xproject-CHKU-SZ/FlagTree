@@ -1,0 +1,2263 @@
+{
+  "date": "2026-12-12",
+  "repository": "flagos-ai/FlagTree",
+  "author": "f-zhaoweiming",
+  "revision": "c85deb785b2b99c656c77767390b72cd5871b875",
+  "issue_drafts": 17,
+  "pr_drafts": 14,
+  "submitted": 5,
+  "supplementary": 6,
+  "stack": {
+    "files": [
+      "python/tutorials/05-layer-norm.py",
+      "third_party/xpu/backend/compiler.py",
+      "third_party/xpu/device/trigonometric.xpu",
+      "third_party/xpu/docs/xpu3/how_to_write_kernel_skills/how_to_write_reduce/references/reduce_envelope.md",
+      "third_party/xpu/include/triton/Analysis/ReductionScratch.h",
+      "third_party/xpu/lib/Analysis/NewAnalysis/Utility.cpp",
+      "third_party/xpu/lib/Analysis/TileAnalysis.cpp",
+      "third_party/xpu/lib/Analysis/Utility.cpp",
+      "third_party/xpu/lib/Analysis/VectorizabilityAnalysis.cpp",
+      "third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/AllocateXPUSharedMemory.cpp",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/MakeRangeOpToLLVM.cpp",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/RematerializeIndex.h",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp",
+      "third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp",
+      "third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp",
+      "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+      "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp",
+      "third_party/xpu/python/src/specialize.cc",
+      "third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py",
+      "third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py",
+      "third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py",
+      "third_party/xpu/python/test/unit/language/test_tle_in_kernel_descriptor.py",
+      "third_party/xpu/python/test/unit/language/test_xpu_descriptor_lm_padding.py",
+      "third_party/xpu/python/test/unit/language/test_xpu_exp2.py",
+      "third_party/xpu/python/test/unit/runtime/test_jit.py",
+      "third_party/xpu/python/triton/runtime/jit.py",
+      "third_party/xpu/test/test_masked_local_load.py",
+      "third_party/xpu/test/test_plain_kl3_column_reduction.py",
+      "third_party/xpu/test/test_public_exp2.py",
+      "third_party/xpu/test/test_reduce_scratch_allocation.py",
+      "third_party/xpu/test/test_scalar_erf.py",
+      "third_party/xpu/test/test_tle_axis_reduction.py",
+      "third_party/xpu/triton_xpu.cc"
+    ],
+    "base": "c85deb785b2b99c656c77767390b72cd5871b875",
+    "tree": "500137a671b2201633d01b203aa4e210c58b9304",
+    "sha256": "72af9a48c9269413800eb8c630960205716aef06d4190de5524c333cc2ce72a0",
+    "order": [
+      "D03",
+      "U24",
+      "M139",
+      "U05",
+      "F17",
+      "U12",
+      "U13",
+      "U14",
+      "U27a",
+      "M09",
+      "U20",
+      "U26e",
+      "U26b",
+      "U26c"
+    ]
+  },
+  "extra_comparison": {
+    "files": [
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
+    ],
+    "sha256": "f4f6d822fe416288207905f8bce581e1291972e5c6425ec12880e31ab6976dfb",
+    "base": "c85deb785b2b99c656c77767390b72cd5871b875",
+    "tree": "50bd325e65d7007c9133079d7d3a10807c5038c6",
+    "head": "b04de340da968ea688b5c2f6ab13e5b37eb3ff75"
+  },
+  "runs": 86,
+  "topics": [
+    {
+      "id": "F21",
+      "title": "SDNN 一维取模读取",
+      "group": "已提交",
+      "issue": 1458,
+      "pr": 1465,
+      "baseline": "周期 7、17、32 的首轮错值数分别为 12、2、0",
+      "outcome": "分别降至 0、0、0，24 项设备测试和 108 项编译测试通过。",
+      "review": "需处理 compiler.py 冲突。保留 main 的类型转换，在拆分前捕获取模信息，跨周期拆分 DMA。检查范围限于一维常量周期和前缀掩码。输入和哨兵未变。 25 项包的 132 项通过，历史无 x < LENGTH 限制的取模读取仍被 CaptureRank1Wrap 拒绝。",
+      "recommendation": "先审冲突与输入限制",
+      "links": {
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#F21",
+        "Issue #1458": "https://github.com/flagos-ai/FlagTree/issues/1458",
+        "PR #1465": "https://github.com/flagos-ai/FlagTree/pull/1465",
+        "实测补丁": "../../../work/2026-12-12/official-issue-pr/pr/F21.patch",
+        "累计专项": "../../../work/2026-12-12/f06-limit-audit/issue25/plus_history.json",
+        "旧用例": "../../../work/2026-12-12/f06-limit-audit/bookrun/plus_book5.json"
+      },
+      "patch": {
+        "pr": 1465,
+        "head": "3e8945377efc4504c687b82cb7fc49f1a13ee03b",
+        "conflicts": [
+          "third_party/xpu/backend/compiler.py"
+        ],
+        "tree": "972dcea72f12976480fd4dc140fe21defef71935",
+        "files": [
+          "third_party/xpu/backend/compiler.py",
+          "third_party/xpu/docs/rank1-wrap.md",
+          "third_party/xpu/include/triton/Dialect/TritonXPU/Transforms/Passes.h",
+          "third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt",
+          "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Rank1Wrap.cpp",
+          "third_party/xpu/python/examples/repro_rank1_wrap.py",
+          "third_party/xpu/python/test/unit/backends/test_rank1_wrap_lowering.py",
+          "third_party/xpu/python/test/unit/language/test_rank1_wrap.py",
+          "third_party/xpu/triton_xpu.cc"
+        ],
+        "sha256": "d23c1154423b92d53adb2e9dea09be4939c49b7f240851904362558e598513e8",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/F21",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "068ceec328827e1c5d55b3bd667da4202aea09e8a54d34697a518479b1a4b110",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F21/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F21/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F21/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/F21/run.log"
+        },
+        {
+          "key": "fixed/F21",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "068ceec328827e1c5d55b3bd667da4202aea09e8a54d34697a518479b1a4b110",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F21/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F21/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F21/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/F21/run.log"
+        },
+        {
+          "key": "fixed/F21-compile",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "2abc978a21c48deaadd9a2da6ba60ef0c7c0fd131e404bca2d45f439a37351e2",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F21-compile/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F21-compile/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/F21-compile/run.log"
+        },
+        {
+          "key": "fixed/F21-device",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "0d3eb3853e7f79d555e0475d76bf495a85ecf246ba23e09699c4da98a4d8208c",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F21-device/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F21-device/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/F21-device/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "周期 7、17、32 的首轮错值数分别为 12、2、0",
+        "outcome": "分别降至 0、0、0，24 项设备测试和 108 项编译测试通过。",
+        "review": "需处理 compiler.py 冲突。保留 main 的类型转换，在拆分前捕获取模信息，跨周期拆分 DMA。检查范围限于一维常量周期和前缀掩码。输入和哨兵未变。",
+        "recommendation": "先审冲突"
+      },
+      "followup": {
+        "label": "先审冲突与输入限制",
+        "outcome": "分别降至 0、0、0，24 项设备测试和 108 项编译测试通过。",
+        "review": "需处理 compiler.py 冲突。保留 main 的类型转换，在拆分前捕获取模信息，跨周期拆分 DMA。检查范围限于一维常量周期和前缀掩码。输入和哨兵未变。 25 项包的 132 项通过，历史无 x < LENGTH 限制的取模读取仍被 CaptureRank1Wrap 拒绝。",
+        "evidence": {
+          "累计专项": "work/2026-12-12/f06-limit-audit/issue25/plus_history.json",
+          "旧用例": "work/2026-12-12/f06-limit-audit/bookrun/plus_book5.json"
+        }
+      }
+    },
+    {
+      "id": "F24",
+      "title": "KL3 的 BF16 舍入与 NaN 写回",
+      "group": "已提交",
+      "issue": 1642,
+      "pr": 1643,
+      "baseline": "9 项仅 1 项通过，8192 宽块有 7,168 个写回错误",
+      "outcome": "9/9 通过，覆盖中点、转换边界和宽块存储。",
+      "review": "需处理 LoadStoreOpToLLVM.cpp 的两处冲突。保留 main 的奇数尾项索引及行窗口步长，合入 PR 的 BF16 显式舍入和逐片写回。",
+      "recommendation": "先审冲突",
+      "links": {
+        "Issue #1642": "https://github.com/flagos-ai/FlagTree/issues/1642",
+        "PR #1643": "https://github.com/flagos-ai/FlagTree/pull/1643",
+        "实测补丁": "../../../work/2026-12-12/official-issue-pr/pr/F24.patch"
+      },
+      "patch": {
+        "pr": 1643,
+        "head": "0d37ddbb42bb806b0302e3152feab8fce8cdd151",
+        "conflicts": [
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
+        ],
+        "tree": "f4ac6e8a36701d8d63eeaf4fc86fbb1935e3f4b9",
+        "files": [
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+          "third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp",
+          "third_party/xpu/python/test/unit/language/test_kl3_bf16_rounding.py"
+        ],
+        "sha256": "3d604d89d40dfb02121c8e08520b15d77e8197b0ad7ef08cb9a11b66f1afa1f9",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/F24",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "735deff6e1d6c6edf4bb4da75a076e876a44efd5e7bd43e3f6c1cc51f96821fc",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F24/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F24/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/F24/run.log"
+        },
+        {
+          "key": "fixed/F24",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "7fed5d653b3364911c5ca55249266b724a4f4aed1186ecf0a9f254822980a4a7",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F24/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F24/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/F24/run.log"
+        }
+      ]
+    },
+    {
+      "id": "F22",
+      "title": "广播常量折叠导致编译中止",
+      "group": "已提交",
+      "issue": 1640,
+      "pr": 1641,
+      "baseline": "合法 MLIR 在分配共享内存时触发 resizeSplat 断言，缩减用例失败",
+      "outcome": "原例通过变换和输出 IR 校验，缩减回归 1/1 通过。",
+      "review": "折叠前核对元素类型。证据覆盖原始编译阶段及缩减 IR，未用此项评判完整 Softmax 的数值。",
+      "recommendation": "验证通过",
+      "links": {
+        "Issue #1640": "https://github.com/flagos-ai/FlagTree/issues/1640",
+        "PR #1641": "https://github.com/flagos-ai/FlagTree/pull/1641",
+        "实测补丁": "../../../work/2026-12-12/official-issue-pr/pr/F22.patch"
+      },
+      "patch": {
+        "pr": 1641,
+        "head": "dbfd4b7fafae7b2229c246f46e8d7d3488e0b989",
+        "conflicts": [],
+        "tree": "332dca74dde0bf657ee860b9d28903acff6cc4a3",
+        "files": [
+          "third_party/xpu/lib/Dialect/TritonXPU/IR/Ops.cpp",
+          "third_party/xpu/python/test/unit/backends/broadcast_splat_fold.mlir",
+          "third_party/xpu/python/test/unit/backends/test_broadcast_splat_fold.py"
+        ],
+        "sha256": "403fb932a6a2be4eecaccba73971f709b9e5776172cead0f86397a975569872f",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/F22",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "cfd669d3dba8717e92c6f586ef6534bc51b742903915d03c3a5c38fc5d8f48fd",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F22/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F22/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/F22/run.log"
+        },
+        {
+          "key": "base/F22-reg",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "2b8b2e9604e1c525e9144e91060db8bc84daaf84fe1983acccf9a460e3bb51da",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F22-reg/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F22-reg/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/F22-reg/run.log"
+        },
+        {
+          "key": "fixed/F22",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "0d4d961f174761d5612515f1288530b53b33316667f10446a2bc79a1aeba6e76",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F22/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F22/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/F22/run.log"
+        },
+        {
+          "key": "fixed/F22-reg",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "c29966ed8ce7f13239fdbbc2025365baed757f71eb8ad5c1296066f1dec50d6b",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F22-reg/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F22-reg/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/F22-reg/run.log"
+        }
+      ]
+    },
+    {
+      "id": "U07",
+      "title": "SDNN 的 SiLU 查表",
+      "group": "已提交",
+      "issue": 1651,
+      "pr": 1652,
+      "baseline": "查找表缺少 tt.silu，2 项均报 KeyError",
+      "outcome": "2/2 通过，65,536 项中 0 项超差，最大绝对误差 1.54×10⁻⁵。",
+      "review": "在激活表生成器中注册 SiLU。独立对照使用 CPU FP32 参考，输入范围为 [−3, 3]，绝对误差限为 0.0003。 25 项包复测相同。tl.sigmoid、x × tl.sigmoid(x) 和 QuickGELU 仍缺 tt.sigmoid。该查表问题与 U19 的 cluster 性能分开。",
+      "recommendation": "仅验证 tt.silu",
+      "links": {
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#U07",
+        "Issue #1651": "https://github.com/flagos-ai/FlagTree/issues/1651",
+        "PR #1652": "https://github.com/flagos-ai/FlagTree/pull/1652",
+        "实测补丁": "../../../work/2026-12-12/official-issue-pr/pr/U07.patch",
+        "累计专项": "../../../work/2026-12-12/f06-limit-audit/issue25/plus_history.json",
+        "不同表达式": "../../../work/2026-12-12/f06-limit-audit/final/plus_nonlinear.json"
+      },
+      "patch": {
+        "pr": 1652,
+        "head": "bd2f5ee9ae30ea5430b880415b17e7684b73e46d",
+        "conflicts": [],
+        "tree": "7f1b1d3167395ea81b6482650850ced07f7dc36a",
+        "files": [
+          "third_party/xpu/backend/compiler.py",
+          "third_party/xpu/python/test/unit/language/test_sdnn_silu_lut.py"
+        ],
+        "sha256": "5a20c3ab8959983262aed72dda293fb660cd9c443e048fc90d8d4852ca49488f",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U07",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "69561b843692a587f309f737ffc0761c405d774452e116fa495198249a8ffb3d",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U07/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U07/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U07/run.log"
+        },
+        {
+          "key": "fixed/U07",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "dca83e9de72b001067ceb0e0fb834819ed85ee10867279b2a5909e3ca66203d2",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U07/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U07/numeric.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U07/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/fixed/U07/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "查找表缺少 tt.silu，2 项均报 KeyError",
+        "outcome": "2/2 通过，65,536 项中 0 项超差，最大绝对误差 1.54×10⁻⁵。",
+        "review": "在激活表生成器中注册 SiLU。独立对照使用 CPU FP32 参考，输入范围为 [−3, 3]，绝对误差限为 0.0003。",
+        "recommendation": "验证通过"
+      },
+      "followup": {
+        "label": "仅验证 tt.silu",
+        "outcome": "2/2 通过，65,536 项中 0 项超差，最大绝对误差 1.54×10⁻⁵。",
+        "review": "在激活表生成器中注册 SiLU。独立对照使用 CPU FP32 参考，输入范围为 [−3, 3]，绝对误差限为 0.0003。 25 项包复测相同。tl.sigmoid、x × tl.sigmoid(x) 和 QuickGELU 仍缺 tt.sigmoid。该查表问题与 U19 的 cluster 性能分开。",
+        "evidence": {
+          "累计专项": "work/2026-12-12/f06-limit-audit/issue25/plus_history.json",
+          "不同表达式": "work/2026-12-12/f06-limit-audit/final/plus_nonlinear.json"
+        }
+      }
+    },
+    {
+      "id": "N01",
+      "title": "Add + Softmax 的向量指数",
+      "group": "已提交",
+      "issue": 1645,
+      "pr": 1646,
+      "baseline": "融合核 185.78 µs，eager 77.28 µs",
+      "outcome": "融合核 137.25 µs，耗时减少 26.1%，同期 eager 77.40 µs。",
+      "review": "分组计算指数，减少寄存器提取。Softmax 提取指令数从 1,138 降至 242。两版各通过 5 项正确性检查，各取 31 个计时样本的中位数。候选耗时仍为 eager 的 1.77 倍。 25 项包按实机汇编复核，两组指数路径的提取指令数均为 0，指数指令分别为 32 和 1,024。",
+      "recommendation": "有效，仍慢于 eager",
+      "links": {
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#N01",
+        "Issue #1645": "https://github.com/flagos-ai/FlagTree/issues/1645",
+        "PR #1646": "https://github.com/flagos-ai/FlagTree/pull/1646",
+        "实测补丁": "../../../work/2026-12-12/official-issue-pr/pr/N01.patch",
+        "累计专项": "../../../work/2026-12-12/f06-limit-audit/issue25/plus_history.json"
+      },
+      "patch": {
+        "pr": 1646,
+        "head": "d6e32a1c81b05e70ff1cb6b064302f0c51c7e53b",
+        "conflicts": [],
+        "tree": "ece43df2e3abff9f0bd724b416e91b489fc8fdcc",
+        "files": [
+          "third_party/xpu/CMakeLists.txt",
+          "third_party/xpu/include/triton/Target/LLVMIR/KL3GroupedExp.h",
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp",
+          "third_party/xpu/lib/Target/LLVMXPU/CMakeLists.txt",
+          "third_party/xpu/lib/Target/LLVMXPU/GroupedExp/CMakeLists.txt",
+          "third_party/xpu/lib/Target/LLVMXPU/GroupedExp/KL3GroupedExp.cpp",
+          "third_party/xpu/lib/Target/LLVMXPU/GroupedExp/PassPlugin.cpp",
+          "third_party/xpu/python/src/llvm.cc",
+          "third_party/xpu/test/kl3-grouped-exp.ll"
+        ],
+        "sha256": "fd9278acfd900c5debba285ea9caf653b51c171158faf5df3bd8ca0188ba9789",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/N01",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "9296d79140c0dd0b8d1ca4a1a08e4af5bb8263252bcf27e2c773316fc6a97e0f",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/N01/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/N01/result.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/N01/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/N01/run.log"
+        },
+        {
+          "key": "fixed/N01",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "150ce5a040632a9cb0dd2dbf5529db25b6b34b3f42a9b69d732bb1f5df133d57",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/N01/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/N01/result.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/N01/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/N01/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "融合核 185.78 µs，eager 77.28 µs",
+        "outcome": "融合核 137.25 µs，耗时减少 26.1%，同期 eager 77.40 µs。",
+        "review": "分组计算指数，减少寄存器提取。Softmax 提取指令数从 1,138 降至 242。两版各通过 5 项正确性检查，各取 31 个计时样本的中位数。候选耗时仍为 eager 的 1.77 倍。",
+        "recommendation": "有效，仍慢于 eager"
+      },
+      "followup": {
+        "label": "有效，仍慢于 eager",
+        "outcome": "融合核 137.25 µs，耗时减少 26.1%，同期 eager 77.40 µs。",
+        "review": "分组计算指数，减少寄存器提取。Softmax 提取指令数从 1,138 降至 242。两版各通过 5 项正确性检查，各取 31 个计时样本的中位数。候选耗时仍为 eager 的 1.77 倍。 25 项包按实机汇编复核，两组指数路径的提取指令数均为 0，指数指令分别为 32 和 1,024。",
+        "evidence": {
+          "累计专项": "work/2026-12-12/f06-limit-audit/issue25/plus_history.json"
+        }
+      }
+    },
+    {
+      "id": "D03",
+      "title": "等价启动网格重复编译",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "8 次预热产生 5 个缓存项，0/6 通过",
+      "outcome": "缓存项保持为 1，6/6 通过。",
+      "review": "4 个等价回调曾按对象身份计入缓存键。改为按求值后的网格尺寸缓存，同时验证真实发射和不同网格。",
+      "recommendation": "验证通过",
+      "links": {
+        "实测补丁": "../review-20261210/D03/changes.patch",
+        "Issue 草稿": "../review-20261210/D03/issue.md",
+        "PR 草稿": "../review-20261210/D03/pr.md",
+        "历史复现包": "../review-20261210/D03/D03-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/D03/changes.patch",
+        "tree": "d84bf2b97df3a46823f7c915092d3307e26f5b27",
+        "files": [
+          "third_party/xpu/python/test/unit/runtime/test_jit.py",
+          "third_party/xpu/python/triton/runtime/jit.py"
+        ],
+        "sha256": "b99e10ae56d9450ebcc7559ec678b0ddfb9993496be281b4cdf3738c9abc482a",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/D03",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "a826208d38ca87bfab3a5db0d227d5b4a4891fdcc970fca5f9b2fdb03154df1c",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/D03/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/D03/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/D03/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/D03/run.log"
+        },
+        {
+          "key": "base/D03-reg",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "aaaf51bce6d4d6d3a07769286fb933a0a6317a33e9779e048e2a96f5a6c59406",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/D03-reg/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/D03-reg/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/D03-reg/run.log"
+        },
+        {
+          "key": "fixed/D03",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "a826208d38ca87bfab3a5db0d227d5b4a4891fdcc970fca5f9b2fdb03154df1c",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/D03/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/D03/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/D03/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/fixed/D03/run.log"
+        },
+        {
+          "key": "fixed/D03-reg",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "3445ce9a0f3e81ae84decc44e079e24d8de9a781405e65593c33ec3e42bcb58d",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/D03-reg/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/D03-reg/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/fixed/D03-reg/run.log"
+        },
+        {
+          "key": "stack/D03",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "a826208d38ca87bfab3a5db0d227d5b4a4891fdcc970fca5f9b2fdb03154df1c",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/D03/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/D03/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/D03/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/D03/run.log"
+        },
+        {
+          "key": "stack/D03-reg",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "729a689521f7aca0949858248b41d93e2c1760aafd9e8beddeebf151b87327aa",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/D03-reg/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/D03-reg/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/D03-reg/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[XPU] 返回相同启动网格的新回调会重复创建编译缓存",
+        "pr": "[BACKEND] Cache XPU callable grids by their resolved dimensions"
+      }
+    },
+    {
+      "id": "U24",
+      "title": "公开 FP32 exp2 拖慢 SiLU",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "SiLU 中位数 15.576 ms，589,848 项中分类错误 9,218 个",
+      "outcome": "中位数 0.796 ms，20/20 对更快，分类错误归零。",
+      "review": "替换常用区间的软件双精度运算并修正正溢出。仅切换设备库，同进程同流交错计时，SiLU 共 4,194,304 个元素。两版有限值最多差 1 ULP，SiLU 对 eager 最大绝对误差均为 4.77×10⁻⁷。与 F17 入口不同。 25 项包复核 589,848 项，最大 1 ULP，分类差异 0。",
+      "recommendation": "验证通过",
+      "links": {
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#U24",
+        "实测补丁": "../review-20261210/U24/changes.patch",
+        "Issue 草稿": "../review-20261210/U24/issue.md",
+        "PR 草稿": "../review-20261210/U24/pr.md",
+        "历史复现包": "../review-20261210/U24/U24-repro.zip",
+        "累计专项": "../../../work/2026-12-12/f06-limit-audit/issue25/plus_history.json"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/U24/changes.patch",
+        "tree": "baf2d64d94993508900b067d437ffdfceb6d25a6",
+        "files": [
+          "third_party/xpu/device/trigonometric.xpu",
+          "third_party/xpu/test/test_public_exp2.py"
+        ],
+        "sha256": "fcf40b45edda4fbabb41865a79239d622835c82988de6f484f8e9877d816a6ff",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U24",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "fa2375fc0749e946a8509c2dc8cf92a1ef77140506c0b2cacf7c964d6cef2051",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U24/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U24/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U24/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U24/run.log"
+        },
+        {
+          "key": "base/U24-pair",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "6acb4509916378a0ba370877a7e397892c2067f613aeb35c2d94d6b805c191a1",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U24-pair/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U24-pair/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U24-pair/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U24-pair/run.log"
+        },
+        {
+          "key": "fixed/U24",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "c7a82a1acbc744ec410dfb95ad54738efc4c81739c4acaa9ea7d79fd5c953c6d",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U24/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U24/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U24/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/fixed/U24/run.log"
+        },
+        {
+          "key": "stack/U24",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "f196cc597f3e1d85ee991e7e5f8c42a2f052d2b1ce51ef6b00df094244614266",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U24/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U24/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U24/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/U24/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "SiLU 中位数 15.576 ms，589,848 项中分类错误 9,218 个",
+        "outcome": "中位数 0.796 ms，20/20 对更快，分类错误归零。",
+        "review": "替换常用区间的软件双精度运算并修正正溢出。仅切换设备库，同进程同流交错计时，SiLU 共 4,194,304 个元素。两版有限值最多差 1 ULP，SiLU 对 eager 最大绝对误差均为 4.77×10⁻⁷。与 F17 入口不同。",
+        "recommendation": "验证通过"
+      },
+      "followup": {
+        "label": "验证通过",
+        "outcome": "中位数 0.796 ms，20/20 对更快，分类错误归零。",
+        "review": "替换常用区间的软件双精度运算并修正正溢出。仅切换设备库，同进程同流交错计时，SiLU 共 4,194,304 个元素。两版有限值最多差 1 ULP，SiLU 对 eager 最大绝对误差均为 4.77×10⁻⁷。与 F17 入口不同。 25 项包复核 589,848 项，最大 1 ULP，分类差异 0。",
+        "evidence": {
+          "累计专项": "work/2026-12-12/f06-limit-audit/issue25/plus_history.json"
+        }
+      },
+      "draft_titles": {
+        "issue": "[KL3] 公开 FP32 exp2 的双精度计算拖慢 SiLU，正溢出还会返回 0",
+        "pr": "[BACKEND] Accelerate KL3 public FP32 exp2 and fix positive overflow"
+      }
+    },
+    {
+      "id": "M139",
+      "title": "标量 FP32 erf 性能与负零",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "中位数 317.49 µs，负零变为正零",
+      "outcome": "中位数 271.00 µs，20/20 对更快，保留负零。",
+      "review": "移除软件 FP64 除法。65,536 项相对 CPU FP64 的最大绝对误差从 3.03×10⁻⁷ 增至 4.49×10⁻⁷，仍低于 6×10⁻⁷。审核时请同时考虑提速与误差。",
+      "recommendation": "关注误差",
+      "links": {
+        "实测补丁": "../review-20261210/M139/changes.patch",
+        "Issue 草稿": "../review-20261210/M139/issue.md",
+        "PR 草稿": "../review-20261210/M139/pr.md",
+        "历史复现包": "../review-20261210/M139/M139-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/M139/changes.patch",
+        "tree": "999c297589d5505130d57efa58b816ed4f385656",
+        "files": [
+          "third_party/xpu/device/trigonometric.xpu",
+          "third_party/xpu/test/test_scalar_erf.py"
+        ],
+        "sha256": "00a05307f17c2c878b15efbb22adfe8347aba9a037cf6bdf2967f04c69dfe685",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/M139",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "2450745fdc3dc47e23259508ee59314ec203620dc21b90edd22edd501f78f73f",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/M139/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/M139/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/M139/run.log"
+        },
+        {
+          "key": "base/M139-pair",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "a651a77dd569ee43a5540e5f0104696477dbf54c7ad5f760f538f4d1578c205f",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/M139-pair/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/M139-pair/probe.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/M139-pair/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/M139-pair/run.log"
+        },
+        {
+          "key": "fixed/M139",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "e33e1a75089f358bb0af279ab6fa77893616202d3831ea5d74bdc9213b1ac576",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/M139/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/M139/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/fixed/M139/run.log"
+        },
+        {
+          "key": "stack/M139",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "66b15ac8b2074b04e440cd4b1aeaf16d5f787d37e14fe5eb48ce1ba7d2011c38",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/M139/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/M139/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/M139/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[KL3] 标量 FP32 erf 使用软件双精度除法，增加 GELU 等调用的开销",
+        "pr": "[BACKEND] Keep KL3 scalar erf in FP32 and preserve signed zero"
+      }
+    },
+    {
+      "id": "U05",
+      "title": "FP32 tanh 饱和与小输入",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "普通及 TLE 的默认、标量路径均失败",
+      "outcome": "4/4 通过，每条路径覆盖 91,136 个 FP32 输入。",
+      "review": "对饱和区和近零区分别处理。回归检查带符号零、极小值逐位相等、饱和值及非有限值。",
+      "recommendation": "验证通过",
+      "links": {
+        "实测补丁": "../review-20261210/U05/changes.patch",
+        "Issue 草稿": "../review-20261210/U05/issue.md",
+        "PR 草稿": "../review-20261210/U05/pr.md",
+        "历史复现包": "../review-20261210/U05/U05-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/U05/changes.patch",
+        "tree": "2eb6b32940f74733a9d554f665578d79ce222e82",
+        "files": [
+          "third_party/xpu/device/trigonometric.xpu",
+          "third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py"
+        ],
+        "sha256": "fa459e66cd4200bd4b25c8bf4e78caf52ec84d185138c86c87ae1514342a7ad1",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U05",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "eac5029ecee34fc0bf37097a7476852cedc80048dc80744043427a422938a05b",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U05/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U05/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U05/run.log"
+        },
+        {
+          "key": "fixed/U05",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "47af64196504456ac19c1ecd192e933b5523870fb6d08b428a1bf8bcf73b570f",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U05/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U05/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/fixed/U05/run.log"
+        },
+        {
+          "key": "stack/U05",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "c238af3892341cecdb4355d0d6758888a83ae4712e1854f37a941af91ba9c907",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U05/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U05/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/U05/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[KL3] FP32 tanh 在饱和区返回 NaN，零附近丢失符号或有效位",
+        "pr": "[BACKEND] Preserve KL3 FP32 tanh saturation, signed zeros and small inputs"
+      }
+    },
+    {
+      "id": "F17",
+      "title": "普通 tl.exp2 底数错误",
+      "group": "候选 PR",
+      "issue": 1248,
+      "pr": null,
+      "baseline": "exp2(3) 得 20.085537，0/2 通过",
+      "outcome": "结果为 8，块长 256、8192 均通过。",
+      "review": "纠正将二为底的指数降为自然指数的映射。沿用 #1248，两种块长在基线均能编译，仅覆盖底数错误，不宜关闭整条 Issue。 另查累计包。SDNN 单算及 GEMM 尾部默认 exp(1)、exp2(1) 均为 1。显式 -10:5 时 exp 通过 3,072 项，exp2 表起点仍为 −15.984375，1,537 个正数全部超差。",
+      "recommendation": "仅覆盖底数",
+      "links": {
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#F17",
+        "Issue #1248": "https://github.com/flagos-ai/FlagTree/issues/1248",
+        "实测补丁": "../review-20261210/F17/changes.patch",
+        "PR 草稿": "../review-20261210/F17/pr.md",
+        "历史复现包": "../review-20261210/F17/F17-repro.zip",
+        "SDNN 扫描": "../../../work/2026-12-12/f06-limit-audit/final/plus_sweep.json",
+        "底数对照": "../../../work/2026-12-12/f06-limit-audit/final/plus_exp.json"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/F17/changes.patch",
+        "tree": "0a80604684acc7f2ba70d1ea9e54e55d06a77528",
+        "files": [
+          "third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp",
+          "third_party/xpu/python/test/unit/language/test_xpu_exp2.py"
+        ],
+        "sha256": "31966f3423a704151fe1143daf54bd03686c4df1e4587191e4d1fece73959d96",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/F17",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "a2ef8e1dc96d4d19d5f1d0f733adf7f5c862ba61e2cc820dfef5d6687cd0812d",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F17/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F17/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/F17/run.log"
+        },
+        {
+          "key": "base/F17-reg",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "eecf7ffe2dfe876ccaf9f6d7e7f2467d1544debfc162b1b9dbeef2d272fc517a",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F17-reg/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/F17-reg/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/F17-reg/run.log"
+        },
+        {
+          "key": "fixed/F17",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "9a9e61c1f7bf2be98129a483d8b02dd63c86d8d6ef27a0b11e4640ef5b7b64df",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F17/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F17/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/F17/run.log"
+        },
+        {
+          "key": "fixed/F17-reg",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "8d1963aa4206683d4c4ea0bf14c0c42cd44db480d7368868ec22b8a15d582ecb",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F17-reg/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/F17-reg/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/F17-reg/run.log"
+        },
+        {
+          "key": "stack/F17-reg",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "4bd6d89669c67785a38152a3b7889e410e16b3eeac774392ba0f76d1510b256b",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/F17-reg/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/F17-reg/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/F17-reg/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "exp2(3) 得 20.085537，0/2 通过",
+        "outcome": "结果为 8，块长 256、8192 均通过。",
+        "review": "纠正将二为底的指数降为自然指数的映射。沿用 #1248，两种块长在基线均能编译，仅覆盖底数错误，不宜关闭整条 Issue。",
+        "recommendation": "仅覆盖底数"
+      },
+      "followup": {
+        "label": "仅覆盖底数",
+        "outcome": "结果为 8，块长 256、8192 均通过。",
+        "review": "纠正将二为底的指数降为自然指数的映射。沿用 #1248，两种块长在基线均能编译，仅覆盖底数错误，不宜关闭整条 Issue。 另查累计包。SDNN 单算及 GEMM 尾部默认 exp(1)、exp2(1) 均为 1。显式 -10:5 时 exp 通过 3,072 项，exp2 表起点仍为 −15.984375，1,537 个正数全部超差。",
+        "evidence": {
+          "SDNN 扫描": "work/2026-12-12/f06-limit-audit/final/plus_sweep.json",
+          "底数对照": "work/2026-12-12/f06-limit-audit/final/plus_exp.json"
+        }
+      },
+      "draft_titles": {
+        "pr": "[BACKEND] Preserve base-2 semantics for FP32 exp2 on the XPU cluster path"
+      }
+    },
+    {
+      "id": "U12",
+      "title": "SM86 兼容目标选择错误",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "显式 SM86 误选 xpu86，LLVM 19 报错，原生 KL3 得 561",
+      "outcome": "两种入口均解析为 KL3，结果均为 561。",
+      "review": "在活动设备为 KL3 时将兼容目标映射为实际 XPU。未测试 NVIDIA 设备。",
+      "recommendation": "验证通过",
+      "links": {
+        "实测补丁": "../review-20261210/U12/changes.patch",
+        "Issue 草稿": "../review-20261210/U12/issue.md",
+        "PR 草稿": "../review-20261210/U12/pr.md",
+        "历史复现包": "../review-20261210/U12/U12-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/U12/changes.patch",
+        "tree": "be27cec32415ee18c4eaa37dc884db06852a2393",
+        "files": [
+          "third_party/xpu/backend/compiler.py"
+        ],
+        "sha256": "754967a2df3866fe2fecec14732a0c1ae4472e1fe4b1ed5369901408e40dabe9",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U12",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "315221a46ae5394da7f7401b0dd382aff39b132f70c8934752a935261af8a7b1",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U12/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U12/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U12/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U12/run.log"
+        },
+        {
+          "key": "fixed/U12",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "422ac75668f60c55e1bde938b47392d89e0b2d104d29ea7c3de786489f1ba53f",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U12/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U12/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/fixed/U12/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/fixed/U12/run.log"
+        },
+        {
+          "key": "stack/U12",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "422ac75668f60c55e1bde938b47392d89e0b2d104d29ea7c3de786489f1ba53f",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U12/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U12/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U12/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/U12/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[XPU] P800 上显式传入 SM86 兼容目标会选择不存在的 xpu86",
+        "pr": "[BACKEND] Resolve the SM86 compatibility target on an active KL3 XPU"
+      }
+    },
+    {
+      "id": "U13",
+      "title": "核内构造 BF16 描述符",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "ConvertTritonXPUToLLVM 留下未转换的操作，复制无法执行",
+      "outcome": "15×128 目标区域逐项一致，区域外哨兵完好。",
+      "review": "补齐核内描述符转换，保留 DMA 搬运的行距与偏移。源、目的行距分别为 144 和 160。建议先审本项，再审 U14。",
+      "recommendation": "先于 U14",
+      "links": {
+        "实测补丁": "../review-20261210/U13/changes.patch",
+        "Issue 草稿": "../review-20261210/U13/issue.md",
+        "PR 草稿": "../review-20261210/U13/pr.md",
+        "历史复现包": "../review-20261210/U13/U13-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/U13/changes.patch",
+        "tree": "7c20d0076f3b0a04f6ac52eeaa2f3a834976e2ec",
+        "files": [
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+          "third_party/xpu/python/test/unit/language/test_tle_in_kernel_descriptor.py"
+        ],
+        "sha256": "04bba1b8a688b09249d09aa109cf5b923752712aaaddc8d0576995d5c421e24c",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U13",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "e42936ceb26de1af47c2f29d9b4cb3fd99d91029768b94033863661f63dab17c",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U13/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U13/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U13/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/U13/run.log"
+        },
+        {
+          "key": "fixed/U13",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "e1a8bc3e45b98f3d4ed4c200ebd2e2d1541d4d871cb17153c3febcd2d2ee5b02",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U13/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U13/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U13/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/U13/run.log"
+        },
+        {
+          "key": "stack/U13",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "e1a8bc3e45b98f3d4ed4c200ebd2e2d1541d4d871cb17153c3febcd2d2ee5b02",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U13/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U13/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U13/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/U13/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[XPU] 核内构造描述符后，带行距的 BF16 DMA 复制无法编译",
+        "pr": "[BACKEND] Lower in-kernel tensor descriptors for XPU TLE DMA"
+      }
+    },
+    {
+      "id": "U14",
+      "title": "TLE 的 BF16 全局指针读写",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "两种形状只有全 DMA 路径通过，共 2/8",
+      "outcome": "8/8 通过，另有 11 项编译条件检查通过。",
+      "review": "依赖 U13。在 BF16 全局边界暂存数据，维持寄存器内类型。共 327,680 个输出，按该回归的 atol 0.03、rtol 0.003 核对，输入和哨兵完好。基于 U13 提交时使用增量补丁。 25 项包的 19 项新回归通过，历史 mixed-output.ttir 第 64 行仍在 TritonXPUTLEDtypeConvert 拒绝 tt.store。",
+      "recommendation": "仍有原始输入失败",
+      "links": {
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#U14",
+        "实测补丁": "../review-20261210/U14/changes.patch",
+        "U13 后的增量": "../review-20261210/U14/after-U13.patch",
+        "Issue 草稿": "../review-20261210/U14/issue.md",
+        "PR 草稿": "../review-20261210/U14/pr.md",
+        "历史复现包": "../review-20261210/U14/U14-repro.zip",
+        "累计专项": "../../../work/2026-12-12/f06-limit-audit/issue25/plus_history.json",
+        "历史输入": "../../../work/2026-12-12/f06-limit-audit/bookrun/plus_book0.json"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/U14/changes.patch",
+        "tree": "a21d929653be1392e6f4a86f37fb9fdbf42e3517",
+        "files": [
+          "third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp",
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+          "third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py",
+          "third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py"
+        ],
+        "sha256": "aeafa390bc4cb0937264da0c9f3525c8eb0d4b9b22deef852c5fed1cd1eae3ea",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U14-io",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "f8cecb828f37e901d03dffe60814f74b689c8193ba474ba7ce6503249392b6a0",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U14-io/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U14-io/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/U14-io/run.log"
+        },
+        {
+          "key": "fixed/U14",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "abc55965ea9cfa45557f0b12800beb990fc39bd4dcf91577a99defca721d43fb",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U14/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U14/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/U14/run.log"
+        },
+        {
+          "key": "fixed/U14-io",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "9a27e78bc0d12a2b8f09fc72f4d5b35a4e724e75ea0fc57f561d5e8d80399914",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U14-io/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U14-io/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/U14-io/run.log"
+        },
+        {
+          "key": "stack/U14",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "3d1b4d0421ed1cfe53e6dfcc425c8154171ad95adb9934aea129c6d01d7daf1c",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U14/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U14/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/U14/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "两种形状只有全 DMA 路径通过，共 2/8",
+        "outcome": "8/8 通过，另有 11 项编译条件检查通过。",
+        "review": "依赖 U13。在 BF16 全局边界暂存数据，维持寄存器内类型。共 327,680 个输出，按该回归的 atol 0.03、rtol 0.003 核对，输入和哨兵完好。基于 U13 提交时使用增量补丁。",
+        "recommendation": "依赖 U13"
+      },
+      "followup": {
+        "label": "仍有原始输入失败",
+        "outcome": "8/8 通过，另有 11 项编译条件检查通过。",
+        "review": "依赖 U13。在 BF16 全局边界暂存数据，维持寄存器内类型。共 327,680 个输出，按该回归的 atol 0.03、rtol 0.003 核对，输入和哨兵完好。基于 U13 提交时使用增量补丁。 25 项包的 19 项新回归通过，历史 mixed-output.ttir 第 64 行仍在 TritonXPUTLEDtypeConvert 拒绝 tt.store。",
+        "evidence": {
+          "累计专项": "work/2026-12-12/f06-limit-audit/issue25/plus_history.json",
+          "历史输入": "work/2026-12-12/f06-limit-audit/bookrun/plus_book0.json"
+        }
+      },
+      "draft_titles": {
+        "issue": "[XPU TLE] BF16 Bias + GELU 使用普通全局指针时在类型转换阶段失败",
+        "pr": "[BACKEND] Stage dense BF16 global tiles through descriptor DMA in TLE kernels"
+      }
+    },
+    {
+      "id": "U27a",
+      "title": "三级流水的缓冲区地址空间",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "6 种组合中仅每核 32 B、三级流水失败",
+      "outcome": "6/6 通过，每组 64 个行和均正确。",
+      "review": "标量地址计算误用默认指针。继承轮转缓冲的地址空间，覆盖每核 32/64 B 和 1 至 3 级流水。",
+      "recommendation": "验证通过",
+      "links": {
+        "实测补丁": "../review-20261210/U27a/changes.patch",
+        "Issue 草稿": "../review-20261210/U27a/issue.md",
+        "PR 草稿": "../review-20261210/U27a/pr.md",
+        "历史复现包": "../review-20261210/U27a/U27a-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/U27a/changes.patch",
+        "tree": "180491e9373559b43c1c6cea0ccf7634c1c77e81",
+        "files": [
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
+        ],
+        "sha256": "03736930adfb124696ceee201b4ea37925359e8675f4d566a0db080498d949b5",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U27a",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "b6c47df0b90ffd0c2735c593d7bc4b05e5e8ba46db1fdd7cd7c452d596af38d3",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U27a/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U27a/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U27a/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/U27a/run.log"
+        },
+        {
+          "key": "fixed/U27a",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "128537a3750064cbba2a8fd3bfa7ae9f0b592106a2f8ca991274e08188db814b",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U27a/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U27a/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U27a/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/U27a/run.log"
+        },
+        {
+          "key": "stack/U27a",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "128537a3750064cbba2a8fd3bfa7ae9f0b592106a2f8ca991274e08188db814b",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U27a/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U27a/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U27a/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/U27a/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[KL3] 每核 32 字节、三级流水的归约生成错误地址空间的指针",
+        "pr": "[BACKEND] Preserve the XPU pipeline buffer address space in GEP lowering"
+      }
+    },
+    {
+      "id": "M09",
+      "title": "长内核名导致编译或发射失败",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "入口名长度 12、228、287 中仅 12 成功",
+      "outcome": "3/3 编译并发射，每个内核 128 项全对。",
+      "review": "过长入口名触发转换工具和文件名长度限制。对长名字保留前缀并追加哈希，同时保留原名元数据。",
+      "recommendation": "验证通过",
+      "links": {
+        "实测补丁": "../review-20261210/M09/changes.patch",
+        "Issue 草稿": "../review-20261210/M09/issue.md",
+        "PR 草稿": "../review-20261210/M09/pr.md",
+        "历史复现包": "../review-20261210/M09/M09-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/M09/changes.patch",
+        "tree": "8f0b027a111818fbfb14c3a2e5154698f3a960e3",
+        "files": [
+          "third_party/xpu/backend/compiler.py",
+          "third_party/xpu/triton_xpu.cc"
+        ],
+        "sha256": "8658a8c5c82af469ae5785211ffb59e96fc0193335209eade1f73b97eac332c5",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/M09",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "ab737dd7e67b03ca90232dc369785347630a155bf7b29c0c6d3f19d1b7ee5134",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/M09/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/M09/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/M09/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/M09/run.log"
+        },
+        {
+          "key": "fixed/M09",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "60ecf1036f836c06d1d5087f0b3f46b8dd9db13034c2666aa3aa8cc6a65eb463",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/M09/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/M09/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/M09/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/M09/run.log"
+        },
+        {
+          "key": "stack/M09",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "60ecf1036f836c06d1d5087f0b3f46b8dd9db13034c2666aa3aa8cc6a65eb463",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/M09/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/M09/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/M09/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/M09/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[XPU] 较长的内核入口名使汇编缓存和 ELF 转换报文件名过长",
+        "pr": "[BACKEND] Bound XPU kernel entry names before ELF conversion"
+      }
+    },
+    {
+      "id": "U20",
+      "title": "LayerNorm 教程高偏置失准",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "单位仿射下 524,288 个输出中 191 个超差",
+      "outcome": "中心化后 0 个超差，随机仿射前后均为 0。",
+      "review": "从两份实际教程源码提取前向函数，在同一原生运行时对照 CPU FP64。行首中心化减小均值误差。未测试反向。",
+      "recommendation": "验证通过",
+      "links": {
+        "实测补丁": "../review-20261210/U20/changes.patch",
+        "Issue 草稿": "../review-20261210/U20/issue.md",
+        "PR 草稿": "../review-20261210/U20/pr.md",
+        "历史复现包": "../review-20261210/U20/U20-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/U20/changes.patch",
+        "tree": "44d131655a435d2268475c0c08f89c3cffe474c8",
+        "files": [
+          "python/tutorials/05-layer-norm.py"
+        ],
+        "sha256": "53a2359dff9ac613f2f86733e9efc1d0f7b122d8f05ea0f8ee04008a8cf286f0",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U20",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "d7a35981ee352a8e016fa7d1ff8c039c29cd1cc420152e5494d5eb422fe100ad",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U20/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U20/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U20/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U20/run.log"
+        },
+        {
+          "key": "stack/U20",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "d7a35981ee352a8e016fa7d1ff8c039c29cd1cc420152e5494d5eb422fe100ad",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U20/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U20/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U20/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/U20/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[Tutorial] FP32 LayerNorm 对高偏置输入的前向结果超差",
+        "pr": "[LANGUAGE] Center FP32 rows in the LayerNorm forward tutorial"
+      }
+    },
+    {
+      "id": "U26e",
+      "title": "普通与 TLE 逐列归约",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "8×1024 原例布局形状冲突，普通回归仅 6/48 通过",
+      "outcome": "131,072 个列和全对，无输入或哨兵变化。普通 48/48、TLE 90/90、缓存检查 6/6。",
+      "review": "保留非归约列并按每核实际槽位分配累加缓存。共 144 项，包含历史 U26f、U26g 的覆盖，按一份 PR 计。",
+      "recommendation": "验证通过",
+      "links": {
+        "实测补丁": "../review-20261210/U26e/changes.patch",
+        "Issue 草稿": "../review-20261210/U26e/issue.md",
+        "PR 草稿": "../review-20261210/U26e/pr.md",
+        "历史复现包": "../review-20261210/U26e/U26e-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/U26e/changes.patch",
+        "tree": "c0aba6035f8b6cacbeef9af6483176353a888465",
+        "files": [
+          "third_party/xpu/include/triton/Analysis/ReductionScratch.h",
+          "third_party/xpu/lib/Analysis/NewAnalysis/Utility.cpp",
+          "third_party/xpu/lib/Analysis/TileAnalysis.cpp",
+          "third_party/xpu/lib/Analysis/Utility.cpp",
+          "third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp",
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/AllocateXPUSharedMemory.cpp",
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/MakeRangeOpToLLVM.cpp",
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp",
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/RematerializeIndex.h",
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp",
+          "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+          "third_party/xpu/test/test_plain_kl3_column_reduction.py",
+          "third_party/xpu/test/test_reduce_scratch_allocation.py",
+          "third_party/xpu/test/test_tle_axis_reduction.py"
+        ],
+        "sha256": "659415352a6f08aa39f19a571fecb5ea07c5fe91a8d9e6170ebe2787a43bf9cd",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U26e-original",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "60952c675d2340df819421d1aed13053f05a56b693970d9017f5d17b3672c138",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26e-original/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26e-original/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/U26e-original/run.log"
+        },
+        {
+          "key": "base/U26e-plain",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "9ff257ad67b831ff36e32143697278cb5a3ed3e82886257bd171b4cac2914144",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26e-plain/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26e-plain/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/U26e-plain/run.log"
+        },
+        {
+          "key": "fixed/U26e",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "5fdc4d45b9d22cba97ce574dbf842eb2243637ebef635d3d5c8c7cf08ab97f0f",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26e/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26e/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26e/run.log"
+        },
+        {
+          "key": "fixed/U26e-original",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "aca93dade5160255119c37e0b20be33d96dbe837d667f38d247e5b29deaf241b",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26e-original/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26e-original/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26e-original/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26e-original/run.log"
+        },
+        {
+          "key": "stack/U26e",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "8e099fdf608c12a4a82b3adea36eab2b7ad7a3e04bab0456da17f4c4a5713302",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U26e/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U26e/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/U26e/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[XPU] 普通 8×1024 沿轴 0 归约被缩成 128 列，导致编译失败",
+        "pr": "[BACKEND] Preserve output columns in ordinary and TLE KL3 reductions"
+      }
+    },
+    {
+      "id": "U26b",
+      "title": "本地内存逐元素掩码读取",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "掩码与指针类型不匹配，13 项全失败，原例 4/8 编译失败",
+      "outcome": "13/13 通过，其中原例 8 种组合均为 0 错行。",
+      "review": "保留私有本地内存的逐元素掩码与回填值。13 项由 12 项掩码回归和 1 项多组合原例构成。",
+      "recommendation": "验证通过",
+      "links": {
+        "实测补丁": "../review-20261210/U26b/changes.patch",
+        "Issue 草稿": "../review-20261210/U26b/issue.md",
+        "PR 草稿": "../review-20261210/U26b/pr.md",
+        "历史复现包": "../review-20261210/U26b/U26b-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/U26b/changes.patch",
+        "tree": "934bdcb1d163553551ed5e7265829bc8d160e0eb",
+        "files": [
+          "third_party/xpu/lib/Analysis/VectorizabilityAnalysis.cpp",
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+          "third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp",
+          "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp",
+          "third_party/xpu/test/test_masked_local_load.py"
+        ],
+        "sha256": "5acf31ab4144613819ae42602af7328618dc214b55ffe1ff03cdef1956745e7e",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U26b",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "302693391b01d9520ea8e6e199ac65974e989dc64f9573a962c4e6add17e6b30",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26b/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26b/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26b/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/U26b/run.log"
+        },
+        {
+          "key": "fixed/U26b",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "dfe55da4591f559e703ab68f74ef6aa9e6365297468aba3a36d78b902523065c",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26b/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26b/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26b/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26b/run.log"
+        },
+        {
+          "key": "stack/U26b",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "bea70bb8bdcd6c7005d039a7104d476ca3589ed43dd763167ff08a83c5b313de",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U26b/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U26b/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U26b/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/U26b/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[XPU] 私有本地内存的掩码读取丢失布局与逐元素选择语义",
+        "pr": "[BACKEND] Preserve masks and fallback values on private-LM loads"
+      }
+    },
+    {
+      "id": "U26c",
+      "title": "短 DMA 的尾部填充",
+      "group": "候选 PR",
+      "issue": null,
+      "pr": null,
+      "baseline": "600×40,999 的 FP16、BF16 各错 600 行，回归 7/29",
+      "outcome": "两种精度均为 0 错行，29/29 通过。",
+      "review": "保留描述符的零或 NaN 填充模式，并在短 DMA 完成后填满剩余位置。大形状用例单列，未重复计入 29 项。",
+      "recommendation": "验证通过",
+      "links": {
+        "实测补丁": "../review-20261210/U26c/changes.patch",
+        "Issue 草稿": "../review-20261210/U26c/issue.md",
+        "PR 草稿": "../review-20261210/U26c/pr.md",
+        "历史复现包": "../review-20261210/U26c/U26c-repro.zip"
+      },
+      "patch": {
+        "source": "reports/issue-fixes/review-20261210/U26c/changes.patch",
+        "tree": "4785061474e0f5c2c430ed461e3b6a617e6a7493",
+        "files": [
+          "third_party/xpu/backend/compiler.py",
+          "third_party/xpu/docs/xpu3/how_to_write_kernel_skills/how_to_write_reduce/references/reduce_envelope.md",
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+          "third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp",
+          "third_party/xpu/python/src/specialize.cc",
+          "third_party/xpu/python/test/unit/language/test_xpu_descriptor_lm_padding.py"
+        ],
+        "sha256": "d848efd7ee452ff063aaa7b0d96f4c6bb4f101476cf267b5fa191192dec1ad7a",
+        "changed_since_previous": []
+      },
+      "measurements": [
+        {
+          "key": "base/U26c",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "ad61549fb56a3edd8f534bc5248e0e87a14ffa7a706b2d0f91b94802f1630215",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26c/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26c/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/U26c/run.log"
+        },
+        {
+          "key": "base/U26c-bfloat16",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "1504b0e437d0739fddb59bd1695ffd457f946768209bcf8f5df654a5ad099750",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26c-bfloat16/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26c-bfloat16/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26c-bfloat16/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/U26c-bfloat16/run.log"
+        },
+        {
+          "key": "base/U26c-float16",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "7b4feeee8d1a745087ecda61a84a7a0ce3533261963979a755b53f70b0446d72",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26c-float16/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26c-float16/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/base/U26c-float16/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/base/U26c-float16/run.log"
+        },
+        {
+          "key": "fixed/U26c",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "945a515b92262fb491dc91d81e0a44f3652078ee74a012f306e15baf2b05aa4e",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c/run.log"
+        },
+        {
+          "key": "fixed/U26c-bfloat16",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "c0011ef87c0426d114dab582a94e66b249cf1f4f66a70c1c0151713ebd7a1030",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c-bfloat16/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c-bfloat16/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c-bfloat16/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c-bfloat16/run.log"
+        },
+        {
+          "key": "fixed/U26c-float16",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "8a66320a3f016e7f307622e793894684b060b20a2c88e019f16b36d98205a8b2",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c-float16/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c-float16/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c-float16/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/matrix/fixed/U26c-float16/run.log"
+        },
+        {
+          "key": "stack/U26c",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "46c32157389d01e6d20db72bf650318a1d8536092ff9feb991a0a43c0316b19e",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U26c/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/stack/stack/U26c/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/stack/stack/U26c/run.log"
+        }
+      ],
+      "draft_titles": {
+        "issue": "[XPU DMA] 行尾短拷贝留下旧数据，FP16/BF16 行和错误",
+        "pr": "[BACKEND] Honor descriptor padding for short cluster GM-to-LM copies"
+      }
+    },
+    {
+      "id": "U06",
+      "title": "多行仿射 LayerNorm 错值",
+      "group": "仅 Issue",
+      "issue": null,
+      "pr": null,
+      "baseline": "SDNN 最大绝对误差 11.80043",
+      "outcome": "同一 SDNN 内核，超差数 4,180,563 → 3,271,273 → 0。最终最大绝对误差 1.91×10⁻⁶。",
+      "review": "归约结果紧密存放，逐行运算按 32 个 FP32 的行距访问。按消费者转换布局后，还需让除法逐行取分母。R=8、16 通过，R=1 和均值改乘倒数的变体仍错。",
+      "recommendation": "原例通过，仍有反例",
+      "links": {
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#U06",
+        "Issue 草稿": "../review-20261210/U06/issue.md",
+        "历史复现包": "../review-20261210/U06/U06-repro.zip",
+        "原版": "../../../work/2026-12-12/official-issue-pr/causes/runs/h06/data.json",
+        "仅调布局": "../../../work/2026-12-12/official-issue-pr/causes/runs/b06/data.json",
+        "逐行除法": "../../../work/2026-12-12/official-issue-pr/causes/runs/br06/data.json",
+        "复核": "../../../work/2026-12-12/official-issue-pr/causes/runs/o06/data.json",
+        "固定行值与变体": "../../../work/2026-12-12/official-issue-pr/causes/runs/ato/data.json",
+        "行布局与运算差异": "../../../work/2026-12-12/official-issue-pr/causes/ordered.diff",
+        "编译阶段记录": "../../../work/2026-12-12/official-issue-pr/causes/types1.log.zst"
+      },
+      "patch": {},
+      "measurements": [
+        {
+          "key": "base/U06",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "422ac75668f60c55e1bde938b47392d89e0b2d104d29ea7c3de786489f1ba53f",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U06/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U06/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U06/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U06/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "SDNN 最大绝对误差 11.80043",
+        "outcome": "切换 cluster 后为 1.91×10⁻⁶。",
+        "review": "同一输入对照 P800 eager FP32，形状 2048×2048。切换执行路径只用于定位，SDNN 仍待修复。",
+        "recommendation": "尚无修复"
+      },
+      "followup": {
+        "label": "原例通过，仍有反例",
+        "outcome": "同一 SDNN 内核，超差数 4,180,563 → 3,271,273 → 0。最终最大绝对误差 1.91×10⁻⁶。",
+        "review": "归约结果紧密存放，逐行运算按 32 个 FP32 的行距访问。按消费者转换布局后，还需让除法逐行取分母。R=8、16 通过，R=1 和均值改乘倒数的变体仍错。",
+        "evidence": {
+          "原版": "work/2026-12-12/official-issue-pr/causes/runs/h06/data.json",
+          "仅调布局": "work/2026-12-12/official-issue-pr/causes/runs/b06/data.json",
+          "逐行除法": "work/2026-12-12/official-issue-pr/causes/runs/br06/data.json",
+          "复核": "work/2026-12-12/official-issue-pr/causes/runs/o06/data.json",
+          "固定行值与变体": "work/2026-12-12/official-issue-pr/causes/runs/ato/data.json",
+          "行布局与运算差异": "work/2026-12-12/official-issue-pr/causes/ordered.diff",
+          "编译阶段记录": "work/2026-12-12/official-issue-pr/causes/types1.log"
+        }
+      },
+      "draft_titles": {
+        "issue": "[XPU SDNN] 相同输入的多行仿射 LayerNorm 与 eager FP32 严重偏离"
+      }
+    },
+    {
+      "id": "U08a",
+      "title": "在线 Softmax 分母的布局冲突",
+      "group": "仅 Issue",
+      "issue": null,
+      "pr": null,
+      "baseline": "原始 MLIR 在 CoreTiling 的 tt.addptr 报布局不一致",
+      "outcome": "原始 IR 通过 CoreTiling。补入输出指针的索引来源后，重建内核的 4、8、16 行分块均正确，保护位未改写。",
+      "review": "循环结果上找不到行索引来源，行偏移和输出指针被分到不同布局。只给 tt.addptr 补转换仍会在 16 行时错 345 项并改写 3 个保护位，应排除此方案。",
+      "recommendation": "原始 IR 与 3 组写回通过",
+      "links": {
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#U08a",
+        "Issue 草稿": "../review-20261210/U08a/issue.md",
+        "历史复现包": "../review-20261210/U08a/U08a-repro.zip",
+        "原始 IR": "../../../work/2026-12-12/official-issue-pr/inputs/U08a/core.mlir",
+        "原版类型": "../../../work/2026-12-12/official-issue-pr/causes/runtime-tile.json",
+        "候选类型": "../../../work/2026-12-12/official-issue-pr/causes/runtime-anchor-tile.json",
+        "失败对照": "../../../work/2026-12-12/official-issue-pr/causes/runs/ptr08/data.json",
+        "三组写回": "../../../work/2026-12-12/official-issue-pr/causes/runs/anchor08/data.json",
+        "独立复测": "../../../work/2026-12-12/official-issue-pr/causes/runs/an2/data.json",
+        "取指针索引差异": "../../../work/2026-12-12/official-issue-pr/causes/anchor.diff"
+      },
+      "patch": {},
+      "measurements": [
+        {
+          "key": "base/U08a",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "a38b1c586048d6ccbcae12aa55911aaa5ab2ef076b89ea341331a60c2c963cb7",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U08a/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U08a/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U08a/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U08a/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "原始 MLIR 在 CoreTiling 的 tt.addptr 报布局不一致",
+        "outcome": "二维循环状态对照的 512 行分母均通过。",
+        "review": "替代内核对照 CPU FP64，最大绝对误差 2.03×10⁻⁵。原始编译路径仍失败。",
+        "recommendation": "尚无修复"
+      },
+      "followup": {
+        "label": "原始 IR 与 3 组写回通过",
+        "outcome": "原始 IR 通过 CoreTiling。补入输出指针的索引来源后，重建内核的 4、8、16 行分块均正确，保护位未改写。",
+        "review": "循环结果上找不到行索引来源，行偏移和输出指针被分到不同布局。只给 tt.addptr 补转换仍会在 16 行时错 345 项并改写 3 个保护位，应排除此方案。",
+        "evidence": {
+          "原始 IR": "work/2026-12-12/official-issue-pr/inputs/U08a/core.mlir",
+          "原版类型": "work/2026-12-12/official-issue-pr/causes/runtime-tile.json",
+          "候选类型": "work/2026-12-12/official-issue-pr/causes/runtime-anchor-tile.json",
+          "失败对照": "work/2026-12-12/official-issue-pr/causes/runs/ptr08/data.json",
+          "三组写回": "work/2026-12-12/official-issue-pr/causes/runs/anchor08/data.json",
+          "独立复测": "work/2026-12-12/official-issue-pr/causes/runs/an2/data.json",
+          "取指针索引差异": "work/2026-12-12/official-issue-pr/causes/anchor.diff"
+        }
+      },
+      "draft_titles": {
+        "issue": "[XPU CoreTiling] 在线 Softmax 累计分母后，地址计算的布局验证失败"
+      }
+    },
+    {
+      "id": "U29c",
+      "title": "SDNN 归一化缺少 rsqrt 符号",
+      "group": "仅 Issue",
+      "issue": null,
+      "pr": null,
+      "baseline": "原式链接时找不到 xpu::math_rsqrt",
+      "outcome": "换库后原式链接成功，仍有 456,257 项超差。再让标量运算使用紧密行缓冲后，原式 0 / 524,288 超差，最大绝对误差 2.38×10⁻⁶。",
+      "review": "CMake 从依赖子目录的上一级取了缺少 math_rsqrt 的库。每组后 7 行的减均值变成加均值。1/sqrt 另有共用首行分母的问题，修两处后也归零。",
+      "recommendation": "原式链接与数值通过",
+      "links": {
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#U29c",
+        "Issue 草稿": "../review-20261210/U29c/issue.md",
+        "历史复现包": "../review-20261210/U29c/U29c-repro.zip",
+        "原版及换库": "../../../work/2026-12-12/official-issue-pr/causes/runs/h29/data.json",
+        "仅修紧密运算": "../../../work/2026-12-12/official-issue-pr/causes/runs/b29/data.json",
+        "最终复核": "../../../work/2026-12-12/official-issue-pr/causes/runs/o29/data.json",
+        "符号核查": "../../../work/2026-12-12/official-issue-pr/causes/abi22.log.zst",
+        "构建回执": "../../../work/2026-12-12/official-issue-pr/causes/cmakelib.log.zst",
+        "设备库差异": "../../../work/2026-12-12/official-issue-pr/causes/sdk.diff",
+        "行运算差异": "../../../work/2026-12-12/official-issue-pr/causes/ordered.diff"
+      },
+      "patch": {},
+      "measurements": [
+        {
+          "key": "base/U29c",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "a8cc8929f3d9a0cec986165ad0d9f1bda45e656a6a0228f333cf488381b4ad47",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U29c/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U29c/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U29c/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U29c/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "原式链接时找不到 xpu::math_rsqrt",
+        "outcome": "改为 1/sqrt 后 456,251 / 524,288 项仍超差，cluster 原式 0 项超差。",
+        "review": "BF16 输入来自同一批操作数，CPU FP32 LayerNorm 为参照。链接与数值分别验收，不能将改写作为修复。",
+        "recommendation": "尚无修复"
+      },
+      "followup": {
+        "label": "原式链接与数值通过",
+        "outcome": "换库后原式链接成功，仍有 456,257 项超差。再让标量运算使用紧密行缓冲后，原式 0 / 524,288 超差，最大绝对误差 2.38×10⁻⁶。",
+        "review": "CMake 从依赖子目录的上一级取了缺少 math_rsqrt 的库。每组后 7 行的减均值变成加均值。1/sqrt 另有共用首行分母的问题，修两处后也归零。",
+        "evidence": {
+          "原版及换库": "work/2026-12-12/official-issue-pr/causes/runs/h29/data.json",
+          "仅修紧密运算": "work/2026-12-12/official-issue-pr/causes/runs/b29/data.json",
+          "最终复核": "work/2026-12-12/official-issue-pr/causes/runs/o29/data.json",
+          "符号核查": "work/2026-12-12/official-issue-pr/causes/abi22.log",
+          "构建回执": "work/2026-12-12/official-issue-pr/causes/cmakelib.log",
+          "设备库差异": "work/2026-12-12/official-issue-pr/causes/sdk.diff",
+          "行运算差异": "work/2026-12-12/official-issue-pr/causes/ordered.diff"
+        }
+      },
+      "draft_titles": {
+        "issue": "[XPU SDNN] 归一化内核无法链接 math_rsqrt，替换表达式后仍有错值"
+      }
+    },
+    {
+      "id": "U19",
+      "title": "独立 FP32 sigmoid 耗时",
+      "group": "仅 Issue",
+      "issue": null,
+      "pr": null,
+      "baseline": "Triton 中位数 111.59 µs",
+      "outcome": "本地对连续 FP32 sigmoid 和 SiLU 默认启用。原始 419 万元素用例含 JIT 调用，从 91.21 降至 65.49 µs，耗时减少 28.2%，同轮 eager 为 60.15 µs。",
+      "review": "双缓冲每次预读一块，每核 256 或 512 个数，保留小网格和尾块回退。预编译连发均摊 76.84→50.89 µs。纯事件也能重现设备同步等待，底层原因待查。 2026-12-12，U38 至 U42 修正后的 FP32 Sigmoid，每种对照 393 对。官方加 U19、工作区加 U19 相对旧入口每次同步节省 1.639、1.781 µs，仍比 eager 多用 3.040、2.759 µs。本地续验已覆盖直接描述符及尾块、常用浮点取负的零符号、SDNN BF16 常量、嵌套操作数与 BF16 微小字面量。极端位型和未测场景仍保留。 官方构建回归 184/184，官方加 U19 专项 116/116，工作区 227/227。历史版与现版分别记录。",
+      "recommendation": "本地默认启用，仍有 JIT 开销",
+      "links": {
+        "U38 至 U42 覆盖续验": "U38-U42.html",
+        "底层修改与实机回执": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/verified.json",
+        "官方累计编译器和 JIT 补丁": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U19-U42-default.patch",
+        "U33 默认发射优化与测试": "U33-default.html",
+        "U33 默认配对结果": "U33-default.svg",
+        "官方运行时完整补丁": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-U37-default.patch",
+        "本地运行时完整增量": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-U37-workspace.patch",
+        "U33 匹配回执": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/verified.json",
+        "JIT 调用层定位": "U19-JIT.html",
+        "JIT 调用报告": "U19-JIT.md",
+        "JIT 匹配回执": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/jit-verified.json",
+        "调用链剖析": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19path2b/data.json",
+        "入口逐对计时": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pairs2/data.json",
+        "分项诊断": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19parts2/data.json",
+        "U33 发射与缓存覆盖图": "U19-coverage.svg",
+        "历史修复与适用范围": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/coverage-history.json",
+        "发射复测与分位数": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/coverage-verified.json",
+        "默认优化、原例与回退": "U19-default.html",
+        "默认优化报告": "U19-default.md",
+        "官方通用补丁": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/U19-default.patch",
+        "本地增量补丁": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/U19-workspace.patch",
+        "默认版逐项核验": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/default-verified.json",
+        "零计算同步等待": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19ev0/receipt.json",
+        "分块与流水实测": "U19-tune.html",
+        "调优报告": "U19-tune.md",
+        "六文件补丁": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/U19-sigmoid-grid.patch",
+        "计时与核验": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/metrics.json",
+        "连发超时记录": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19confirmB/receipt.json",
+        "单次超时记录": "../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19wide0/receipt.json",
+        "机器码分析": "U19.html",
+        "可移植报告": "U19.md",
+        "配对统计": "../../../work/2026-12-12/official-issue-pr/causes/u19/results.json",
+        "官方反汇编": "../../../work/2026-12-12/official-issue-pr/causes/u19/official.dis",
+        "eager 反汇编": "../../../work/2026-12-12/official-issue-pr/causes/u19/eager.dis",
+        "原生调参反汇编": "../../../work/2026-12-12/official-issue-pr/causes/u19/t_32768_2048.dis",
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#U19",
+        "Issue 草稿": "../review-20261210/U19/issue.md",
+        "历史复现包": "../review-20261210/U19/U19-repro.zip",
+        "第一轮": "../../../work/2026-12-12/official-issue-pr/causes/runs/p19c/data.json",
+        "第二轮": "../../../work/2026-12-12/official-issue-pr/causes/runs/p19d/data.json",
+        "第三轮": "../../../work/2026-12-12/official-issue-pr/causes/runs/p19e/data.json",
+        "静态指令": "../../../work/2026-12-12/official-issue-pr/causes/asm-p19d.json",
+        "原版汇编": "../../../work/2026-12-12/official-issue-pr/causes/runs/p19d/base.s",
+        "寄存器实验": "../../../work/2026-12-12/official-issue-pr/causes/U19-reg16.diff"
+      },
+      "patch": {},
+      "measurements": [
+        {
+          "key": "base/U19",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "9b38b7d68beb1b0f386d9c481c53f04ebe75249ee9fd2af9913e7c3ded3de2e5",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U19/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U19/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U19/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U19/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "Triton 中位数 111.59 µs",
+        "outcome": "同期 eager 71.41 µs，最大绝对差为 0。",
+        "review": "4,194,304 个输入，16 组同卡交错计时。仅确认性能差距，尚无同路径优化补丁。",
+        "recommendation": "尚无修复"
+      },
+      "followup": {
+        "label": "已定位耗时，仍慢于 eager",
+        "outcome": "3 轮共 123 对设备事件，原版均较慢。代表轮 83.91 µs，eager 62.16 µs。完整算式的输出与 eager 逐位一致。",
+        "review": "融合后的 vsigmoidf 仍逐元素做指数、加法和除法。改用寄存器提取、去掉一轮本地内存中转后为 83.35 µs。仅测试 [-3,3]，仍需优化。",
+        "evidence": {
+          "第一轮": "work/2026-12-12/official-issue-pr/causes/runs/p19c/data.json",
+          "第二轮": "work/2026-12-12/official-issue-pr/causes/runs/p19d/data.json",
+          "第三轮": "work/2026-12-12/official-issue-pr/causes/runs/p19e/data.json",
+          "静态指令": "work/2026-12-12/official-issue-pr/causes/asm-p19d.json",
+          "原版汇编": "work/2026-12-12/official-issue-pr/causes/runs/p19d/base.s",
+          "寄存器实验": "work/2026-12-12/official-issue-pr/causes/U19-reg16.diff"
+        }
+      },
+      "machine_analysis": {
+        "label": "已定位搬运与同步开销，默认仍慢",
+        "outcome": "原生 c85deb785，FP32 单次中位数 84.147 µs。BLOCK 和 buffer_size_limit 同时调到 32768 和 2048 B 后降到 66.015 µs，下降 21.5%。同轮 eager 61.509 µs，预分配输出 57.994 µs。",
+        "review": "每核每次只搬 512 B，读后立即等，写回前后再等。每 16 个值还要通过本地内存中转。只调 BLOCK 仍慢。512 个数一块、提前读下一块的独立 LLVM 对照为 58.466 µs，同轮预分配 eager 58.699 µs。仅覆盖连续完整块，尚未修复默认路径。",
+        "note": "2026-12-12 U19 实发机器码复核，P800 KL3。原生 c85deb785，FP32 单次中位数 84.147 µs。BLOCK 和 buffer_size_limit 同时调到 32768 和 2048 B 后降到 66.015 µs，下降 21.5%。同轮 eager 61.509 µs，预分配输出 57.994 µs。每组 3×41 次随机交错，原生联合调参 123/123 对均快于默认。backend/compiler.py 与 triton_xpu.cc 限制每核分块，AsyncLoadSchedule 在 LoopGrid 之前。trigonometric.xpu 的 vsigmoidf 内联后，0x011c–0x0ccc 每 128 个数有 19 次 LM 栅栏，16 次来自临时中转。保持计算段，仅将 4 块合并搬运，84.232 降到 65.374 µs。每核每次只搬 512 B，读后立即等，写回前后再等。每 16 个值还要通过本地内存中转。只调 BLOCK 仍慢。512 个数一块、提前读下一块的独立 LLVM 对照为 58.466 µs，同轮预分配 eager 58.699 µs。仅覆盖连续完整块，尚未修复默认路径。原输入与随机输入各 4194304 个 FP32，逐位相等。厂商镜像尚有 15 个指令字未解码。未改官方源码或提交。",
+        "evidence": {
+          "机器码分析": "reports/issue-fixes/review-20261212/U19.html",
+          "可移植报告": "reports/issue-fixes/review-20261212/U19.md",
+          "配对统计": "work/2026-12-12/official-issue-pr/causes/u19/results.json",
+          "官方反汇编": "work/2026-12-12/official-issue-pr/causes/u19/official.dis",
+          "eager 反汇编": "work/2026-12-12/official-issue-pr/causes/u19/eager.dis",
+          "原生调参反汇编": "work/2026-12-12/official-issue-pr/causes/u19/t_32768_2048.dis"
+        }
+      },
+      "tuning": {
+        "label": "双缓冲有收益，连发稳定性待核",
+        "outcome": "连续 FP32，4,194,304 个数。单次中位数从默认 84.343 µs 降至原生联合调参 66.291 µs，双缓冲候选为 58.361 µs，较默认少 30.8%。",
+        "review": "每核每块 512 个数，预读 1 块，原位展开 16 路。8 次连发均摊 50.433 µs，同轮预分配 eager 50.140 µs。另三轮混合测试超时，保留显式开关，暂不默认启用。",
+        "evidence": {
+          "分块与流水实测": "reports/issue-fixes/review-20261212/U19-tune.html",
+          "调优报告": "reports/issue-fixes/review-20261212/U19-tune.md",
+          "六文件补丁": "work/2026-12-12/official-issue-pr/causes/u19/tune/U19-sigmoid-grid.patch",
+          "计时与核验": "work/2026-12-12/official-issue-pr/causes/u19/tune/metrics.json",
+          "连发超时记录": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19confirmB/receipt.json",
+          "单次超时记录": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19wide0/receipt.json"
+        }
+      },
+      "default_activation": {
+        "label": "本地默认启用，仍有 JIT 开销",
+        "review": "双缓冲每次预读一块，每核 256 或 512 个数，保留小网格和尾块回退。预编译连发均摊 76.84→50.89 µs。纯事件也能重现设备同步等待，底层原因待查。",
+        "outcome": "本地对连续 FP32 sigmoid 和 SiLU 默认启用。原始 419 万元素用例含 JIT 调用，从 91.21 降至 65.49 µs，耗时减少 28.2%，同轮 eager 为 60.15 µs。",
+        "evidence": {
+          "默认优化、原例与回退": "reports/issue-fixes/review-20261212/U19-default.html",
+          "默认优化报告": "reports/issue-fixes/review-20261212/U19-default.md",
+          "官方通用补丁": "work/2026-12-12/official-issue-pr/causes/u19/tune/U19-default.patch",
+          "本地增量补丁": "work/2026-12-12/official-issue-pr/causes/u19/tune/U19-workspace.patch",
+          "默认版逐项核验": "work/2026-12-12/official-issue-pr/causes/u19/tune/default-verified.json",
+          "零计算同步等待": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19ev0/receipt.json"
+        }
+      },
+      "jit_analysis": {
+        "label": "U33 预热后的 JIT 调用开销",
+        "outcome": "2026-12-12，U38 至 U42 修正后的 FP32 Sigmoid，每种对照 393 对。官方加 U19、工作区加 U19 相对旧入口每次同步节省 1.639、1.781 µs，仍比 eager 多用 3.040、2.759 µs。",
+        "review": "本地续验已覆盖直接描述符及尾块、常用浮点取负的零符号、SDNN BF16 常量、嵌套操作数与 BF16 微小字面量。极端位型和未测场景仍保留。 官方构建回归 184/184，官方加 U19 专项 116/116，工作区 227/227。历史版与现版分别记录。",
+        "evidence": {
+          "U38 至 U42 覆盖续验": "reports/issue-fixes/review-20261212/U38-U42.html",
+          "底层修改与实机回执": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/verified.json",
+          "官方累计编译器和 JIT 补丁": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U19-U42-default.patch",
+          "U33 默认发射优化与测试": "reports/issue-fixes/review-20261212/U33-default.html",
+          "U33 默认配对结果": "reports/issue-fixes/review-20261212/U33-default.svg",
+          "官方运行时完整补丁": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-U37-default.patch",
+          "本地运行时完整增量": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-U37-workspace.patch",
+          "U33 匹配回执": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/verified.json",
+          "JIT 调用层定位": "reports/issue-fixes/review-20261212/U19-JIT.html",
+          "JIT 调用报告": "reports/issue-fixes/review-20261212/U19-JIT.md",
+          "JIT 匹配回执": "work/2026-12-12/official-issue-pr/causes/u19/tune/jit-verified.json",
+          "调用链剖析": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19path2b/data.json",
+          "入口逐对计时": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pairs2/data.json",
+          "分项诊断": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19parts2/data.json",
+          "U33 发射与缓存覆盖图": "reports/issue-fixes/review-20261212/U19-coverage.svg",
+          "历史修复与适用范围": "work/2026-12-12/official-issue-pr/causes/u19/tune/coverage-history.json",
+          "发射复测与分位数": "work/2026-12-12/official-issue-pr/causes/u19/tune/coverage-verified.json"
+        }
+      },
+      "draft_titles": {
+        "issue": "[KL3] 419 万元素的独立 FP32 sigmoid 比同卡 Torch eager 慢"
+      }
+    },
+    {
+      "id": "U16",
+      "title": "XPU DSA 缺少 local_ptr",
+      "group": "补充核查",
+      "issue": 1111,
+      "pr": null,
+      "baseline": "XPU DSA 未导出 local_ptr",
+      "outcome": "可在 #1111 补充 XPU 的接口证据。",
+      "review": "仅检查导出符号，注意区分 tle.gpu.local_ptr 与 tle.dsa.local_ptr。",
+      "recommendation": "已有讨论",
+      "links": {
+        "Issue #1111": "https://github.com/flagos-ai/FlagTree/issues/1111",
+        "跟帖草稿": "../review-20261210/U16/comment.md",
+        "历史复现包": "../review-20261210/U16/U16-repro.zip"
+      },
+      "patch": {},
+      "measurements": [
+        {
+          "key": "base/U16",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "9b38b7d68beb1b0f386d9c481c53f04ebe75249ee9fd2af9913e7c3ded3de2e5",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U16/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U16/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U16/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U16/run.log"
+        }
+      ]
+    },
+    {
+      "id": "U09",
+      "title": "已合并的条件分支修复",
+      "group": "补充核查",
+      "issue": null,
+      "pr": 1797,
+      "baseline": "PR #1797 已合并",
+      "outcome": "3 份原始 TTIR 与交换分支版本共 6/6 通过。",
+      "review": "每次执行完整 2048×2048 网格，分别对照 P800 eager FP32 和 CPU FP32，均 0 超差，尾部哨兵完好。可跟帖补充证据。 20 项包同组测试 3/3 通过。另加 M31、M103、M119、M140、M141 后 3/3 在编译期失败，诊断为 unroll control cannot narrow hoisted operand。尚未分离到单项。",
+      "recommendation": "已合并，组合有回退",
+      "links": {
+        "根因与边界": "根因定位.md",
+        "图解": "根因定位.html#U09",
+        "PR #1797": "https://github.com/flagos-ai/FlagTree/pull/1797",
+        "跟帖草稿": "../review-20261210/U09/comment.md",
+        "历史复现包": "../review-20261210/U09/U09-repro.zip",
+        "20 项包": "../../../work/2026-12-12/f06-limit-audit/contrast/all_compare.json",
+        "25 项包": "../../../work/2026-12-12/f06-limit-audit/contrast/plus_compare.json",
+        "错误现场": "../../../work/2026-12-12/f06-limit-audit/bookrun/plus_book0.json"
+      },
+      "patch": {},
+      "measurements": [
+        {
+          "key": "base/U09",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "b43762d643946383054587217527be03e63be577a07d355ab50ba3e88da75bb4",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U09/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U09/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/U09/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/U09/run.log"
+        }
+      ],
+      "previous_review": {
+        "baseline": "PR #1797 已合并",
+        "outcome": "3 份原始 TTIR 与交换分支版本共 6/6 通过。",
+        "review": "每次执行完整 2048×2048 网格，分别对照 P800 eager FP32 和 CPU FP32，均 0 超差，尾部哨兵完好。可跟帖补充证据。",
+        "recommendation": "已合并"
+      },
+      "followup": {
+        "label": "已合并，组合有回退",
+        "outcome": "3 份原始 TTIR 与交换分支版本共 6/6 通过。",
+        "review": "每次执行完整 2048×2048 网格，分别对照 P800 eager FP32 和 CPU FP32，均 0 超差，尾部哨兵完好。可跟帖补充证据。 20 项包同组测试 3/3 通过。另加 M31、M103、M119、M140、M141 后 3/3 在编译期失败，诊断为 unroll control cannot narrow hoisted operand。尚未分离到单项。",
+        "evidence": {
+          "20 项包": "work/2026-12-12/f06-limit-audit/contrast/all_compare.json",
+          "25 项包": "work/2026-12-12/f06-limit-audit/contrast/plus_compare.json",
+          "错误现场": "work/2026-12-12/f06-limit-audit/bookrun/plus_book0.json"
+        }
+      }
+    },
+    {
+      "id": "F20",
+      "title": "编译错误误报资源耗尽",
+      "group": "补充核查",
+      "issue": null,
+      "pr": 1709,
+      "baseline": "PR #1709 已合并",
+      "outcome": "3 份 generic 输入通过，混合输出用例准确报出 tt.store 类型错误。",
+      "review": "4 份 TTIR 均未误报 uni_sram 耗尽。最后一例用于检查诊断，不计作成功编译。",
+      "recommendation": "已合并",
+      "links": {
+        "PR #1709": "https://github.com/flagos-ai/FlagTree/pull/1709"
+      },
+      "patch": {},
+      "measurements": [
+        {
+          "key": "base/F20",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "c3c7fdf21d8c9f9e548c1a6de46a762c30f34eda1887c6d72c55a5d038b3449f",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/supplement/base/F20/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/supplement/base/F20/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/supplement/base/F20/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/supplement/base/F20/run.log"
+        }
+      ]
+    },
+    {
+      "id": "N04",
+      "title": "LLVM 19 链接器打包",
+      "group": "补充核查",
+      "issue": null,
+      "pr": null,
+      "baseline": "原版在两种收集时序下均打入链接器",
+      "outcome": "原生运行时的 8 项 tle.raw 向量加法通过。",
+      "review": "保留撤回决定。另做 4 组打包收集实验，均在 wheel 中找到链接器。设备测试使用原生分阶段构建，未重装完整发行 wheel。",
+      "recommendation": "维持撤回",
+      "links": {
+        "打包对照": "../../../work/2026-12-12/official-issue-pr/n04-packaging.log.zst"
+      },
+      "patch": {},
+      "measurements": [
+        {
+          "key": "base/N04",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "51f541cd1f1984b27f5f6188638514dc0470dd1627d1a0c473301b08484a350e",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/supplement/base/N04/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/supplement/base/N04/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/supplement/base/N04/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/supplement/base/N04/run.log"
+        }
+      ]
+    },
+    {
+      "id": "M58",
+      "title": "不对齐周期掩码的 DMA 搬运",
+      "group": "补充核查",
+      "issue": null,
+      "pr": null,
+      "baseline": "原生编译得到 8,728 字节设备程序",
+      "outcome": "本轮仅编译，未计时。",
+      "review": "旧环境性能数字未计入。待在当前 main 隔离验证搬运改动后再决定是否提 PR。",
+      "recommendation": "仅编译",
+      "links": {
+        "历史材料": "../review-20261210/扩展审核.md"
+      },
+      "patch": {},
+      "measurements": [
+        {
+          "key": "base/M58",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "19fa64bdf8095b05a8b34e374345e967fad9d23bef3df32fc2f147a032ebc89d",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/M58/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/M58/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/smoke/base/M58/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/smoke/base/M58/run.log"
+        }
+      ]
+    },
+    {
+      "id": "D05",
+      "title": "窄块写出逻辑范围",
+      "group": "补充核查",
+      "issue": null,
+      "pr": null,
+      "baseline": "用 #1962 两个示例未复现原报编译错误。单块 8×8 值全对，但各多写 192 个位置。",
+      "outcome": "D05 移植后额外写入 192 → 0，窄块回归 1/4 → 4/4。另测 #1954，仍多写 192 个位置，回归 1/4。",
+      "review": "独立对照，#1954 并非 #1962 的关联修复。两种初值下，按 32 元素行距每行第 9 至 32 个位置被改写，缓冲区外哨兵完好。D05 限制参与全局搬运的核心，覆盖本次额外写入，不能据此关闭 #1962。",
+      "recommendation": "独立补测",
+      "links": {
+        "Issue #1962": "https://github.com/flagos-ai/FlagTree/issues/1962",
+        "独立对照 PR #1954": "https://github.com/flagos-ai/FlagTree/pull/1954",
+        "四组补测明细": "D05.md",
+        "D05 补丁": "../../../work/2026-12-12/official-issue-pr/pr/D05.patch",
+        "#1954 差异": "../../../work/2026-12-12/official-issue-pr/pr/G1954.patch"
+      },
+      "patch": {
+        "files": [
+          "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+          "third_party/xpu/python/test/unit/language/test_logical_tile_dma.py"
+        ],
+        "sha256": "683e3daf7cc83d4cf9fa914b37677c640d20ac905f7fa2bc6e77c046267df85c",
+        "base": "c85deb785b2b99c656c77767390b72cd5871b875",
+        "tree": "ca9fc7c4ec071f899241f3bcf198b2a15fbc674c"
+      },
+      "measurements": [
+        {
+          "key": "D05/G1962check",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "fd0df5679e9b79a22359b47901499bc08006f765f878bb3c48d8af196e76519d",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/contrast/D05/G1962check/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/contrast/D05/G1962check/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/contrast/D05/G1962check/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/contrast/D05/G1962check/run.log"
+        },
+        {
+          "key": "D05/Narrow",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "cd96c2b2250e32fd9288bb7d1cc3a63f5d402febdfc03ebe085dd2d30e74e5be",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/contrast/D05/Narrow/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/contrast/D05/Narrow/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/contrast/D05/Narrow/run.log"
+        },
+        {
+          "key": "G1954/G1962check",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "fd0df5679e9b79a22359b47901499bc08006f765f878bb3c48d8af196e76519d",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/contrast/G1954/G1962check/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/contrast/G1954/G1962check/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/contrast/G1954/G1962check/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/contrast/G1954/G1962check/run.log"
+        },
+        {
+          "key": "G1954/Narrow",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "fb299eb1f39266ed1f3a342fa8352410afd83fc1836656fdb905d302046bf900",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/contrast/G1954/Narrow/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/contrast/G1954/Narrow/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/contrast/G1954/Narrow/run.log"
+        },
+        {
+          "key": "base/Narrow",
+          "card": 4,
+          "rc": 1,
+          "output_sha256": "411cef45c908d4e97253f77311086fd4ad79822ab38343045859cbb14a5459ed",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/contrast/base/Narrow/receipt.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/contrast/base/Narrow/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/contrast/base/Narrow/run.log"
+        },
+        {
+          "key": "base/G1962check",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "fd0df5679e9b79a22359b47901499bc08006f765f878bb3c48d8af196e76519d",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/guard/base/G1962check/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/guard/base/G1962check/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/guard/base/G1962check/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/guard/base/G1962check/run.log"
+        },
+        {
+          "key": "base/G1962",
+          "card": 4,
+          "rc": 0,
+          "output_sha256": "422ac75668f60c55e1bde938b47392d89e0b2d104d29ea7c3de786489f1ba53f",
+          "files": {
+            "回执": "../../../work/2026-12-12/official-issue-pr/runs/supplement/base/G1962/receipt.json",
+            "数据": "../../../work/2026-12-12/official-issue-pr/runs/supplement/base/G1962/data.json",
+            "日志": "../../../work/2026-12-12/official-issue-pr/runs/supplement/base/G1962/run.log.zst"
+          },
+          "logical_log": "work/2026-12-12/official-issue-pr/runs/supplement/base/G1962/run.log"
+        }
+      ],
+      "reproducer_from_issue": 1962,
+      "independent_comparison_pr": 1954
+    }
+  ]
+}

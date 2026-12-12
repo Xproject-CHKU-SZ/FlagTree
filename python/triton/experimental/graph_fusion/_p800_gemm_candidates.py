@@ -162,16 +162,58 @@ def _native_row_bias_choice():
     return ExternKernelChoice(_native_row_bias_mm, name='p800_native_row_bias_mm')
 
 
-def template_boundary_eligibility(node):
-    """Only compose validated additions/casts with the native SDNN template.
+def _fp32_output_scale(template, ops):
+    """Recognize (matrix [+ row bias]) * scalar, with no other arithmetic."""
+    import math
+    import torch
+    from torch._inductor import ir
+    from torch._inductor.virtualized import V
+
+    if template is None or len(template.get_nodes()) != 1:
+        return False
+    matrix = template.get_template_node()
+    if not isinstance(matrix, ir.MultiTemplateBuffer) or matrix.get_dtype() != torch.float32:
+        return False
+    if len(matrix.get_size()) != 2 or not any(
+            n.target in (torch.ops.aten.mm.default, torch.ops.aten.addmm.default) for n in matrix.origins):
+        return False
+
+    names = sorted(op.target for op in ops)
+    if names not in (['constant', 'load', 'mul', 'store'], ['add', 'constant', 'load', 'load', 'mul', 'store']):
+        return False
+    by_name = {op.target: op for op in ops}
+    constant, mul, store = (by_name[name] for name in ('constant', 'mul', 'store'))
+    _, factor, dtype = constant.args
+    if dtype != torch.float32 or type(factor) is not float or not math.isfinite(factor):
+        return False
+    loads = [op for op in ops if op.target == 'load']
+    value = next((op for op in loads if op.args[1] == matrix.get_name()), None)
+    if value is None:
+        return False
+    if 'add' in by_name:
+        other = next(op for op in loads if op is not value)
+        bias = V.graph.try_get_buffer(other.args[1])
+        if bias is None or bias.get_dtype() != torch.float32 or tuple(bias.get_size()) != (matrix.get_size()[1],):
+            return False
+        add = by_name['add']
+        if add.args[1:] not in ((value, other), (other, value)):
+            return False
+        value = add
+    return (mul.args[1:] in ((value, constant), (constant, value))
+            and store.args[3] is mul and store.args[4:] in ((), (None,)))
+
+
+def template_boundary_eligibility(node, *, template=None):
+    """Admit additions/casts and a standalone FP32 output scale.
 
     In particular, x * sigmoid(1.702*x) currently lowers to an incorrect EW
     table composition. Keep its original pointwise graph outside the template.
     Unknown operations are retained as separate kernels, not discarded.
     """
     allowed = {'load', 'store', 'index_expr', 'constant', 'add', 'to_dtype'}
-    observed = set()
-    for part in node.get_nodes():
+    operations = []
+    parts = node.get_nodes()
+    for part in parts:
         body = getattr(part, '_body', None)
         if body is None:
             return False, ['unknown_body']
@@ -184,7 +226,10 @@ def template_boundary_eligibility(node):
                 return False, ['unknown_operation']
             # LoopBody's index lookup is bookkeeping, not an arithmetic op.
             if op.target != 'get_index':
-                observed.add(op.target)
+                operations.append(op)
+    observed = {op.target for op in operations}
+    if 'mul' in observed and len(parts) == 1:
+        return _fp32_output_scale(template, operations), sorted(observed)
     return observed <= allowed, sorted(observed)
 
 
@@ -286,8 +331,8 @@ def benchmark_full_k_epilogue(scheduler, node1, node2, audit):
     multi = node1.get_template_node()
     if not isinstance(multi, ir.MultiTemplateBuffer) or multi.get_dtype() != torch.float32:
         return None
-    allowed, operations = template_boundary_eligibility(node2)
-    if not allowed or not {'add', 'to_dtype'} & set(operations):
+    allowed, operations = template_boundary_eligibility(node2, template=node1)
+    if not allowed or not {'add', 'to_dtype', 'mul'} & set(operations):
         return None
     timings = multi.choice_timings()
     valid = {c: float(t) for c, t in timings.items()
@@ -425,22 +470,35 @@ def p800_gemm_candidates(device, audit, *, full_k=False, native_bias=False):
                 text = _sdnn_template_source(text, spans, Path(__file__).resolve())
             return text
 
+        native_rejections = {}
+
         def can_fuse(scheduler, node1, node2):
-            # The multi-output template shortcut returns before V.choices.
-            # This is a correctness boundary, so check before that shortcut.
+            # Let Inductor resolve structural constraints (including no-fuse row
+            # buffers) before attempting to interpret a peer as a LoopBody.
+            if not original_fuse(scheduler, node1, node2):
+                if node1.is_template() or node2.is_template():
+                    if not native_rejections:
+                        audit.append(dict(event='native_template_rejections', pairs=native_rejections))
+                    peer = node2 if node1.is_template() else node1
+                    kind = 'template' if peer.is_template() else 'reduction' if peer.is_reduction() else 'other'
+                    native_rejections[kind] = native_rejections.get(kind, 0) + 1
+                return False
+            # Check even native multi-output shortcuts. An unvalidated SDNN
+            # expression must never reach code generation via an early True.
             boundaries = []
             if node1.is_template():
                 boundaries.append(('epilogue', node2))
             if node2.is_template():
                 boundaries.append(('prologue', node1))
             for boundary, pointwise in boundaries:
-                allowed, operations = template_boundary_eligibility(pointwise)
+                allowed, operations = template_boundary_eligibility(
+                    pointwise, template=node1 if boundary == 'epilogue' else None)
                 if not allowed:
                     audit.append(dict(event='separate_template_boundary', boundary=boundary,
                                       operations=operations,
                                       reason='unvalidated_sdnn_pointwise'))
                     return False
-            return original_fuse(scheduler, node1, node2)
+            return True
 
         def speedup(scheduler, node1, node2):
             result = benchmark_full_k_epilogue(scheduler, node1, node2, audit) if full_k else None

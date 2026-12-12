@@ -545,7 +545,10 @@ static __device__ inline void row_softmax(const _global_ptr_ T *a, const _global
         if (row < rows) {
             mfence_lm();
             F partial = {};
-            for (int i = 0; i < width; i += 16) {
+            // BF16 packs even and odd columns into separate halves of each
+            // 32-lane tile. Include both halves of the padded tail in the sum.
+            const int sum_width = Tail ? ((width + 31) & ~31) : width;
+            for (int i = 0; i < sum_width; i += 16) {
                 F e = exp_negative(vload_lm_float32x16(workspace + i) - peak);
                 vstore_lm_float32x16(workspace + i, e);
                 partial += e;

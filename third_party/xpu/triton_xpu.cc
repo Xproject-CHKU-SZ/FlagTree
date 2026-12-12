@@ -402,7 +402,14 @@ static void amendLLVMFunc(llvm::Function *func, const XPUMetadata &metadata,
 
 using ret = py::return_value_policy;
 
+namespace mlir::triton::xpu {
+std::tuple<int, bool, bool> planDenseActivation(ModuleOp);
+bool emitDenseActivation(llvm::Module &, int, bool, bool);
+}
+
 void init_triton_xpu_llvm(py::module &&m) {
+  m.def("plan_dense_activation", &mlir::triton::xpu::planDenseActivation);
+  m.def("emit_dense_activation", &mlir::triton::xpu::emitDenseActivation);
 
   m.def("rename_defined_function", [](llvm::Module &mod,
                                        const std::string &oldName,
@@ -525,7 +532,14 @@ extern void defineGetLutInfo(py::module &m);
 // `undefined symbol: flagtree_private_abi_is_registered`.
 extern "C" bool flagtree_private_abi_is_registered(const char *name);
 
+namespace mlir::triton {
+bool markKL3Descriptors(ModuleOp);
+bool prepareKL3Storage(ModuleOp, bool);
+} // namespace mlir::triton
+
 void init_triton_xpu(py::module &&m) {
+  m.def("mark_kl3_descriptors", &mlir::triton::markKL3Descriptors);
+  m.def("prepare_kl3_storage", &mlir::triton::prepareKL3Storage);
   m.doc() = "Python bindings to the XPU Triton backend";
 
   auto passes = m.def_submodule("passes");

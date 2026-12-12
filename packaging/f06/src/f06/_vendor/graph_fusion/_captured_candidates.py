@@ -58,21 +58,18 @@ def captured_model_candidate_routes(model, *, prepare, output_template, validati
         from ._local_precision import (LocalPrecisionSpace, discover_local_precision_profiles,
                                        refine_local_precision_profiles)
         local_record = record['local_precision_search'] = {}
-        space = LocalPrecisionSpace(model, source_tensors=source_tensors, prepare=prepare,
-            source_prepare=source_prepare, validation_inputs=validation_inputs, record=local_record,
-            _captured_graphs=graphs or None,
-            granularity='operator' if arithmetic['domain'] in ('mixed', 'unresolved') else 'block',
-            arithmetic_reviewed_sdk=(arithmetic.get('runtime', {}).get('matched', False)
-                                     if arithmetic['domain'] in ('mixed', 'unresolved') else None))
-        if space.arithmetic_contracts is not None:
+        space = LocalPrecisionSpace.from_arithmetic_capture(model, graphs=graphs, arithmetic=arithmetic,
+            source_tensors=source_tensors, prepare=prepare, source_prepare=source_prepare,
+            validation_inputs=validation_inputs, record=local_record)
+        if space is not None and space.arithmetic_contracts is not None:
             record['arithmetic_boundary_contracts'] = space.arithmetic_contracts
-        profiles = discover_local_precision_profiles(space, output_template=output_template,
-            validation_inputs=validation_inputs, validate=validate, score=precision_score,
-            record=local_record, max_trials=max_precision_trials, progress=progress)
+        profiles = [] if space is None else discover_local_precision_profiles(space,
+            output_template=output_template, validation_inputs=validation_inputs, validate=validate,
+            score=precision_score, record=local_record, max_trials=max_precision_trials, progress=progress)
         record['local_precision_profiles'] = profiles
         for index, profile in enumerate(profiles):
             prefix = 'local_'+str(index)+'_'
-            profile_models[prefix] = (space.build(profile['selected']), source_prepare)
+            profile_models[prefix] = (space.build(profile['selected']), space.prepare)
             if space.arithmetic_contracts is not None:
                 profile_contracts[prefix] = dict(contracts=space.arithmetic_contracts,
                     reviewed_sdk=space.arithmetic_reviewed_sdk)
@@ -86,7 +83,7 @@ def captured_model_candidate_routes(model, *, prepare, output_template, validati
             record['operator_precision_profiles'] = fine_profiles
             for index, profile in enumerate(fine_profiles):
                 prefix = 'operator_'+str(index)+'_'
-                profile_models[prefix] = (fine.build(profile['selected']), source_prepare)
+                profile_models[prefix] = (fine.build(profile['selected']), fine.prepare)
                 if fine.arithmetic_contracts is not None:
                     profile_contracts[prefix] = dict(contracts=fine.arithmetic_contracts,
                         reviewed_sdk=fine.arithmetic_reviewed_sdk)

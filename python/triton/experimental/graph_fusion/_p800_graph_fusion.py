@@ -166,7 +166,7 @@ def fuse_graph(gm):
             subset = {op}
             for parent in op.all_input_nodes:
                 trial = subset | suffixes.get(parent, set())
-                if len(trial) <= 8 and row._leaf_plan(op, trial, _value(op).shape, val.device):
+                if len(trial) <= 8 and row._leaf_plan(op, trial, _value(op).shape, val.device, kind):
                     subset = trial
             suffixes[op] = subset
         suffix = suffixes.get(root)
@@ -179,7 +179,7 @@ def fuse_graph(gm):
                 continue
             if not movable(members, node):
                 continue
-            plan = row._leaf_plan(root, members, val.shape, val.device)
+            plan = row._leaf_plan(root, members, val.shape, val.device, kind)
             if not plan:
                 continue
             remainder = group - members

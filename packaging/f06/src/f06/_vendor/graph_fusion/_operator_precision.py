@@ -161,6 +161,59 @@ def _linear_fake(x, w, b):
     return torch.empty((*x.shape[:-1], w.shape[0]), dtype=x.dtype, device=x.device)
 
 
+def _linear_operands(node):
+    names = ('input', 'weight', 'bias')
+    if (len(node.args) > len(names) or set(node.kwargs) - set(names)
+            or set(node.kwargs).intersection(names[:len(node.args)])):
+        return None
+    bound = dict(zip(names, node.args), **node.kwargs)
+    if 'input' in bound and 'weight' in bound:
+        return bound['input'], bound['weight'], bound.get('bias')
+
+
+def vendor_fp16_linear_sites(gm):
+    from torch.fx.experimental.symbolic_shapes import statically_known_true
+    from ._p800_guard_combinations import has_cuda_autocast
+    from ._p800_inductor_gelu import _on_p800
+
+    vendor = getattr(torch.ops._dynamo_workaround, 'linear', None)
+    if vendor is None or has_cuda_autocast(gm.graph):
+        return
+    devices = {}
+    for node in gm.graph.nodes:
+        if node.op != 'call_function' or node.target not in (vendor, vendor.default, F.linear):
+            continue
+        args = _linear_operands(node)
+        if args is None or args[0] is None or args[1] is None:
+            continue
+        tensors = [_value(arg) for arg in args if arg is not None]
+        if not all(isinstance(t, torch.Tensor) and t.dtype == torch.float16 and t.layout == torch.strided
+                   for t in tensors) or len(tensors) < 2:
+            continue
+        x, w = tensors[:2]
+        if (x.device.type != 'cuda' or any(t.device != x.device for t in tensors)
+                or (torch.is_grad_enabled() and any(t.requires_grad for t in tensors))
+                or not x.ndim or w.ndim != 2 or not statically_known_true(x.shape[-1] == w.shape[1])):
+            continue
+        if len(tensors) == 3 and (tensors[2].ndim != 1 or not statically_known_true(tensors[2].shape[0] == w.shape[0])):
+            continue
+        if x.device not in devices:
+            devices[x.device] = _on_p800(x.device)
+        if devices[x.device]:
+            yield node, args
+
+
+def retain_vendor_fp16_linear(gm):
+    from torch._inductor.lowering import make_fallback
+    sites = list(vendor_fp16_linear_sites(gm))
+    if sites:
+        target = _linear._opoverload
+        make_fallback(target, warn=False)
+        _lower_reviewed(target, _linear)
+        for node, args in sites:
+            node.target, node.args, node.kwargs = target, args, {}
+
+
 @torch.library.custom_op('flagtree_p800::precision_matmul', mutates_args=())
 def _matmul(x: torch.Tensor, y: torch.Tensor, kind: str) -> torch.Tensor:
     return {'mm': torch.mm, 'bmm': torch.bmm, 'matmul': torch.matmul}[kind](x, y)
@@ -263,10 +316,10 @@ ops. Unknown arithmetic is not authorized for FP32 promotion by this pass.
         # must not turn an ordinary FP32 aten.linear into a forced fallback.
         if node.op == 'call_function' and (node.target is _linear._opoverload or
                 str(node.target) in ('_dynamo_workaround.linear', '_dynamo_workaround.linear.default')):
-            bound = dict(zip(('input', 'weight', 'bias'), node.args), **node.kwargs)
-            if len(node.args) <= 3 and not set(bound) - {'input', 'weight', 'bias'} and {'input', 'weight'} <= set(bound):
+            args = _linear_operands(node)
+            if args is not None:
                 node.target = _linear._opoverload
-                node.args = (bound['input'], bound['weight'], bound.get('bias'))
+                node.args = args
                 node.kwargs = {}
                 make_fallback(node.target, warn=False)
                 _lower_reviewed(node.target, _linear)
@@ -351,10 +404,9 @@ ops. Unknown arithmetic is not authorized for FP32 promotion by this pass.
             continue
         if node.op == 'call_function' and (node.target in (F.linear, torch.ops.aten.linear.default)
                 or str(node.target) in ('_dynamo_workaround.linear', '_dynamo_workaround.linear.default')):
-            bound = dict(zip(('input', 'weight', 'bias'), node.args), **node.kwargs)
-            if len(node.args) <= 3 and not set(bound) - {'input', 'weight', 'bias'}:
-                if 'input' in bound and 'weight' in bound:
-                    op, args = _linear, (bound['input'], bound['weight'], bound.get('bias'))
+            operands = _linear_operands(node)
+            if operands is not None:
+                op, args = _linear, operands
         elif node.op == 'call_function' and node.target in mm and len(node.args) == 2 and not node.kwargs:
             op, args = _matmul, (*node.args, mm[node.target])
         elif minmax and minmax[0] is torch.ops.aten.relu.default:

@@ -19,7 +19,7 @@ from torch._inductor.virtualized import V
 from ._model_inductor import _value
 from ._p800_inductor_gelu import _on_p800
 from ._p800_layernorm import toolchain_available
-from ._p800_tile_codegen import row_index, symbol, validate_expression
+from ._p800_tile_codegen import NORM_WIDTHS, fits_norm_inputs, fits_softmax, row_index, symbol, validate_expression
 
 _PRIMITIVES = {fn: name for name, funcs in {
     'add': (operator.add, torch.add, torch.ops.aten.add.Tensor, torch.ops.aten.add.Scalar),
@@ -94,10 +94,9 @@ def _program(root, members, opcode=None):
     return steps, leaves
 
 
-def _leaf_plan(root, members, shape, device):
+def _leaf_plan(root, members, shape, device, kind):
     steps, leaves = _program(root, members)
-    padded = (shape[-1]+15)//16*16
-    if len(leaves) > 4 or padded*len(leaves)*4 > 6144:
+    if len(leaves) > 4 or (kind == 'softmax' and not fits_softmax(shape[-1], len(leaves))):
         return None
     sizes = []
     for leaf in leaves:
@@ -110,6 +109,8 @@ def _leaf_plan(root, members, shape, device):
             return None
         sizes.append(list(v.shape))
     if not sizes or tuple(torch.broadcast_shapes(*sizes)) != tuple(shape):
+        return None
+    if kind == 'layernorm' and not fits_norm_inputs(shape[-1], sizes):
         return None
     return steps, leaves, sizes
 
@@ -138,7 +139,7 @@ def _anchor(n, kind):
         args = dict(zip(('x','dim','revision'), n.args), **n.kwargs)
         x = args['x']
         v = _metadata(x)
-        if v is not None and args['dim'] in (-1, v.ndim-1) and 2 <= v.shape[-1] <= 256:
+        if v is not None and args['dim'] in (-1, v.ndim-1) and fits_softmax(v.shape[-1], 1):
             return x, None, None, 0.
     else:
         packet = getattr(torch.ops.flagtree_p800, 'vendor_layernorm', None)
@@ -152,7 +153,7 @@ def _anchor(n, kind):
         else:
             return None
         v = _metadata(x)
-        if (v is not None and tuple(shape) == (v.shape[-1],) and v.shape[-1] in range(64,769,64)
+        if (v is not None and tuple(shape) == (v.shape[-1],) and v.shape[-1] in NORM_WIDTHS
                 and type(eps) in (int,float) and math.isfinite(eps)
                 and all(_metadata(a) is not None and _value(a).device == v.device
                         and tuple(_value(a).shape) == tuple(shape) for a in (w,b) if a is not None)):
@@ -178,7 +179,7 @@ def _plans(gm, kind):
         if any(position[u] < position[anchor] for u in outside):
             continue
         members = {root}
-        plan = _leaf_plan(root, members, v.shape, v.device)
+        plan = _leaf_plan(root, members, v.shape, v.device, kind)
         if not plan:
             continue
         # Walk backwards. A second use within the region is legal. Cut the
@@ -195,7 +196,7 @@ def _plans(gm, kind):
                     continue
                 if _metadata(producer) is None:
                     continue
-                trial = _leaf_plan(root, members | {producer}, v.shape, v.device)
+                trial = _leaf_plan(root, members | {producer}, v.shape, v.device, kind)
                 if trial:
                     members.add(producer)
                     plan = trial

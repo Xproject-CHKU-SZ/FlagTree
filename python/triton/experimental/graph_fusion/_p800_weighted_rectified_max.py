@@ -66,6 +66,8 @@ register_lowering(pool_op, type_promotion_kind=None)(fallback_handler(pool_op, a
 
 def has_weighted_rectified_log_max(gm):
     """Check common Dynamo spellings before constructing a candidate AOT graph."""
+    from ._p800_strided_max import _wide_strided_axis
+
     def value(node):
         return node.meta.get('example_value', node.meta.get('val')) if isinstance(node, torch.fx.Node) else None
 
@@ -76,7 +78,7 @@ def has_weighted_rectified_log_max(gm):
     aten = torch.ops.aten
     for reduction in gm.graph.nodes:
         if (reduction.op not in ('call_function', 'call_method') or reduction.target not in ('max', torch.max, aten.max.dim)
-                or not reduction.args or not reduction.users
+                or not reduction.args or not reduction.users or 'out' in reduction.kwargs
                 or any(user.target is not operator.getitem or user.args != (reduction, 0) for user in reduction.users)):
             continue
         log = reduction.args[0]
@@ -89,17 +91,44 @@ def has_weighted_rectified_log_max(gm):
         if not private(product, ('mul', operator.mul, torch.mul, aten.mul.Tensor)) or len(product.args) != 2:
             continue
         dim = reduction.args[1] if len(reduction.args) > 1 else reduction.kwargs.get('dim')
+        keep = reduction.args[2] if len(reduction.args) > 2 else reduction.kwargs.get('keepdim', False)
+        if type(keep) is not bool:
+            continue
         a, b = (value(n) for n in product.args)
-        if _legal(a, b, dim) or _legal(b, a, dim):
+        # The dense product has the data operand's shape. If it cannot enter
+        # strided routing the subsequent rewrite would compile another baseline.
+        if any(_legal(x, w, dim) and _wide_strided_axis(x, dim) for x, w in ((a, b), (b, a))):
             return True
     return False
 
 
-def optimize_weighted_rectified_log_max(gm):
+def _fold_pool_consumer(gm, pooled):
+    """Extend this candidate only through a private, proven identity."""
+    from ._p800_storage_contract import storage_policy
+    from ._scalar_projection import fold_scalar_projections
+
+    if len(pooled.users) != 1 or storage_policy() not in ('both', 'overwrite'):
+        return 0
+    consumer, = pooled.users
+    # Unlike the global cover, this pass can run without a graph-wide purity
+    # check. A shared constant could have been modified through another use.
+    constants = [arg for arg in consumer.all_input_nodes if arg is not pooled]
+    if not constants or any(arg.target != torch.ops.aten.full.default or len(arg.users) != 1 for arg in constants):
+        return 0
+    if not fold_scalar_projections(gm, candidates=(consumer,)):
+        return 0
+    for arg in constants:
+        if not arg.users:
+            gm.graph.erase_node(arg)
+    return 1
+
+
+def optimize_weighted_rectified_log_max(gm, *, audit=None):
     from . import _p800_strided_max as routing
 
     graph = gm.graph
     rewritten = 0
+    folded = 0
     for reduction in list(graph.nodes):
         if reduction.target != routing._reductions[torch.ops.aten.max.dim]:
             continue
@@ -137,7 +166,10 @@ def optimize_weighted_rectified_log_max(gm):
         graph.erase_node(reduction)
         for node in chain:
             graph.erase_node(node)
+        folded += _fold_pool_consumer(gm, pooled)
         rewritten += 1
+    if audit is not None:
+        audit['weighted_max_scalar_projections'] = folded
     if rewritten:
         graph.lint()
         gm.recompile()

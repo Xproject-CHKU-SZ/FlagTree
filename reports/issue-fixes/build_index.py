@@ -6,10 +6,14 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from scripts.log_archive import LogPath
+
 OUT = Path(__file__).resolve().parent
 ARCHIVE = ROOT / 'work/2026-11-13/flagtree-101-review'
 OLD = ROOT / 'work/2026-11-12/f06-issue-pr-review'
@@ -35,6 +39,8 @@ group_names = {'flagtree':'FlagTree 源码', 'xpu-packages':'XPU 工具包与预
 def ref(label, path):
     path = Path(path)
     if not path.is_absolute(): path = ROOT / path
+    # Emit a clickable physical link while preserving the original record key.
+    path = LogPath(path).physical()
     assert path.exists(), path
     return {'label':label,'path':str(path.resolve())}
 

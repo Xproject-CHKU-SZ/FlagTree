@@ -5,36 +5,20 @@ replacing an unsupported region with a kernel that computes something else:
 the reduction must be the region output, on the last axis, and it must fold
 exactly the supported inputs.
 """
-import importlib.util
-import pathlib
-import sys
 import unittest
 
-try:
-    import torch
-except ImportError:  # pragma: no cover - the device environment has torch
-    torch = None
-
-_HERE = pathlib.Path(__file__).resolve().parents[3] / "triton" / "experimental" / "graph_fusion"
-
-
-def _load(name):
-    path = _HERE / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"_p800_match_{name}", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+from test_graph_fusion_static import InferenceCPUTestBase, torch, _load_module
 
 
 @unittest.skipIf(torch is None, "torch is required")
-class P800MatchGuardTests(unittest.TestCase):
+class P800MatchGuardTests(InferenceCPUTestBase):
 
     @classmethod
     def setUpClass(cls):
-        cls.reduce = _load("_p800_reduce")
-        cls.dsa = _load("_p800_dsa")
-        cls.flat = _load("_p800_flat")
+        super().setUpClass()
+        cls.reduce = _load_module("_p800_reduce")
+        cls.dsa = _load_module("_p800_dsa")
+        cls.flat = _load_module("_p800_flat")
 
     def _gm(self, build):
         graph = torch.fx.Graph()

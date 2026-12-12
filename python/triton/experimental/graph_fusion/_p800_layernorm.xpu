@@ -660,23 +660,32 @@ extern "C" __device__ void kl3_packed_bf16_norm_2048(const _global_ptr_ int16_t 
     }
 }
 
-template<class IO, int Affine>
+template<class IO, int Affine, int Parts = 1>
 static __device__ inline void finish_model_row(float *tile, _global_ptr_ IO *out,
         const _shared_ptr_ float *w, const _shared_ptr_ float *s, int n, float eps) {
     #pragma clang fp contract(off)
-    const int segment = 768;
-    const int pieces = (n + segment - 1) / segment;
-    float sum=0.f,squares=0.f;
-    for (int k=0;k<pieces;++k) {
-        int start=(segment==256 ? k : pieces-1-k)*segment;
-        int count=n-start<segment ? n-start : segment;
-        Moments p=moments<ResidualInput>(tile+start,w+start,count);
-        sum+=p.sum;squares+=p.squares;
+    // Match KL3's FP32 partial sums before subtracting mean squared. Four
+    // partials share 64-column blocks evenly, with extra blocks at the front.
+    float sum = 0.f, squares = 0.f;
+    int start = 0;
+    for (int k = 0; k < Parts; ++k) {
+        int count = n;
+        if (Parts == 4) {
+            int blocks = n / 64;
+            count = 64 * (blocks / 4 + (k < blocks % 4));
+        } else if (Parts == 2) {
+            count = k == 0 ? 768 : n - 768;
+        }
+        Moments p = moments<ResidualInput>(tile + start, w + start, count);
+        sum += p.sum;
+        squares += p.squares;
+        start += count;
     }
-    // The wrapper admits the vendor's dense row path: N <= 768 aligned
-    // to 64. Match its two div.f.rn instructions; a rounded reciprocal
-    // changes variance when a large mean cancels the second moment.
-    float mean=sum/n,second=squares/n;
+    // The single-part kernel divides directly. Wide rows multiply both
+    // moments by the same rounded FP32 reciprocal.
+    float scale = 1.f / n;
+    float mean = Parts == 1 ? sum / n : sum * scale;
+    float second = Parts == 1 ? squares / n : squares * scale;
     float inv=1.f/__builtin_sqrtf((second-mean*mean)+eps);
     mfence_lm();
     normalize_output<float, Affine, Affine == ScaleAndShift && sizeof(IO) == sizeof(float)>(

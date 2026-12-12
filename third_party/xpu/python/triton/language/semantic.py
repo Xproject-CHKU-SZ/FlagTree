@@ -1,4 +1,5 @@
 from __future__ import annotations  # remove after python 3.11
+import math
 import os
 import warnings
 
@@ -484,6 +485,15 @@ class TritonSemantic(Generic[TensorTy]):
         input_sca_ty = input.type.scalar
         if input_sca_ty.is_ptr():
             raise ValueError("wrong type argument to unary minus (" + input_sca_ty.__repr__() + ")")
+        if getattr(self.builder.options, "arch", None) == 3 and input_sca_ty.name in ("fp16", "bf16", "fp32"):
+            # Cluster subtraction from -0 preserves both signs of zero. The
+            # SDNN subtract unit normalizes zero, so use a signed multiply.
+            opts = self.builder.options
+            if opts.is_sdnn or getattr(opts, "resource_kind", None) == "sdnn":
+                work_ty = tl.float32 if input_sca_ty == tl.bfloat16 else input_sca_ty
+                negated = self.mul(self.cast(input, work_ty), self.scalar_constant(-1., work_ty), True)
+                return self.cast(negated, input_sca_ty)
+            return self.sub(self.scalar_constant(-0., input_sca_ty), input, True)
         _0 = self.tensor(self.builder.get_null_value(input_sca_ty.to_ir(self.builder)), input_sca_ty)
         return self.sub(_0, input, True)
 
@@ -610,7 +620,11 @@ class TritonSemantic(Generic[TensorTy]):
         # scalar
         if dtype is None:
             raise ValueError("dtype must be specified when value is not a tensor")
-        if value == 0:
+        # The generic null builder emits +0. Preserve the sign of an explicit
+        # floating-point -0 where a typed constant builder exists.
+        negative_zero = (isinstance(value, float) and value == 0 and math.copysign(1., value) < 0
+                         and dtype.name in ("fp16", "bf16", "fp32", "fp64"))
+        if value == 0 and not negative_zero:
             value = self.builder.get_null_value(dtype.to_ir(self.builder))
         else:
             get_value_fn = getattr(self.builder, f"get_{dtype.name}")

@@ -1,0 +1,124 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>U19 · Sigmoid 默认优化与回退</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f5;color:#142f40;font:16px/1.72 "Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}header{background:#103549;color:white;padding:30px 0 25px}header div,main,nav>div{width:min(1150px,94%);margin:auto}h1,h2,h3,p{margin:0 0 14px}h1{font-size:clamp(26px,4vw,40px);line-height:1.35}h2{font-size:24px;line-height:1.45}h3{font-size:19px;margin-top:22px}header p{margin:0;max-width:1000px}header small{display:block;letter-spacing:1px;font-weight:bold;color:#a4e6d9;margin-bottom:10px}nav{background:white;box-shadow:0 2px 12px #18334213}nav div{display:flex;gap:8px 22px;align-items:center;flex-wrap:wrap;padding:12px 4px}a{color:#095d8b;text-decoration:underline;text-decoration-color:#a3c2d2;text-underline-offset:4px}a:hover,a:focus{color:#007766}nav a{font-size:15px;font-weight:bold;text-decoration:none}section,figure{background:#fff;padding:25px 30px;margin:19px 0;border-radius:14px;box-shadow:0 2px 12px #18334208}figure{padding:10px}figure img{width:100%;display:block}section:target{outline:2px solid #72bbb4}b,strong{color:#045d57}div.scroll{overflow-x:auto;margin:12px 0 18px}table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:left;vertical-align:top;padding:10px 13px;border-bottom:1px solid #dce6ea}td:first-child,th{font-weight:bold}th{color:#244c60;background:#e8f0f4;white-space:nowrap}tr.hit td{background:#e4f5f1;color:#025c52;font-weight:bold}tr:hover td{background:#f0f7fa}#stock table,#control table{min-width:760px}#pc table,#chain table{min-width:690px}#proof table{min-width:580px}.note{background:#ecf7f4;border-left:4px solid #067b70;border-radius:4px;padding:12px 18px}pre,code{font:14px/1.7 "SFMono-Regular",Consolas,monospace}pre{background:#102e40;color:#e5fcfc;overflow-x:auto;padding:14px;border-radius:6px}details{margin:14px 0}summary{cursor:pointer;color:#21506a;font-weight:bold}summary:hover{text-decoration:underline}#proof td{font-size:14px}#proof a{display:inline-block;margin:2px 0}footer{text-align:center;padding:10px 0 30px}section>:last-child{margin-bottom:0}
+@media(max-width:720px){body{font-size:15px}section{padding:17px}h2{font-size:20px}figure{padding:3px}nav div{gap:6px 14px}td,th{padding:9px}nav a{font-size:14px}}
+@media print{body{background:#fff;font-size:12px}section{padding:4px;box-shadow:none}table,td,th{font-size:11px;padding:4px}div.scroll{overflow:visible}th{white-space:normal}nav,footer{display:none}figure{break-inside:avoid}h2,h3{break-after:avoid}}
+
+.warn{border-left:4px solid #b97124;background:#fff3de;padding:12px 17px;color:#76431a}
+td,th{white-space:nowrap}#proof td{white-space:normal;min-width:85px}#proof td:first-child{min-width:130px}
+</style><header><div><small>U19　 /　 FLAGTREE-OFFICIAL　 /　 c85deb785　 /　 2026-12-12</small><h1>Sigmoid 默认优化与回退</h1><p>本地对连续 FP32 sigmoid 和 SiLU 默认启用。原始 419 万元素用例含 JIT 调用，从 91.21 降至 65.49 µs，耗时减少 28.2%，同轮 eager 为 60.15 µs。双缓冲每次预读一块，每核 256 或 512 个数，保留小网格和尾块回退。预编译连发均摊 76.84→50.89 µs。纯事件也能重现设备同步等待，底层原因待查。</p></div></header>
+<nav><div><a href="审核.html#U19">← 审核表</a><a href="#compare">原例</a><a href="#grid">策略</a><a href="#perf">性能</a><a href="#check">正确性</a><a href="#stress">同步等待</a><a href="#proof">补丁与回执</a></div></nav><main>
+<figure><a href="U19-default.svg"><img src="U19-default.svg" width="1120" style="height:auto" alt="双缓冲流程和当前实测"></a></figure>
+<section id="compare"><h2>01　按原始问题复测</h2>
+<p><a href="U19-JIT.html">后续定位 · JIT 为什么仍慢于 eager</a></p>
+<p class="">在 P800 上使用同一份 U19 输入、核函数和计时脚本。每轮先预热，再交替运行 16 对。表中取五轮中位数的中位数，包含 JIT 缓存查找和发射。三份构建的原例最大绝对误差均为 0。</p>
+<div class="scroll"><table><thead><tr><th>构建</th><th>原例 µs</th><th>同轮 eager µs</th><th>主机计时开启 µs</th><th>主机计时关闭 µs</th></tr></thead><tbody>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19jitStock/data.json">原生 c85deb785</a></td><td>91.212</td><td>59.991</td><td>—</td><td>92.811</td></tr>
+<tr class="hit"><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19jitAuto/data.json">官方源码加通用补丁</a></td><td>65.486</td><td>60.146</td><td>76.463</td><td>102.441</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19jitLoc/data.json">当前工作区加通用补丁</a></td><td>64.205</td><td>58.512</td><td>76.113</td><td>102.700</td></tr>
+</tbody></table></div>
+<p class="">主机对照采用 101 组随机交错、每次调用后同步。原例与主机结果分列。预编译句柄的单次设备计时为 86.518 → 60.881 µs，同轮预分配 eager 为 62.603 µs。保留 JIT 调用时仍有差距，尚未拆分全部 Python 与驱动开销。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/inputs/U19/case.py">原始探针</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/jit_check.py">复跑脚本</a> · <a href="U19.html">首轮机器码</a> · <a href="U19-tune.html">首版分块与段数</a></p>
+</section>
+<section id="grid"><h2>02　慢在哪里，为什么选双缓冲</h2>
+<p class="">原始 BLOCK 为 8192，每个程序分给 64 个核，每核只有 128 个 FP32 值。读取 512 B 后立即等待。原向量调用先把输入落到本地临时区，再把计算结果装回向量。每组 16 个数引入两次本地栅栏。原循环的 19 次本地栅栏中有 16 次来自这些转换。</p>
+<p class="">通用优化先在 TTIR 核对程序编号、连续地址、读写掩码、类型和算式。LoopGrid 保留旧循环，按运行时长度、网格与指针范围分流。新循环直接在本地缓冲上展开 16 路浮点计算，保留 exp.f.rn 与 div.f.rn。读下块时计算当前块，写回完成才复用该槽。</p>
+<div class="scroll"><table><thead><tr><th>实发二进制</th><th>关键位置</th><th>作用</th></tr></thead><tbody>
+<tr><td>原始 sigmoid</td><td>0x150 → 0xCC4</td><td>读后等待，128 个数后写回</td></tr>
+<tr><td>双缓冲入口</td><td>0x204 → 0x208</td><td>首块读入后等待</td></tr>
+<tr><td>稳定迭代</td><td>0x258 → 0x3EC</td><td>预读下一块，内层 16 次 exp、16 次 div，无本地栅栏</td></tr>
+<tr><td>回写与切换</td><td>0x420 → 0x43C → 0x444</td><td>等待、写回、确认再切换</td></tr>
+<tr><td>保留的原循环</td><td>0x4CC → 0x1050</td><td>条件不满足时回退</td></tr>
+</tbody></table></div>
+<p class="">快路径和回退共存。最终镜像包含原循环和末块处理，不能把全镜像的静态栅栏条数直接当作热循环的执行次数。原例栈帧由 1600 B 增至 5760 B，实测 12 份样例的最大栈帧为 6144 B。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19probe0c/base.ll">原始 LLVM</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19probe0c/default.ll">优化 LLVM</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19probe0c/default.s">优化汇编</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u19probe0c-base.dis">原始反汇编</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u19probe0c-default.dis">优化反汇编</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19probe0c/default.xpubin">实际二进制</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u19probe0c-isa.json">机器码核对</a></p>
+<h3>段数实验</h3>
+<div class="scroll"><table><thead><tr><th>实际缓冲数</th><th>每核元素</th><th>预读块数</th><th>单次 µs</th><th>连发均摊 µs</th></tr></thead><tbody>
+<tr><td>1</td><td>512</td><td>0</td><td>64.862</td><td>57.102</td></tr>
+<tr><td>2</td><td>256</td><td>1</td><td>60.619</td><td>52.853</td></tr>
+<tr class="hit"><td>2</td><td>512</td><td>1</td><td>58.361</td><td>50.433</td></tr>
+<tr><td>3</td><td>512</td><td>1</td><td>58.458</td><td>50.569</td></tr>
+<tr><td>3</td><td>512</td><td>2</td><td>58.869</td><td>50.982</td></tr>
+<tr><td>4</td><td>256</td><td>3</td><td>60.554</td><td>52.767</td></tr>
+</tbody></table></div>
+<p class="">以上为初版独立变量实验。原生 num_stages 单独从 1 调至 4，所测同一缓冲配置的二进制相同。实际增加到三缓冲后，栈帧升到 7808 B，未观察到稳定收益。四缓冲需缩到 256 个数。最终版本保留两槽，各 2048 B，最多只有一次未完成的预读。</p>
+<h3>选择与边界</h3>
+<p class="">适用 KL3 的 64 核一维连续 FP32，每程序 BLOCK 是 1024 至 65536 的二次幂。识别 tl.sigmoid、等价倒数和 x 乘 sigmoid 的两种顺序。支持输入输出参数互换，及读写同用 i &lt; n 的有界形式。保持 x / (1 + exp(-x)) 的原有舍入顺序。</p>
+<p class="">每核优先选 512 个数。若不足两个完整的宽块调度轮次，则回退。仅能凑齐 256 宽块时选 256。六轮以内若最后一轮活跃簇不超过一半，也选 256 以减少空闲。12 簇测试中，宽块路径的起点是 786432 个数。该规则根据网格计算，不读取模型名或具体输入值。</p>
+<p class="">掩码截断、非整块、指针重叠、多维网格、非连续地址、显式缓冲限制及不匹配算式使用原路径。SDNN 和 TLE 不参与。本地已有 DMA 调度只在默认模式下允许进入新路径，已排好的流水不会被再次调度。</p>
+</section>
+<section id="perf"><h2>03　分别检查核时间和主机时间</h2>
+<div class="scroll"><table><thead><tr><th>4,194,304 个数</th><th>原路径 µs</th><th>新路径 µs</th><th>减少</th><th>51 对中更快</th></tr></thead><tbody>
+<tr class="hit"><td>sigmoid</td><td>76.844</td><td>50.891</td><td>33.8%</td><td>51</td></tr>
+<tr><td>带掩码 sigmoid</td><td>98.467</td><td>51.090</td><td>48.1%</td><td>51</td></tr>
+<tr><td>SiLU</td><td>75.121</td><td>61.207</td><td>18.5%</td><td>51</td></tr>
+<tr><td>带掩码 SiLU</td><td>99.447</td><td>61.371</td><td>38.3%</td><td>51</td></tr>
+</tbody></table></div>
+<p class="">表中每组连续调用 8 次，使用预编译句柄，记录事件总时间后除以 8。首轮同卡 eager_out 为 50.844 µs，手调 BLOCK 32768 和 2048 B 为 58.701 µs。设备事件和主机墙钟分别复测，同一轮次的对照参与配对。</p>
+<div class="scroll"><table><thead><tr><th>预编译均摊</th><th>原路径 µs</th><th>新路径 µs</th><th>eager_out µs</th><th>最小收益</th><th>最大回退开销</th></tr></thead><tbody>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19perfD1/data.json">官方补丁，事件 1</a></td><td>76.844</td><td>50.891</td><td>50.844</td><td>6.0%</td><td>1.9%</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19perfD2/data.json">官方补丁，事件 2</a></td><td>75.521</td><td>50.280</td><td>50.134</td><td>5.7%</td><td>2.0%</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19perfH0/data.json">官方补丁，主机</a></td><td>77.029</td><td>51.108</td><td>50.720</td><td>5.3%</td><td>1.9%</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19loc5perf/data.json">工作区，主机</a></td><td>76.885</td><td>50.907</td><td>50.218</td><td>6.3%</td><td>2.8%</td></tr>
+</tbody></table></div>
+<p class="">每轮测试 19 种长度，4194304 个数时取 51 组，其余取 31 组。最小收益来自 15 种满足条件的长度和 4 种表达式，最大回退开销来自其余 4 种长度。两次设备计时中的第二次排除了 2 组包含越界时间的配对并重新补齐。</p>
+<p class="">官方补丁另测 7 种 BLOCK、1048576 和 4194304 两种长度、4 种表达式、单发和 8 次连发。每项为 21 对主机计时，全部 112 项中位数改善，幅度 7.3% 至 81.9%。</p>
+<p class="">工作区补丁另测 7 种 BLOCK、1048576 和 4194304 两种长度、4 种表达式、单发和 8 次连发。每项为 21 对主机计时，全部 112 项中位数改善，幅度 6.8% 至 80.8%。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19blocksSig/data.json">官方分块原始值</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19blocksLoc/data.json">工作区分块原始值</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/default-verified.json">逐对核验结果</a></p>
+</section>
+<section id="check"><h2>04　正确性与回退验证</h2>
+<p class="">同一 FP32 输入，分别与 P800 上关闭优化的结果和设备 eager 的 sigmoid、x 乘 sigmoid 比较。两台卡各 104 组、132448318 个有效元素，三方输出 SHA-256 逐组相同。覆盖 7 种 BLOCK、特殊浮点值、非整尾块、6 组原地、12 组偏移地址，输入和输出保护区无异常。</p>
+<p class="">第一台卡在 82 组后因测试断言中断。长度 1 被前端特化，动态掩码消失，正确行为是回退。修正后单独补完 22 组。第二台完整重跑全部 104 组。更早一次探针把带掩码 SiLU 与 sigmoid 比较，修正参考值后的 12 组对照在两个构建都通过。旧失败不计作通过。</p>
+<p class="">每个构建各完成 54 项 LLVM 选择核对，另有 2 个直接传入半精度的样例在前端按预期拒绝。开关、流水和显式选项分别通过 18 和 24 项编译检查。官方补丁在两台卡各通过 43 项 pytest，工作区也通过 43 项。范围止于算子和编译测试，未改整模成绩。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19checkA/run.log.zst">82 组及断言</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19checkTail/data.json">补测 22 组</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19checkB/data.json">完整 104 组</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19probe0b/data.json">旧参考值错误</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19probe0c/data.json">修正后选择检查</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/sig3-checked-plans.json">官方识别</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/loc5-checked-plans.json">工作区识别</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/test_dense_activation.py">回归脚本</a></p>
+</section>
+<section id="stress"><h2>05　把同步等待与计算拆开验证</h2>
+<p class="">初版三次混跑缺少完整回执。补上逐阶段记录后，初版第 24989 组、通用候选第 59344 组都在结束事件已返回后停在 torch.cuda.synchronize。初版四个候选分别逐次同步 40960 次，均完成。最后打印的核名只能定位等待位置。</p>
+<p class="warn">最小对照没有调用 Triton 或任何计算核，只记录一对 torch 事件并做设备同步。第 10303、14663 组分别报告 104358728、−104358840 ms，主机只经过 0.029617、0.033506 ms。第 18595 组停在同一同步调用直到超时。同卡去掉事件后 180000 次同步完成，另一台卡也完成 180000 次。</p>
+<p class="">因此无需新流水即可触发等待。该证据不能确定每次超时都由相同原因导致，尚未定位到运行时内部。无效读数沿用 F41 记录。测试侧核对主机时间并剔除整组异常配对，生产代码不添加计时、超时重试或事件。</p>
+<div class="scroll"><table><thead><tr><th>长跑场景</th><th>设备事件</th><th>分组数</th><th>调用数</th><th>结果</th></tr></thead><tbody>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19stock0/receipt.json">旧对照，原生两份二进制</a></td><td>有</td><td>61,824</td><td>278,208</td><td>完成</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19noev/receipt.json">旧候选混合</a></td><td>无</td><td>57,960</td><td>260,820</td><td>完成</td></tr>
+<tr class="hit"><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19autoNoEv/receipt.json">新路径，复用原顺序</a></td><td>无</td><td>100,464</td><td>452,088</td><td>完成</td></tr>
+<tr class="hit"><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19auto3b/receipt.json">另一台，混合开关</a></td><td>无</td><td>92,736</td><td>417,312</td><td>完成</td></tr>
+<tr class="hit"><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19autoLoc/receipt.json">工作区，混合开关</a></td><td>无</td><td>77,280</td><td>347,760</td><td>完成</td></tr>
+</tbody></table></div>
+<p class="">新路径第一轮无事件长跑使用与超时轮一致的 27 份二进制、随机顺序、单发和 8 次连发计划。三轮无事件共 1217160 次调用，含 eager 和显式关闭的对照。每轮核对全部缓冲的输出及两侧保护区。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19diagB/run.log.zst">旧候选等待</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19autoA/run.log.zst">通用候选等待</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19ev0/event_control.py">纯事件脚本</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19ev0/data.json">纯事件异常</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19ev0/run.log.zst">纯事件等待栈</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sync0/data.json">无事件复测</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19unit3/data.json">逐次同步</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19autoNoEv/data.json">混跑对照</a></p>
+</section>
+<section id="proof"><h2>06　审核、回退和运行版本</h2>
+<p class="">当前工作区源码默认开启。要关闭单次编译的选择，可传 dense_activation=False。要按进程关闭，在导入 Triton 前设置 TRITONXPU_DENSE_ACTIVATION=0。保留原始 JIT 缓存与持久缓存的选项区分。</p>
+<p class="">官方对照来自未改动的 c85deb785，通用补丁为单独增量。工作区版本取自 feaf3f969 叠加原有未提交改动，按文件哈希核对。两份补丁分别对应这两棵源码，均含回归用例。首版 U19-sigmoid-grid.patch 仅作历史对照。未修改官方检出、安装包或设备全局环境。使用新源码需要重建 XPU 编译器和设备库。</p>
+<p class="">工作区已有的 SDNN 二进制引用旧的 ValueRange&amp; 接口，未改动的工作区基线也有两个未解析符号。工作区隔离包另链接两个兼容重载，独立保留适配源码。原生官方对照与官方补丁均无此适配。本轮没有验证 SDNN 路径。工作区运行回执中的 revision 字段沿用基础运行目录的官方哈希，实际编译器以 modules、工作区源码清单和 loc5 构建记录为准。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/U19-default.patch">官方提交增量</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/U19-workspace.patch">当前工作区增量</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/default-verified.json">校验结果</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/default-sources.json">源码 SHA-256</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/enable-checked.log.zst">实测版本与写入检查</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/workspace_sdnn_compat.cpp">隔离包接口适配</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/build-loc5.log.zst">工作区构建</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19locprobe/run.log.zst">原接口错误</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/default_eval.py">签名核对脚本</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/metrics.json">原生数据</a></p>
+<div class="scroll"><table><thead><tr><th>回执</th><th>构建</th><th>卡号</th><th>进程结果</th><th>用时 s</th></tr></thead><tbody>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19probe0c/receipt.json">u19probe0c</a></td><td>sig3</td><td>4</td><td>完成</td><td>11.805</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19loc5probe/receipt.json">u19loc5probe</a></td><td>loc5</td><td>4</td><td>完成</td><td>12.175</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19perfD1/receipt.json">u19perfD1</a></td><td>sig3</td><td>4</td><td>完成</td><td>15.445</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19perfD2/receipt.json">u19perfD2</a></td><td>sig3</td><td>4</td><td>完成</td><td>14.067</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19perfH0/receipt.json">u19perfH0</a></td><td>sig3</td><td>4</td><td>完成</td><td>14.095</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19loc5perf/receipt.json">u19loc5perf</a></td><td>loc5</td><td>4</td><td>完成</td><td>14.177</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19diagB/receipt.json">u19diagB</a></td><td>sig2</td><td>6</td><td>超时</td><td>73.177</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19autoA/receipt.json">u19autoA</a></td><td>sig3</td><td>4</td><td>超时</td><td>147.542</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19ev0/receipt.json">u19ev0</a></td><td>原生</td><td>4</td><td>超时</td><td>65.237</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19stock0/receipt.json">u19stock0</a></td><td>sig2</td><td>4</td><td>完成</td><td>31.687</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19noev/receipt.json">u19noev</a></td><td>sig2</td><td>6</td><td>完成</td><td>24.229</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19autoNoEv/receipt.json">u19autoNoEv</a></td><td>sig3</td><td>4</td><td>完成</td><td>50.71</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19auto3b/receipt.json">u19auto3b</a></td><td>sig3</td><td>6</td><td>完成</td><td>54.077</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19unit3/receipt.json">u19unit3</a></td><td>sig2</td><td>6</td><td>完成</td><td>15.812</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19checkA/receipt.json">u19checkA</a></td><td>sig3</td><td>4</td><td>测试断言</td><td>75.852</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19checkTail/receipt.json">u19checkTail</a></td><td>sig3</td><td>4</td><td>完成</td><td>25.942</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19checkB/receipt.json">u19checkB</a></td><td>sig3</td><td>6</td><td>完成</td><td>98.225</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19syncOnly/receipt.json">u19syncOnly</a></td><td>原生</td><td>6</td><td>完成</td><td>2.59</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sync0/receipt.json">u19sync0</a></td><td>原生</td><td>4</td><td>完成</td><td>2.621</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pytest3/receipt.json">u19pytest3</a></td><td>sig3</td><td>4</td><td>完成</td><td>30.173</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pytest3b/receipt.json">u19pytest3b</a></td><td>sig3</td><td>6</td><td>完成</td><td>30.289</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pytest5/receipt.json">u19pytest5</a></td><td>loc5</td><td>4</td><td>完成</td><td>30.716</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19jitStock/receipt.json">u19jitStock</a></td><td>原生</td><td>4</td><td>完成</td><td>3.831</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19jitAuto/receipt.json">u19jitAuto</a></td><td>sig3</td><td>4</td><td>完成</td><td>4.334</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19jitLoc/receipt.json">u19jitLoc</a></td><td>loc5</td><td>4</td><td>完成</td><td>4.365</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19blocksSig/receipt.json">u19blocksSig</a></td><td>sig3</td><td>6</td><td>完成</td><td>31.324</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19blocksLoc/receipt.json">u19blocksLoc</a></td><td>loc5</td><td>4</td><td>完成</td><td>32.476</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19autoLoc/receipt.json">u19autoLoc</a></td><td>loc5</td><td>4</td><td>完成</td><td>46.793</td></tr>
+</tbody></table></div>
+</section></main></html>

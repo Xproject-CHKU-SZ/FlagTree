@@ -179,11 +179,11 @@ def _fresh_result(node):
                    for arg in node.all_input_nodes)
 
 
-def fold_scalar_projections(gm, *, device_type='cuda'):
+def fold_scalar_projections(gm, *, device_type='cuda', candidates=None):
     from torch._inductor.lowering import lowerings
 
     changed = 0
-    for node in list(gm.graph.nodes):
+    for node in list(gm.graph.nodes if candidates is None else candidates):
         if (node.op != 'call_function' or node.kwargs or not node.users
                 or torch.Tag.pointwise not in getattr(node.target, 'tags', ())
                 or node.target not in lowerings or node.target._schema.name.split('::')[0] not in ('aten', 'prims')

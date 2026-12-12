@@ -1,0 +1,1361 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>U38 至 U42 原生验证及发射覆盖</title><style>*{box-sizing:border-box}body{margin:0;background:#eef3f6;color:#163247;font:16px/1.75 "Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+main{margin:auto;background:white;max-width:1180px;padding:22px 36px 58px}h1,h2,h3{line-height:1.38}h2{border-top:2px solid #dce8ed;padding-top:28px;margin-top:40px}h3{margin-top:30px}a{color:#006959;text-underline-offset:4px}strong{color:#085e54}img{max-width:100%;height:auto}p{overflow-wrap:anywhere}pre,.scroll{max-width:100%;overflow:auto}pre,code{background:#eff5f7}pre{padding:18px}table{border-collapse:collapse;min-width:100%;font-size:14px}td,th{padding:10px 14px;border-bottom:1px solid #e4edf1;text-align:left}th{background:#12334a;color:white;white-space:nowrap}tr:nth-child(even){background:#f2f7f8}td:first-child{white-space:nowrap}p:first-child{font-size:14px}@media(max-width:680px){main{padding:12px 16px}body{font-size:15px}h1{font-size:25px}h2{font-size:21px}}</style><main><p><a href="%E5%AE%A1%E6%A0%B8.html#U19">审核表</a>  ·  <a href="U33-default.html">U33 至 U37</a>  ·  <a href="U19-JIT.html">JIT 分解</a>  ·  <a href="U19-default.html">设备码与分块</a>  ·  <a href="U38-U42.md">Markdown</a></p>
+<h1>发射路径与原生编译的覆盖复核</h1>
+<p>2026-12-12　·　P800 KL3　·　U38 至 U42　·　原生 FlagTree 对照</p>
+<p><strong>本地已默认启用通过验证的改动。</strong> 本地续验已覆盖直接描述符及尾块、常用浮点取负的零符号、SDNN BF16 常量、嵌套操作数与 BF16 微小字面量。极端位型和未测场景仍保留。 含 JIT 的 Sigmoid 热调用仍慢于设备 eager。</p>
+<p><a href="U38-U42.svg"><img src="U38-U42.svg" alt="官方版验证范围及与 eager 的差距" /></a></p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U19-U42-default.patch">官方累计补丁，含 U19</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U33-U42-default.patch">官方累计补丁，不含 U19</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U38-U42-workspace.patch">工作区增量</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/installed.json">文件清单和哈希</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/verified.json">核验结果</a></p>
+<p>官方基线为干净的 c85deb785，工作区为 feaf3f969 加已有修改。三份补丁按各自基线使用。两份官方补丁任选一份，均含发射与缓存修复。工作区的旧 SDNN 对象在私有测试包额外使用了两个旧接口的适配函数。工作区源码补丁不含适配函数，系统运行时、原版目录和上游仓库均未改动。</p>
+<h2>1　为什么之前的优化没有覆盖到这些调用</h2>
+<p>U33 缩短了发射入口。缓存命中时仍须按本次操作数选择特化、检查设备和流、调用 C 发射器。描述符要展开形状与步长，嵌套参数要展开每个叶子。旧驱动和编译器对这些参数的理解不一致。另有三项错误发生在常量生成或指令选择阶段，关掉发射加速依然可以触发。</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>编号</th>
+<th>原版或中间版反例</th>
+<th>默认处理范围</th>
+<th>复测</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>U38</td>
+<td>直接描述符原版 0/12。中间版仍拒绝跨维复制 7 例</td>
+<td>KL3 非 TLE 的宿主描述符。分开读掩码、填充值与写掩码</td>
+<td>两版各 12/12，另测边界各 42/42</td>
+</tr>
+<tr>
+<td>U39</td>
+<td>原取负零符号矩阵，官方 7/35，工作区 10/35</td>
+<td>cluster 用负零减，SDNN 用负一乘，BF16 先升至 FP32</td>
+<td>各 35/35。极端位型仍有差异</td>
+</tr>
+<tr>
+<td>U40</td>
+<td>SDNN 写负零时 512 个值全部失去符号。写 2 编译中断</td>
+<td>仅对能证明只搬运或填充的 BF16 指针复用半精度存储指令</td>
+<td>正负两种起始顺序，各版 14/14</td>
+</tr>
+<tr>
+<td>U41</td>
+<td>本地元组 6/6 报错。官方 #1436 已支持</td>
+<td>按签名叶子位置同步过滤 constexpr，沿用平坦参数直达路径</td>
+<td>本地 6/6，官方保留 6/6</td>
+</tr>
+<tr>
+<td>U42</td>
+<td>BF16 常量 1e-9 在编译期变成零</td>
+<td>按实际传入的 float，用 APFloat 直接就近舍入到 BF16</td>
+<td>各版填充 42/45 → 45/45，另测 10/10</td>
+</tr>
+</tbody>
+</table></div>
+<h2>2　分离发射耗时与设备指令</h2>
+<p>P800 上测试 4,194,304 个 FP32 元素的 Sigmoid，每块 8192 个元素。每一行使用同一设备二进制切换 Python 调用路径。每种比较交替执行 393 对，表中单项是从调用到同步完成的中位数，差值按每对先相减再取中位数。不同对照的中位数不能直接相减。</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>构建</th>
+<th>旧 JIT µs</th>
+<th>新 JIT µs</th>
+<th>节省 µs</th>
+<th>eager µs</th>
+<th>比 eager 多用</th>
+<th>比 eager_out 多用</th>
+<th>回执</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>官方 + U19</td>
+<td>64.289</td>
+<td>62.709</td>
+<td>1.639</td>
+<td>60.439</td>
+<td>+3.040</td>
+<td>+4.731</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bench19h/data.json">cv_bench19h</a></td>
+</tr>
+<tr>
+<td>工作区 + U19</td>
+<td>66.163</td>
+<td>64.384</td>
+<td>1.781</td>
+<td>62.414</td>
+<td>+2.759</td>
+<td>+4.738</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bench19f/data.json">cv_bench19f</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>这里的节省是相对原发射入口的累计收益，包含此前 U33 的改动，不能单独归功于 U38 至 U42。eager 分配输出，eager_out 和 JIT 复用输出。原例热调用 12 次，特化 24 次，重新编译 0 次。该计数能排除热路径反复编译，不能把剩下的时间差全归到特化。</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>入口</th>
+<th>官方节省 µs</th>
+<th>工作区节省 µs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>显式选项</td>
+<td>1.639</td>
+<td>1.781</td>
+</tr>
+<tr>
+<td>位置参数</td>
+<td>0.530</td>
+<td>0.620</td>
+</tr>
+<tr>
+<td>命名参数</td>
+<td>1.750</td>
+<td>1.960</td>
+</tr>
+<tr>
+<td>直接 run</td>
+<td>1.360</td>
+<td>1.440</td>
+</tr>
+<tr>
+<td>已编译句柄</td>
+<td>0.599</td>
+<td>0.440</td>
+</tr>
+</tbody>
+</table></div>
+<p>取负改动曾导致 CoreTiling 丢失密集 Sigmoid 识别，43 项中 21 项失败。对 exp 的输入允许两种零，因为 exp(±0) 都等于 1。修正后两版 43 项均过。最终两版设备码相同，SHA-256 前缀为 4ffa7a51f163。与此前 U19 相比，长度由 5,248 字节变为 5,252 字节，指令频数只多一条 lui。静态计数仍有 3 条加载、3 条写回、160 条 exp.f.rn 和 160 条 div.f.rn。静态计数不等同于执行周期。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_dens14m/data.json">曾失去匹配的 21 项</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/isa.json">反汇编核对</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/official.dis">官方设备码</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/workspace.dis">工作区设备码</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/previous.dis">上轮设备码</a></p>
+<h2>3　U38 描述符的正确性要跨过三处检查</h2>
+<p>官方原版和上一版只做发射优化的构建都无法完成 12 个直接读写例。原 TTIR 留有 tt.descriptor_load / store。前端现对 KL3 的非 TLE 宿主描述符启用已有指针展开，编译器和发射器共享 expanded_descriptors 标记。一个二维描述符传入基址、4 个 64 位形状与步长值、填充标志、用户可见的二维形状与步长，共 10 个参数。两个描述符加 3 个网格参数，在 LLVM 中应恰有 23 个。</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>步骤</th>
+<th>复现与对照</th>
+<th>落地限制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>参数展开</td>
+<td>修正签名后基本读写达到 10/12。SDNN 的 BF16 仍遇到类型提升</td>
+<td>标记直接读写，随后检查 BF16 存储用途。TLE 继续用单独管线</td>
+</tr>
+<tr>
+<td>短读长写</td>
+<td>FP32 源宽 109 写 128，首次 303 个错。仅显式选择填充值仍错 288 个，仅关闭尾块优化错 295 个</td>
+<td>cluster 同时保留读取掩码和显式填充值。只对已展开的描述符跳过把读写边界合并的优化，该例 0 个错</td>
+</tr>
+<tr>
+<td>跨维复制</td>
+<td>中间版 35/42。cluster 6 项和 SDNN BF16 1 项在 1×N 与 N 互转时被拒</td>
+<td>仅限单次使用且不重排的连续复制，保持二维行布局，原 7 个拒绝例全部通过</td>
+</tr>
+</tbody>
+</table></div>
+<p>最终两版各测试 42 个组合，每组换 3 次输入，宽度 109、128 和 1，改变行距和偏移，并核对写入区及相邻保护区。还检查一维、二维多行、零填充、NaN 填充，另有同形状混合指针与描述符复制各 12 例和 TLE 各 16 例。这些结果没有外推到任意秩、重排或复杂消费链。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33s0n/data.json">官方原版</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_desc10n/data.json">初步展开</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges10n/data.json">最早错误</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges14n/data.json">仅选择填充值</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges15n/data.json">仅跳过优化</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges16n/data.json">联合修正</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19n/descriptor_check.json">跨维拒绝</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges19g/data.json">官方最终</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges19f/data.json">工作区最终</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ofgc/captured.ll">官方 LLVM</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/offc/captured.ll">工作区 LLVM</a></p>
+<h2>4　U39 取负仍有未覆盖的位型</h2>
+<p>原前端把一元取负写成正零减输入，结果会随标量、向量和 SDNN 指令变化。通用负零减、统一乘负一、统一翻转符号位分别只通过 21、24、28 个组合。最终按后端选择运算。旧的 35 例矩阵含 7 种块大小和 3 种尾长，另有 pytest 的 42 例含 SDNN BF16。</p>
+<p>不能据此声称取负也提速。SDNN FP32 在块长 8192、4,194,291 个元素的预编译对照中，每种方法 153 对。相对零符号有误的原减法，官方版翻转符号位每次多用 1770.144 µs，乘负一多用 8.359 µs。保留精度修正，并记录开销。</p>
+<p>以设备实收操作数的符号位翻转作为逐位参考，FP16 和 BF16 各枚举全部 65,536 种位型，FP32 取确定性随机位型并嵌入 14 个边界值。两种后端均测 128、1024 和 8192 三种块长。开关快速发射的输出相同，零和无穷的符号全部正确，NaN 分类一致。下表给出块长 1024 时的差异元素数，NaN 位型差异不表示 NaN 分类出错。</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>路径</th>
+<th>类型</th>
+<th>次正规数</th>
+<th>普通有限值</th>
+<th>NaN 位型</th>
+<th>eager 对参考合计</th>
+<th>JIT 对 eager 合计</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>cluster</td>
+<td>float32</td>
+<td>262</td>
+<td>0</td>
+<td>245</td>
+<td>0</td>
+<td>507</td>
+</tr>
+<tr>
+<td>cluster</td>
+<td>float16</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>cluster</td>
+<td>bfloat16</td>
+<td>254</td>
+<td>0</td>
+<td>253</td>
+<td>0</td>
+<td>507</td>
+</tr>
+<tr>
+<td>SDNN</td>
+<td>float32</td>
+<td>262</td>
+<td>2</td>
+<td>245</td>
+<td>0</td>
+<td>509</td>
+</tr>
+<tr>
+<td>SDNN</td>
+<td>float16</td>
+<td>0</td>
+<td>0</td>
+<td>2045</td>
+<td>0</td>
+<td>2045</td>
+</tr>
+<tr>
+<td>SDNN</td>
+<td>bfloat16</td>
+<td>254</td>
+<td>2</td>
+<td>253</td>
+<td>0</td>
+<td>509</td>
+</tr>
+</tbody>
+</table></div>
+<p>F06 的 M148 另行处理 LayerNorm 残差。此处只核验原生 Triton 一元取负，不扩大到普通 Inductor 图。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33w4n/data.json">上一轮官方</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33w4m/data.json">上一轮工作区</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_muln/data.json">乘法试验</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_xorn/data.json">异或试验</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_perf5n/data.json">官方计时</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_perf5m/data.json">工作区计时</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bits5n/data.json">旧位型</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/neg_check.json">官方位型</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/neg_check.json">工作区位型</a></p>
+<h2>5　U40 与 U42 需要分开修复</h2>
+<p><strong>更正此前“首个正零触发崩溃”的说法。</strong> 旧回执以整组为单位记录，无法定位到组内某次调用。两版逐次复现的前四次写入分别为 +0、−0、+0、−0，每次 512 个元素，错误数依次为 0、512、0、512。第五次写入 2 才出现 LLVM ERROR，诊断为 Unsupported element type。</p>
+<p>U40 的问题出在 SDNN 的 BF16 存储。试用 i16 的版本在本地出现过 tt.bitcast 拒绝，另一版虽然编译成功，写回内容却错误。现在先验证整个函数内所有 BF16 指针用途，只有能证明为搬运或常量填充时才保留原始 16 位，用已有的 FP16 填充和 DMA 写出。这里不做数值转换。包含 BF16 计算、归约、原子操作或未知用途的路径不套用这个改写，F24 等独立问题保持原状态。</p>
+<p>修完存储后仍有 3 组 1e-9 全部写成零。U42 在前端单独定位，get_bf16 用 std::to_string 先格式化成六位小数，常量在进入 BF16 转换前就丢失。改用 APFloat 从传入的 float 一次就近舍入，中点取偶。原 499、2,035、4,083 个错误均清零，另测正负微小数、舍入中点和极大值。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_z5n/data.json">官方逐次写入</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_z5m/data.json">工作区逐次写入</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_z5n/run.log.zst">官方中断日志</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_fill11m/data.json">失败的类型转换</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_fill18l/data.json">编译成功但写错</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc18l/captured.ll">错误版本 LLVM</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ofg/captured.ll">最终 LLVM</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_ext19p/data.json">旧微小值</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/fill_ext.json">修正后填充</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/tiny.json">舍入边界</a></p>
+<h2>6　U41 的本地版本差异</h2>
+<p>官方 #1436 对应 6ed68be5d 已按叶子展开参数。旧工作区还向字符串类型检查传元组，嵌套参数 6 例全部失败。本地驱动现在按相同的路径表展开签名与运行时值，同步跳过编译期常量。普通参数仍走原来的平坦路径。这里记录为本地缺失的上游能力。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_desc10n/data.json">官方已有行为</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_desc18l/data.json">本地缺口</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_desc19w/data.json">补齐后</a></p>
+<h2>7　核验与复现</h2>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>构建</th>
+<th>pytest 通过</th>
+<th>范围</th>
+<th>回执</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>官方 + U33 至 U42</td>
+<td>184</td>
+<td>111 项既有发射、缓存及前端检查和 73 项新增检查</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19g/data.json">cv_tests19g</a></td>
+</tr>
+<tr>
+<td>官方 + U19 至 U42</td>
+<td>116</td>
+<td>73 项新增检查和 43 项密集激活检查</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19h/data.json">cv_tests19h</a></td>
+</tr>
+<tr>
+<td>工作区 + 本次修复</td>
+<td>227</td>
+<td>以上两组的并集</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19f/data.json">cv_tests19f</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>同一用例在不同构建上重复执行，不能直接相加作为独立场景数。专项矩阵中读写、保护区、零符号和浮点位型分开判定，极端输入保留失败记录。本轮没有更新整模成绩或提交外部 issue、PR。</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>专项</th>
+<th>官方回执</th>
+<th>工作区回执</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>直接描述符与嵌套值</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/special.json">官方</a></td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/special.json">工作区</a></td>
+</tr>
+<tr>
+<td>混合复制</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/mixed.json">官方</a></td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/mixed.json">工作区</a></td>
+</tr>
+<tr>
+<td>TLE</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/tle_check.json">官方</a></td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/tle_check.json">工作区</a></td>
+</tr>
+<tr>
+<td>零符号</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/zero_matrix.json">官方</a></td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/zero_matrix.json">工作区</a></td>
+</tr>
+<tr>
+<td>极端位型</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/neg_check.json">官方</a></td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/neg_check.json">工作区</a></td>
+</tr>
+<tr>
+<td>BF16 正负顺序</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/signed_step.json">官方</a></td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/signed_step.json">工作区</a></td>
+</tr>
+<tr>
+<td>BF16 填充</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/fill_ext.json">官方</a></td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/fill_ext.json">工作区</a></td>
+</tr>
+<tr>
+<td>微小值与中点</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/tiny.json">官方</a></td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/tiny.json">工作区</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>原测试机在预约窗口内没有可用卡。官方叠加 U19 的 116 项和官方补充矩阵移至另一台许可的 P800，仍由 coordinator.reserve 分配。逐项核对原生库、压缩包及 Python 文件哈希，两台机器的相应构建一致。配对计时均在同卡内完成。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/cv_tests19h.log.zst">调度等待</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/storageg-host0.json">官方副本</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/storageh-host0.json">含 U19 副本</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/cv_tests19h-host0.log.zst">重试回执</a></p>
+<p>在项目根，用 package.py 检查补丁及工作区文件，再用 audit.py 校验回执、文件哈希和计时。回执包含试验中未采用的方案，保留原始退出状态。归档日志按原逻辑路径使用 scripts/log_archive.py cat 读取。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/test_xpu_coverage.py">回归源文件</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/audit.py">核验程序</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/package.py">补丁生成程序</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/relink.log.zst">编译对照</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/workspace_sdnn_compat.cpp">仅测试包使用的旧接口适配</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/verified.json">全部回执摘要</a></p>
+<p>共核对 127 份回执的 1016 个文件。按下表的运行标签可追溯试验版本、原始回执与失败记录。</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>运行标签</th>
+<th>运行包</th>
+<th>卡号</th>
+<th>退出码</th>
+<th>文件数</th>
+<th>回执</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>cv_b0n</td>
+<td>runtime</td>
+<td>6</td>
+<td>1</td>
+<td>20</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_b0n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_b1m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>1</td>
+<td>20</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_b1m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_bench19b</td>
+<td>runtime-storageb</td>
+<td>4</td>
+<td>0</td>
+<td>6</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bench19b/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_bench19f</td>
+<td>runtime-storagef</td>
+<td>4</td>
+<td>0</td>
+<td>6</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bench19f/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_bench19h</td>
+<td>runtime-storageh</td>
+<td>6</td>
+<td>0</td>
+<td>6</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bench19h/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_bench19s</td>
+<td>runtime-storages</td>
+<td>6</td>
+<td>0</td>
+<td>6</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bench19s/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_bits12m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bits12m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_bits12n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bits12n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_bits5n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bits5n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_bits8n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bits8n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_dens14m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>1</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_dens14m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_dense17m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_dense17m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_dense17s</td>
+<td>runtime-sig3</td>
+<td>6</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_dense17s/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_desc10m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_desc10m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_desc10n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_desc10n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_desc18l</td>
+<td>runtime-storagel</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_desc18l/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_desc18m</td>
+<td>runtime-storagem</td>
+<td>4</td>
+<td>1</td>
+<td>4</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_desc18m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_desc19w</td>
+<td>runtime-storagew</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_desc19w/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edge17m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edge17m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edge17s</td>
+<td>runtime-sig3</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edge17s/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges10m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges10m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges10n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges10n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges14m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges14m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges14n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges14n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges15n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges15n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges16n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges16n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges18l</td>
+<td>runtime-storagel</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges18l/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges19f</td>
+<td>runtime-storagef</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges19f/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges19g</td>
+<td>runtime-storageg</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges19g/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges19p</td>
+<td>runtime-storagep</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges19p/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_edges19w</td>
+<td>runtime-storagew</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges19w/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_ext19p</td>
+<td>runtime-storagep</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_ext19p/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_ext19w</td>
+<td>runtime-storagew</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_ext19w/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_extra18l</td>
+<td>runtime-storagel</td>
+<td>4</td>
+<td>1</td>
+<td>10</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_extra18l/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_extra19w</td>
+<td>runtime-storagew</td>
+<td>4</td>
+<td>0</td>
+<td>10</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_extra19w/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_f2n</td>
+<td>runtime</td>
+<td>6</td>
+<td>1</td>
+<td>7</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_f2n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_fill11m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_fill11m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_fill12n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_fill12n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_fill18l</td>
+<td>runtime-storagel</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_fill18l/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_fill19w</td>
+<td>runtime-storagew</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_fill19w/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_mixed19p</td>
+<td>runtime-storagep</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_mixed19p/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_mixed19w</td>
+<td>runtime-storagew</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_mixed19w/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_mulm</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_mulm/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_muln</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_muln/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_neg5n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>53</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_neg5n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_neg6m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>53</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_neg6m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_opt10n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_opt10n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_opt14n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_opt14n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_perf5m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_perf5m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_perf5n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_perf5n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_perfb5m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_perfb5m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_perfb5n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_perfb5n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_suite19b</td>
+<td>runtime-storageb</td>
+<td>4</td>
+<td>0</td>
+<td>23</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19b/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_suite19f</td>
+<td>runtime-storagef</td>
+<td>4</td>
+<td>0</td>
+<td>21</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_suite19g</td>
+<td>runtime-storageg</td>
+<td>4</td>
+<td>0</td>
+<td>21</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_suite19n</td>
+<td>runtime-storagen</td>
+<td>6</td>
+<td>0</td>
+<td>23</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_tests19b</td>
+<td>runtime-storageb</td>
+<td>4</td>
+<td>0</td>
+<td>11</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19b/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_tests19f</td>
+<td>runtime-storagef</td>
+<td>4</td>
+<td>0</td>
+<td>11</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19f/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_tests19g</td>
+<td>runtime-storageg</td>
+<td>6</td>
+<td>0</td>
+<td>11</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19g/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_tests19h</td>
+<td>runtime-storageh</td>
+<td>4</td>
+<td>0</td>
+<td>10</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19h/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_tests19n</td>
+<td>runtime-storagen</td>
+<td>6</td>
+<td>0</td>
+<td>11</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_tests19s</td>
+<td>runtime-storages</td>
+<td>6</td>
+<td>0</td>
+<td>11</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19s/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_tle18l</td>
+<td>runtime-storagel</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tle18l/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_xorm</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_xorm/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_xorn</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_xorn/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_z5m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>1</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_z5m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_z5n</td>
+<td>runtime</td>
+<td>6</td>
+<td>1</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_z5n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_zero11m</td>
+<td>runtime-loc5</td>
+<td>4</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_zero11m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>cv_zero12n</td>
+<td>runtime</td>
+<td>6</td>
+<td>0</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_zero12n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob1</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>8</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob1/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob10</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob10/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob11</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>7</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob11/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob12</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob12/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob2</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob2/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob3</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>7</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob3/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob4</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob4/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob5</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob5/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob6</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob6/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob7</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>7</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob7/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob8</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob8/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ob9</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ob9/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc18l</td>
+<td>runtime-storagel</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc18l/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc18lb</td>
+<td>runtime-storagel</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc18lb/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc18lc</td>
+<td>runtime-storagel</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc18lc/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc18m</td>
+<td>runtime-storagem</td>
+<td>离线</td>
+<td>1</td>
+<td>2</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc18m/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc18mb</td>
+<td>runtime-storagem</td>
+<td>离线</td>
+<td>1</td>
+<td>2</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc18mb/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc18mc</td>
+<td>runtime-storagem</td>
+<td>离线</td>
+<td>1</td>
+<td>2</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc18mc/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc19n</td>
+<td>runtime-storagen</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc19n/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc19nb</td>
+<td>runtime-storagen</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc19nb/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc19nc</td>
+<td>runtime-storagen</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc19nc/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc19w</td>
+<td>runtime-storagew</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc19w/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc19wb</td>
+<td>runtime-storagew</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc19wb/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>oc19wc</td>
+<td>runtime-storagew</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/oc19wc/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od1</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od1/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od10</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>3</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od10/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od11</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od11/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od12</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od12/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od13</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od13/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od14</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od14/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od15</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od15/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od16</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od16/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od17</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od17/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od18</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>7</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od18/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od19</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>7</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od19/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od2</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od2/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od3</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>10</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od3/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od4</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>10</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od4/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od5</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>3</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od5/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od6</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>3</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od6/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od7</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>3</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od7/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od8</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>3</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od8/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>od9</td>
+<td>runtime</td>
+<td>离线</td>
+<td>1</td>
+<td>3</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/od9/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>of12a</td>
+<td>runtime-loc5</td>
+<td>离线</td>
+<td>1</td>
+<td>2</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/of12a/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>of12b</td>
+<td>runtime-loc5</td>
+<td>离线</td>
+<td>1</td>
+<td>2</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/of12b/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>of12c</td>
+<td>runtime-loc5</td>
+<td>离线</td>
+<td>1</td>
+<td>7</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/of12c/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>of12d</td>
+<td>runtime-loc5</td>
+<td>离线</td>
+<td>1</td>
+<td>7</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/of12d/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>of12e</td>
+<td>runtime-loc5</td>
+<td>离线</td>
+<td>1</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/of12e/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>of12f</td>
+<td>runtime-loc5</td>
+<td>离线</td>
+<td>1</td>
+<td>5</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/of12f/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>off</td>
+<td>runtime-storagef</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/off/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>offb</td>
+<td>runtime-storagef</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/offb/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>offc</td>
+<td>runtime-storagef</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/offc/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ofg</td>
+<td>runtime-storageg</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ofg/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ofgb</td>
+<td>runtime-storageg</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ofgb/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>ofgc</td>
+<td>runtime-storageg</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ofgc/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>os11</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>10</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/os11/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>os12</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/os12/receipt.json">原始记录</a></td>
+</tr>
+<tr>
+<td>os13</td>
+<td>runtime</td>
+<td>离线</td>
+<td>0</td>
+<td>9</td>
+<td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/os13/receipt.json">原始记录</a></td>
+</tr>
+</tbody>
+</table></div>
+</main></html>

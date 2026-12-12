@@ -14,8 +14,9 @@ from torch.utils._pytree import tree_flatten, tree_leaves
 
 
 def graph_arithmetic(gm, *, reviewed_sdk):
-    from ._fp32_compute_regions import _kind
+    from ._fp32_compute_regions import _island_math, _kind
     from ._operator_precision import _minmax_call, _tensors
+    from ._source_precision import module_path
     records = []
     views = {'view', 'reshape', 'transpose', 'permute', 'flatten', 'unsqueeze',
              'squeeze', 'expand', 'contiguous', 'clone', 'detach', 't'}
@@ -40,7 +41,7 @@ def graph_arithmetic(gm, *, reviewed_sdk):
               or node.op == 'call_function' and node.target is getattr and len(node.args) == 2
               and node.args[1] in ('shape', 'dtype', 'device', 'ndim', 'layout')):
             arithmetic, evidence = 'none', 'tensor_metadata'
-        elif reviewed_sdk and kind == 'compute':
+        elif reviewed_sdk and kind == 'compute' and _island_math(node, lambda device: reviewed_sdk):
             arithmetic, evidence = 'fp32', 'reviewed_P800_region_contract_M06'
         elif minmax:
             target = minmax[0]
@@ -67,7 +68,7 @@ def graph_arithmetic(gm, *, reviewed_sdk):
                 or node.kwargs.get('inplace', False) or 'out' in node.kwargs
                 or getattr(getattr(node.target, '_schema', None), 'is_mutable', False)):
             arithmetic, evidence = 'unknown', 'unsupported_dtype_or_effect'
-        records.append(dict(node=node.name, operator=str(node.target),
+        records.append(dict(node=node.name, operator=str(node.target), module=module_path(node),
                             storage_dtypes=sorted(map(str, dtypes)),
                             arithmetic=arithmetic, evidence=evidence))
     return records
@@ -78,7 +79,7 @@ def choose_domain(records):
     kinds = {row['arithmetic'] for row in records}
     if 'fp16' in kinds:
         return 'mixed'
-    if 'unknown' in kinds or not records:
+    if 'unknown' in kinds or 'fp32' not in kinds:
         return 'unresolved'
     return 'fp32_only'
 

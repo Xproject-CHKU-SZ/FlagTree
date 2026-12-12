@@ -10,6 +10,13 @@ _search = ContextVar('f06_subgraph_search', default=None)
 _overrides = ContextVar('f06_selected_guard_schedules', default=None)
 
 
+def has_cuda_autocast(graph):
+    import torch
+    return torch.is_autocast_enabled('cuda') or any(
+        n.op == 'call_function' and getattr(n.target, '__name__', None) in
+        ('_enter_autocast', '_exit_autocast', 'wrap_with_autocast') for n in graph.nodes)
+
+
 @lru_cache(maxsize=128)
 def _inplace_position(target):
     try:

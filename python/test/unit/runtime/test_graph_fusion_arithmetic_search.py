@@ -157,6 +157,11 @@ class ArithmeticSearchTests(unittest.TestCase):
         rows = graph_arithmetic(graph(Chain(), torch.randn(2, 4).half()), reviewed_sdk=True)
         self.assertEqual(choose_domain(rows), 'fp32_only')
 
+    def test_mixed_operand_add_and_cast_only_graph_cannot_drop_native(self):
+        x = torch.randn(2, 4).half()
+        for gm in (graph(lambda a,b: a+b, x, x.float()), graph(lambda a: a.half().float(), x.float())):
+            self.assertEqual(choose_domain(graph_arithmetic(gm, reviewed_sdk=True)), 'unresolved')
+
     def test_source_binding_does_not_widen_rounded_weights(self):
         master = torch.nn.Linear(3, 4).eval().requires_grad_(False)
         low = copy.deepcopy(master).half()

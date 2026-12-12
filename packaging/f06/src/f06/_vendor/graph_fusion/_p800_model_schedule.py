@@ -566,7 +566,7 @@ def preserve_block_transpose(gm, nodes=None):
 def p800_lm_schedule(buffer_bytes=None, split_addmm=False, resource_kind='auto', resource_audit=None,
                      buffer_audit=None, fp16_buffer_bytes=None,
                      reduction_reuse=False, reduction_tree=False, row_shared=False,
-                     reduction_half_cache=False, cost_pruning=False):
+                     reduction_half_cache=False, cost_pruning=False, fp16_pointwise_only=False):
     if resource_kind not in ('auto','cluster','sdnn'):
         raise ValueError('Unknown P800 pointwise resource')
     from torch._dynamo.convert_frame import compile_lock
@@ -603,6 +603,8 @@ def p800_lm_schedule(buffer_bytes=None, split_addmm=False, resource_kind='auto',
         return source.replace(str(Placeholder.KERNEL_NAME), 'triton_')
 
     def codegen_kernel(kernel, *args, **kwargs):
+        if fp16_pointwise_only and kernel.inside_reduction:
+            return original_kernel(kernel, *args, **kwargs)
         # Torch's flag name is broader than it sounds: persistent reductions
         # also consume autotune_pointwise. Disabling it globally picked a much
         # slower short masked-mean tile. Limit the calibration workaround to
@@ -651,6 +653,8 @@ def p800_lm_schedule(buffer_bytes=None, split_addmm=False, resource_kind='auto',
 
     def codegen_body(kernel):
         meta = kernel.triton_meta
+        if fp16_pointwise_only and getattr(kernel, 'inside_reduction', False):
+            return original_body(kernel)
         if getattr(kernel, 'inside_reduction', False) and meta is not None:
             pointers = [v for v in meta['signature'].values() if isinstance(v, str) and v.startswith('*')]
             if pointers and all(v in ('*fp16', '*bf16', '*fp32') for v in pointers):
@@ -662,7 +666,7 @@ def p800_lm_schedule(buffer_bytes=None, split_addmm=False, resource_kind='auto',
                 meta['xpu_row_shared'] = bool(row_shared)
         if buffer_bytes is not None and kernel.fixed_config and meta is not None:
             pointers = [v for v in meta['signature'].values() if isinstance(v, str) and v.startswith('*')]
-            if pointers and (set(pointers) == {'*fp32'} or set(pointers) == {'*fp16'}):
+            if pointers and (set(pointers) == {'*fp16'} or not fp16_pointwise_only and set(pointers) == {'*fp32'}):
                 # Persist the option in generated code and its cache key. Apply
                 # it only to homogeneous FP16/FP32 pointwise kernels, not integer
                 # masks, conversions or reduction kernels.
@@ -680,6 +684,17 @@ def p800_lm_schedule(buffer_bytes=None, split_addmm=False, resource_kind='auto',
             kwargs = original.triton_kernel_kwargs(kernel_cls, features, groups, kwargs)
             if kwargs.get('fixed_config') is not None:
                 return kwargs
+            if fp16_pointwise_only:
+                # Check the final scheduled buffers, including masks and indices.
+                # A shape hint is not a proof about a symbolic iteration domain.
+                import sympy
+                if (not isinstance(features.numel, (int, sympy.Integer)) or features.numel < 65536
+                        or not isinstance(features.reduction_numel, (int, sympy.Integer))
+                        or features.reduction_numel != 1):
+                    return kwargs
+                names = features.buf_accesses()
+                if not names or not all(V.graph.get_dtype(n) == torch.float16 for n in names):
+                    return kwargs
             numel = V.graph.sizevars.size_hint(features.numel, fallback=0)
             reduction = V.graph.sizevars.size_hint(features.reduction_numel, fallback=0)
             if reduction == 1 and numel >= 65536:
@@ -687,7 +702,6 @@ def p800_lm_schedule(buffer_bytes=None, split_addmm=False, resource_kind='auto',
                 # 64-core FP16 tile is capped at 1024 bytes/core, regardless
                 # of a requested 2048-byte LM limit.
                 block = 32768
-                import torch
                 names = features.buf_accesses()
                 if buffer_bytes is not None and names and all(V.graph.get_dtype(n) == torch.float32 for n in names):
                     # Match one packet per core. A smaller LM limit alone
@@ -695,7 +709,6 @@ def p800_lm_schedule(buffer_bytes=None, split_addmm=False, resource_kind='auto',
                     # the outer grid iteration. Decide before emitting masks.
                     block = buffer_bytes * 16
                 if half_buffer_bytes == 2048 and resource_kind != 'sdnn':
-                    import torch
                     names = features.buf_accesses()
                     if names and all(V.graph.get_dtype(n) == torch.float16 for n in names):
                         block = 65536

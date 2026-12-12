@@ -1024,8 +1024,13 @@ void init_triton_ir(py::module &&m) {
       .def("get_bf16",
            [](TritonOpBuilder &self, float v) -> Value {
              auto type = self.getBuilder().getBF16Type();
-             return self.create<arith::ConstantFloatOp>(
-                 type, APFloat(type.getFloatSemantics(), std::to_string(v)));
+             // Formatting a float as decimal with six fractional digits
+             // loses small literals before the first BF16 rounding.
+             APFloat value(v);
+             bool inexact;
+             value.convert(type.getFloatSemantics(), APFloat::rmNearestTiesToEven,
+                           &inexact);
+             return self.create<arith::ConstantFloatOp>(type, value);
            })
       .def("get_fp16",
            [](TritonOpBuilder &self, float v) -> Value {

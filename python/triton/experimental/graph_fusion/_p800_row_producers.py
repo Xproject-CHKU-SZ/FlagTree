@@ -28,8 +28,12 @@ def revision():
 class RowProducerPass(SharedAttentionPadding):
     """Give inference graphs with optional reduction rewrites a separate AOT cache key."""
     def uuid(self):
+        from torch._inductor.custom_graph_pass import get_hash_for_files
+        from ._p800_storage_contract import storage_policy
+
         base = super().uuid()
-        return (base, revision()) if base is not None else None
+        proof = get_hash_for_files((str(Path(__file__).with_name('_scalar_projection.py')),))
+        return (base, revision(), storage_policy(), proof) if base is not None else None
 
 
 def _row_index(shape, output):

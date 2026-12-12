@@ -9,6 +9,24 @@ from torch._inductor.lowering import fallback_handler, register_lowering
 
 from ._model_inductor import _is_call, _value
 from ._p800_softmax_schema import softmax_args
+from ._p800_tile_codegen import fits_softmax
+
+
+# Keep the native scalar division as a separate producer. Rounding a
+# reciprocal before multiplying can change the scores entering Softmax.
+@torch.library.custom_op('flagtree_p800::model_attention_div', mutates_args=())
+def _score_div(scores: torch.Tensor, divisor: float) -> torch.Tensor:
+    return scores / divisor
+
+
+@_score_div.register_fake
+def _fake_score_div(scores, divisor):
+    return torch.empty_like(scores, memory_format=torch.contiguous_format)
+
+
+@register_lowering(torch.ops.flagtree_p800.model_attention_div.default, type_promotion_kind=None)
+def _lower_score_div(scores, divisor):
+    return fallback_handler(torch.ops.aten.div.Scalar, add_to_fallback_set=False)(scores, divisor)
 
 
 @torch.library.custom_op('flagtree_p800::model_attention_probs', mutates_args=())
@@ -109,6 +127,19 @@ def _scores(node):
     return source, float(scale), multiply, terms, [*chain, expr]
 
 
+def _row_term(term):
+    # An explicit expand is a read-only broadcast for this add. Other users
+    # may still need the expanded view, including its zero strides.
+    if term.args and ((term.op == 'call_method' and term.target in ('expand', 'expand_as'))
+                      or _is_call(term, (torch.ops.aten.expand.default, torch.broadcast_to))):
+        base = term.args[0]
+        value = _fp32(base)
+        if (value is not None and value.device == _value(term).device and value.ndim
+                and value.is_contiguous() and not value.is_neg() and not value.is_conj()):
+            return base
+    return term
+
+
 def fuse_scheduled_softmax(gm):
     """Run after the FP32 short-softmax marker is available and before AOT."""
     from ._p800_subgraph_schedule import active_schedule
@@ -132,12 +163,27 @@ def rewrite(gm, preserve=()):
         if match is None:
             continue
         qk, scale, multiply, terms, dead = match
-        # The full-row emitter supports dense additive operands and at most 256 columns.
-        # Retain the original scale and add at this private score boundary for either
-        # the early row search (auto) or the AOT graph cover (global).
-        visible = (scheduled and multiply and _value(qk).size(-1) <= 256
-                   and all(_value(term).is_contiguous() for term in terms))
-        if not visible:
+        # Count distinct FX inputs, as the row emitter loads a repeated mask only once.
+        width = _value(qk).size(-1)
+        pure = all(add.target is not operator.iadd for add in dead[:-1])
+        operands = [_row_term(t) for t in terms] if scheduled and pure else terms
+        visible = (scheduled and (multiply or pure) and fits_softmax(width, len({qk, *operands}))
+                   and all(_value(term).is_contiguous() and _value(term).ndim
+                           and _value(term).size(-1) in (1, width) for term in operands))
+        if visible:
+            if not multiply:
+                scaled = dead[-1]
+                scaled.target = torch.ops.flagtree_p800.model_attention_div.default
+                scaled.args = (qk, scale)
+                records.append(dict(kind='native_attention_div', node=scaled.name, divisor=scale))
+            for add, term, operand in zip(dead, terms, operands):
+                if operand is term:
+                    continue
+                add.update_arg(1, operand)
+                if not term.users:
+                    gm.graph.erase_node(term)
+                records.append(dict(kind='attention_broadcast', node=add.name, source=operand.name))
+        else:
             soft.op, soft.target = 'call_function', torch.ops.flagtree_p800.model_attention_probs.default
             soft.args = (qk, scale, terms[0], terms[1] if len(terms)==2 else None, short_softmax_revision(), multiply)
             soft.kwargs = {}

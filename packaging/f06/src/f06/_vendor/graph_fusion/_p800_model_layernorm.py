@@ -13,6 +13,7 @@ from torch._inductor.select_algorithm import TritonTemplate, TritonTemplateKerne
 from torch._inductor.virtualized import V
 
 from ._p800_fp32_gelu import select_lowering as select_fp32_gelu
+from ._p800_guard_combinations import has_cuda_autocast
 from ._p800_inductor_gelu import _on_p800
 from ._p800_layernorm import toolchain_available
 from ._model_inductor import _value, _is_call
@@ -225,9 +226,7 @@ def _lower_vendor_norm(x, shape, w, b, eps):
 
 
 def vendor_norm_sites(gm, *, fp16_only=False):
-    if fp16_only and (torch.is_autocast_enabled('cuda') or any(
-            n.op == 'call_function' and getattr(n.target, '__name__', None) in
-            ('_enter_autocast', '_exit_autocast', 'wrap_with_autocast') for n in gm.graph.nodes)):
+    if fp16_only and has_cuda_autocast(gm.graph):
         return
     targets = (F.layer_norm, torch.ops.aten.layer_norm, torch.ops.aten.layer_norm.default)
     for node in gm.graph.nodes:
@@ -309,9 +308,7 @@ def _gelu_arguments(node):
 
 def vendor_gelu_sites(gm, *, fp16_exact=False):
     devices = {}
-    if fp16_exact and (torch.is_autocast_enabled('cuda') or any(
-            n.op == 'call_function' and getattr(n.target, '__name__', None) in
-            ('_enter_autocast', '_exit_autocast', 'wrap_with_autocast') for n in gm.graph.nodes)):
+    if fp16_exact and has_cuda_autocast(gm.graph):
         return
     for node in gm.graph.nodes:
         args = _gelu_arguments(node)

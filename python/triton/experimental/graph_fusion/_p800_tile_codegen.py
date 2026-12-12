@@ -10,6 +10,33 @@ BINARY = {'add': '+', 'sub': '-', 'mul': '*'}
 UNARY = {'neg', 'abs'}
 
 
+_SOFTMAX_CHUNK = 128
+_ROW_FLOATS = 1536
+NORM_WIDTHS = range(64, _ROW_FLOATS + 1, 64)
+
+
+def fits_row_inputs(width, arity):
+    return (width + 15) // 16 * 16 * arity <= _ROW_FLOATS
+
+
+def fits_norm_inputs(width, shapes):
+    # t0 always holds the full result. Each additional singleton axis needs
+    # just the one vector reserved for its broadcast value.
+    return width + sum(16 if s[-1] == 1 else width for s in shapes[1:]) <= _ROW_FLOATS
+
+
+def _norm_parts(rows, width):
+    # Measured KL3 native_layer_norm dispatch for contiguous FP32 rows.
+    # Use the full tensor's row count, not the number assigned to one program.
+    if width <= 768:
+        return 1
+    return 4 if rows < min(384, 304 + width // 16) else 2
+
+
+def fits_softmax(width, arity):
+    return 2 <= width <= 2**31 - 1 and 1 <= arity <= 4
+
+
 def validate_expression(steps, arity):
     if not 1 <= len(steps) <= 32 or not 1 <= arity <= 4:
         raise ValueError('Invalid tile expression size')
@@ -28,7 +55,7 @@ def validate_expression(steps, arity):
 def row_index(shape, output):
     """Project output row coordinates onto the non-broadcast input axes."""
     aligned = (1,) * (len(output) - len(shape)) + tuple(shape)
-    if (not shape or len(shape) > len(output) or aligned[-1] != output[-1]
+    if (not shape or len(shape) > len(output)
             or any(a != b and a != 1 for a, b in zip(aligned, output))):
         raise ValueError('Incompatible dense row broadcast')
     if aligned[:-1] == tuple(output[:-1]):
@@ -65,10 +92,11 @@ def native_source(spec):
     shape = tuple(map(max, zip(*[([1]*(rank-len(s))+s) for s in shapes])))
     rows, n = math.prod(shape[:-1]), shape[-1]
     maps = [row_index(s, shape) for s in shapes]
+    scalars = {i for i, s in enumerate(shapes) if s[-1] == 1}
     padded = (n+15)//16*16
-    if (rows*n > 2**31-1 or padded*len(shapes)*4 > 6144 or not math.isfinite(eps)
-            or (kind == 'softmax' and not 2 <= n <= 256)
-            or (kind == 'layernorm' and (n%64 or n > 768))):
+    if (rows*n > 2**31-1 or not math.isfinite(eps)
+            or (kind == 'softmax' and not fits_softmax(n, len(shapes)))
+            or (kind == 'layernorm' and (n not in NORM_WIDTHS or not fits_norm_inputs(n, shapes)))):
         raise ValueError('Unsupported row tile')
     names = [f'X{i}' for i in range(len(shapes))]
     prefix = 'const _global_ptr_ float *'
@@ -79,8 +107,13 @@ def native_source(spec):
     args.extend(('_global_ptr_ float *Y','int pid'))
     source = [f'extern "C" __device__ void {symbol(spec)}({", ".join(args)}) {{',
               '    #pragma clang fp contract(off)']
+    chunked = kind == 'softmax' and not fits_row_inputs(n, len(shapes))
+    streaming = chunked and padded + (len(shapes) - 1) * _SOFTMAX_CHUNK > _ROW_FLOATS
     for i in range(len(shapes)):
-        source.append(f'    __simd__ float t{i}[{padded}];')
+        size = _SOFTMAX_CHUNK if chunked and (i or streaming) else padded
+        if i and i in scalars:
+            size = 16
+        source.append(f'    __simd__ float t{i}[{size}];')
     if kind == 'layernorm':
         source.append(f'    __shared__ __simd__ float w[{n}], s[{n}];')
         if affine in (1,2): source.append(f'    promote_vector(W, w, {n});')
@@ -93,34 +126,76 @@ def native_source(spec):
     else:
         loop = f'int row=pid*64+core_id(); row<{rows} && row<(pid+1)*64; row+=core_num()'
     source.append(f'    for ({loop}) {{')
-    for i, index in enumerate(maps):
-        if n != padded:
-            source.append(f'        vstore_lm_float32x16(t{i}+{padded-16}, (float32x16_t)0.f);')
+    local = [f't{i}' for i in range(len(shapes))]
+    # A singleton last axis supplies one float per projected row. Capture
+    # it before the stripe loop, since t0 is also the result buffer.
+    for i in sorted(scalars):
+        source.append(f'        GM2LM(X{i}+({maps[i]}), t{i}, sizeof(float));')
+    if scalars:
+        source.append('        mfence_lm();')
+        for i in sorted(scalars):
+            source.append(f'        float32x16_t scalar{i} = (float32x16_t)t{i}[0];')
+    offset, count, tail = '', str(n), padded - 16
+    if chunked:
+        # Stage extra operands one stripe at a time. Keep the result in
+        # t0 if it fits, otherwise use the streaming softmax's output buffer.
+        index_type = 'int64_t' if streaming else 'int'
+        source.extend(('        #pragma clang loop unroll(disable)',
+                       f'        for ({index_type} col=0; col<{n}; col+={_SOFTMAX_CHUNK}) {{',
+                       f'            int count = {n}-col < {_SOFTMAX_CHUNK} ? {n}-col : {_SOFTMAX_CHUNK};'))
+        if not streaming:
+            local[0] = 't0+col'
+        offset, count, tail = '+col', 'count', tail % _SOFTMAX_CHUNK
+    begin = len(source)
     if n != padded:
+        for i, buf in enumerate(local):
+            if i in scalars:
+                continue
+            source.append(f'        vstore_lm_float32x16({buf}+{tail}, (float32x16_t)0.f);')
         source.append('        mfence_lm();')
     for i, index in enumerate(maps):
-        source.append(f'        GM2LM(X{i}+({index})*{n}, t{i}, {n}*sizeof(float));')
-    source.extend(('        mfence_lm();',f'        for (int k=0; k<{n}; k+=16) {{'))
+        if i in scalars:
+            continue
+        source.append(f'        GM2LM(X{i}+({index})*{n}{offset}, {local[i]}, {count}*sizeof(float));')
+    source.extend(('        mfence_lm();',f'        for (int k=0; k<{count}; k+=16) {{'))
     for i,(op,*a) in enumerate(steps):
-        if op == 'input': expr=f'vload_lm_float32x16(t{a[0]}+k)'
+        if op == 'input':
+            expr = f'scalar{a[0]}' if a[0] in scalars else f'vload_lm_float32x16({local[a[0]]}+k)'
         elif op == 'constant': expr=f'(float32x16_t){float(a[0]).hex()}f'
         elif op in BINARY: expr=f'v{a[0]} {BINARY[op]} v{a[1]}'
+        elif op == 'neg' and kind == 'layernorm':
+            # A floating negation on KL3 flushes subnormals and canonicalizes
+            # NaNs in the residual. Preserve all bits except the sign.
+            expr = f'(float32x16_t)svxor_uint32x16(0x80000000u, (uint32x16_t)v{a[0]})'
         elif op == 'neg': expr=f'-v{a[0]}'
         else: expr=f'vabs_float32x16(v{a[0]})'
         source.append(f'            float32x16_t v{i} = {expr};')
-    source.append(f'            vstore_lm_float32x16(t0+k, v{len(steps)-1});')
+    source.append(f'            vstore_lm_float32x16({local[0]}+k, v{len(steps)-1});')
     source.extend(('        }','        mfence_lm();'))
-    if dual: source.append(f'        LM2GM(t0, R+row*{n}, {n}*sizeof(float));\n        mfence();')
-    if kind == 'softmax':
-        if n != padded:
-            # Apply the neutral element after all prologue arithmetic, including negative scales.
-            source.append(f'        for (int k={n}; k<{padded}; ++k) t0[k]=-__builtin_inff();\n        mfence_lm();')
-        source.extend(('        F peak=(F)-__builtin_inff();',f'        for (int k=0;k<{n};k+=16) peak=vvmax_float32x16(peak,vload_lm_float32x16(t0+k));',
-                       f'        F sums=row_exps(t0,{n},vrmax_float32x16(peak));','        mfence_lm();',
-                       f'        store_probs(t0,Y+row*{n},{n},row_inverse(sums));'))
+    if streaming:
+        temp = 'R' if dual else 'Y'
+        source.extend((f'        LM2GM(t0, {temp}+row*{n}+col, count*sizeof(float));', '        mfence();'))
+    if chunked:
+        source[begin:] = ['    ' + line for line in source[begin:]]
+        source.append('        }')
+    if streaming:
+        # Each core processes exactly the rows it just wrote. The native
+        # implementation reads the current stripe before overwriting it.
+        source.append('    }')
+        source.append(f'    kl3_row_softmax_f32({temp}, Y, pid, {programs}, {rows}, {n});')
     else:
-        source.append(f'        finish_model_row<float,{affine}>(t0,Y+row*{n},w,s,{n},{float(eps).hex()}f);')
-    source.extend(('    }','}'))
+        if dual: source.append(f'        LM2GM(t0, R+row*{n}, {n}*sizeof(float));\n        mfence();')
+        if kind == 'softmax':
+            if n != padded:
+                # Apply the neutral element after all prologue arithmetic, including negative scales.
+                source.append(f'        for (int k={n}; k<{padded}; ++k) t0[k]=-__builtin_inff();\n        mfence_lm();')
+            source.extend(('        F peak=(F)-__builtin_inff();',f'        for (int k=0;k<{n};k+=16) peak=vvmax_float32x16(peak,vload_lm_float32x16(t0+k));',
+                           f'        F sums=row_exps(t0,{n},vrmax_float32x16(peak));','        mfence_lm();',
+                           f'        store_probs(t0,Y+row*{n},{n},row_inverse(sums));'))
+        else:
+            source.append(f'        finish_model_row<float,{affine},{_norm_parts(rows, n)}>(t0,Y+row*{n},w,s,{n},{float(eps).hex()}f);')
+        source.append('    }')
+    source.append('}')
     base = '_p800_vector_rows.xpu' if kind == 'softmax' else '_p800_layernorm.xpu'
     return Path(__file__).with_name(base).read_text()+'\n'+'\n'.join(source)+'\n'
 
@@ -132,3 +207,4 @@ def raw_handle(spec):
         pass
     entry.__name__ = symbol(spec)
     return tle.raw.dialect('xpu3', source=native_source(spec))(entry)
+

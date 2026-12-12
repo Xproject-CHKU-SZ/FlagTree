@@ -7,6 +7,7 @@ import functools
 from typing import List
 from pathlib import Path
 
+from triton._utils import find_paths_if, get_iterable_path
 from triton.runtime.build import _build
 from triton.runtime.cache import get_cache_manager
 from triton.backends.compiler import GPUTarget
@@ -605,11 +606,9 @@ def make_launcher(constants, signature, ids, metadata):
             rank = _tensordesc_rank(ty)
             expanded_signature[exp_idx] = ty  # base pointer (void*)
             exp_idx += 1
-            # Only SDNN keeps the tensor_descriptor_base_type handle group (no
-            # TensorDescType conversion in TritonSDNNToLLVM); the cluster path converts
-            # TensorDescType to a single ptr<1>, collapsing the handle group into the
-            # base pointer above -- unconditional expansion doubled the arg count (T-1).
-            if is_sdnn:
+            # The pointer rewrite and SDNN retain the handle fields.
+            # TLE cluster copies use just the base plus shape and strides.
+            if is_sdnn or getattr(metadata, "expanded_descriptors", False):
                 for _ in range(2 * rank):
                     expanded_signature[exp_idx] = "i64"  # handle shape, then strides
                     exp_idx += 1
@@ -1031,24 +1030,16 @@ class XPULauncher(object):
         self._signature = dict(src.signature) if hasattr(src, 'signature') else {}
         self._constants = dict(src.constants) if hasattr(src, 'constants') else {}
         ids = {"ids_of_const_exprs": src.fn.constexprs if hasattr(src, "fn") else tuple()}
-        constants = src.constants if hasattr(src, "constants") else dict()
-
-        def cst_key(i):
-            if isinstance(i, str):
-                return src.fn.arg_names.index(i)
-            if isinstance(i, tuple):
-                assert len(i) == 1, f"unexpected nested constant key: {i}"
-                return i[0]
-            return i
-
-        constants = {cst_key(key): value for key, value in constants.items()}
-        signature = {cst_key(key): value for key, value in src.signature.items()}
-        # Must match make_launcher's descriptor expansion (T-1): the cluster (non-SDNN)
-        # path converts TensorDescType to a single ptr<1>, so only rank .shape (i32) +
-        # rank .strides (i64) follow the base pointer -- the old unconditional SDNN-style
-        # expansion doubled the args and zeroed the trailing grid params.
+        # Flatten nested operands using exactly the same constexpr filter
+        # and leaf order as the compiled kernel. Keep flat calls allocation-free.
+        arg_types = tuple(self._signature.values())
+        paths = find_paths_if(arg_types, lambda _, ty: ty != "constexpr")
+        signature = {i: get_iterable_path(arg_types, path) for i, path in enumerate(paths)}
+        self._nested_paths = paths if any(isinstance(ty, (tuple, list)) for ty in arg_types) else None
+        # Keep the Python expansion in sync with the generated C signature.
         self._is_sdnn = bool(getattr(metadata, "is_sdnn", False))
-        src = make_launcher(constants, signature, ids, metadata)
+        self._expanded_descriptors = self._is_sdnn or getattr(metadata, "expanded_descriptors", False)
+        src = make_launcher(self._constants, signature, ids, metadata)
         mod = compile_module_from_src(src, "__triton_launcher_xpu", metadata.xpu_arch)
         self.launch = mod.launch
         # Everything the launch path can know up front is resolved here: which
@@ -1059,9 +1050,30 @@ class XPULauncher(object):
         sig_types = list(self._signature.values())
         self._num_operands = len(sig_types)
         self._keep = tuple(i for i, ty in enumerate(sig_types) if ty != "constexpr")
-        self._all_kept = len(self._keep) == self._num_operands
+        self._all_kept = self._nested_paths is None and len(self._keep) == self._num_operands
         # Same test make_launcher uses to decide the descriptor expansion.
-        self._maybe_desc = any(str(ty).startswith(("tensordesc", "*tensordesc")) for ty in sig_types)
+        self._maybe_desc = any(str(ty).startswith(("tensordesc", "*tensordesc")) for ty in signature.values())
+
+        # Only ordinary named operands have a one-to-one launch ABI. Select
+        # their live values by name, preserving order and dropping constexprs.
+        from operator import itemgetter
+        self._bound_operands = None
+        if (not getattr(self, "_implicit_dist", False) and
+                all(isinstance(k, str) and isinstance(t, str) and not t.startswith(("tensordesc", "*tensordesc"))
+                    for k, t in self._signature.items())):
+            names = tuple(k for k, t in self._signature.items() if t != "constexpr")
+            if len(names) > 1:
+                self._bound_operands = itemgetter(*names)
+            elif names:
+                self._bound_operands = lambda values: (values[names[0]], )
+            else:
+                self._bound_operands = lambda values: ()
+
+    def launch_bound(self, x, y, z, stream, function, metadata, values):
+        select = self._bound_operands
+        if select is None or _PRINT_TRITON_FUNC:
+            return self(x, y, z, stream, function, metadata, None, None, None, *values.values())
+        return self.launch(x, y, z, stream, function, metadata, None, None, None, *select(values))
 
     def get_flat_runner(self):
         """Bind constexpr filtering for a fixed pointer/scalar kernel ABI.
@@ -1100,7 +1112,9 @@ class XPULauncher(object):
             self.launch(*args)
             return
 
-        if self._all_kept and aligned:
+        if self._nested_paths is not None:
+            filtered = [get_iterable_path(kernel_args, path) for path in self._nested_paths]
+        elif self._all_kept and aligned:
             filtered = kernel_args
         else:
             # zip() semantics of the original loop: operands past the signature
@@ -1123,10 +1137,7 @@ class XPULauncher(object):
         for arg in filtered:
             if isinstance(arg, TensorDescriptor):
                 expanded.append(arg.base)  # tensor with data_ptr/numel
-                # Must match make_launcher's expansion: only SDNN adds the handle group
-                # (i64 shape/strides + padding flag); on the cluster path it is already
-                # folded into the base pointer.
-                if self._is_sdnn:
+                if self._expanded_descriptors:
                     expanded.extend(arg.shape)  # handle shape, i64
                     expanded.extend(arg.strides)  # handle strides, i64
                     expanded.append(arg.padding == "nan")

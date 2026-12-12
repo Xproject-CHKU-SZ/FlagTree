@@ -265,6 +265,8 @@ class XPUOptions:
     num_warps: int = (-1)  # TODO: invalid value, just to keep num_warps function signature
     num_ctas: int = -1  # TODO: invalid value, just to keep num_ctas function signature
     num_stages: int = 1
+    # The option participates in both the JIT and the persistent cache key.
+    dense_activation: bool = bool(int(os.environ.get("TRITONXPU_DENSE_ACTIVATION", 1)))
 
     # use_int4_w4a8
     use_int4_w4a8: bool = False
@@ -386,6 +388,9 @@ class XPUBackend(BaseBackend):
         pm = ir.pass_manager(mod.context)
         pm.enable_debug()
         passes.common.add_inliner(pm)
+        if opt.arch == 3 and not XPUBackend.is_tle_kernel(mod) and xpu.mark_kl3_descriptors(mod):
+            passes.ttir.add_rewrite_tensor_descriptor_to_pointer(pm)
+            metadata["expanded_descriptors"] = True
         passes.ttir.add_rewrite_tensor_pointer(pm)
         passes.ttir.add_combine(pm)
         passes.common.add_canonicalizer(pm)
@@ -458,6 +463,20 @@ class XPUBackend(BaseBackend):
         TTXPU_O_ATOMIC_SIM = 0 if metadata["isCLOSE_TTXPU_O_ATOMIC_SIM"] else int(
             os.environ.get("TRITONXPU_ATOMIC_SIM", 1))
         TTXPU_O_CLOSE_OPT = int(os.environ.get("TRITONXPU_CLOSE_OPTIMIZE", 0))
+        # A retune must not reuse the previous attempt's plan. The ordinary
+        # grid remains the fallback for aliases, small grids and masked tails.
+        metadata["dense_block"] = 0
+        if (opt.dense_activation and opt.xpu_dma_pipeline == 2 and opt.arch == 3 and not TTXPU_O_CLOSE_OPT
+                and not metadata["is_sdnn"] and not opt.xpu_ordered_row_reuse and not opt.kl3_row_softmax
+                and not metadata["is_tle"] and not opt.isCloseCoreTiling and not opt.isCloseClusterLoopGrid
+                and not opt.isCloseVectorization and not opt.isCloseMemoryAsync and not opt.isClusterOneCoreActOnly
+                and core_num == 64 and groups_per_cluster == 1 and max_buffer_size == 512 and not elem_bytes
+                and not opt.enable_fp_fusion and not opt.instrumentation_mode
+                and dict(opt.extern_libs).get("libdevice") == str(Path(__file__).parent / "xpu3/lib/libdevice-xpu3.bc")):
+            block, reversed_io, silu = xpu.llvm.plan_dense_activation(mod)
+            if block:
+                metadata.update(dense_block=block, dense_reversed=reversed_io, dense_silu=silu)
+
         TTSDNN_F_MATMUL_FAST_MODE = int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0))
         TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
         TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
@@ -468,6 +487,11 @@ class XPUBackend(BaseBackend):
         pm = ir.pass_manager(mod.context)
         pm.enable_debug()
         passes.ttir.add_loop_aware_cse(pm)
+        if opt.arch == 3 and not metadata["is_tle"] and (metadata["is_sdnn"] or metadata.get("expanded_descriptors")):
+            # Run after resource selection, before the vendor type converter.
+            if xpu.prepare_kl3_storage(mod, metadata["is_sdnn"]):
+                metadata["kl3_storage"] = True
+                passes.common.add_canonicalizer(pm)
         if metadata["is_tle"]:
             # TLE path: independent IR pipeline, skip all normcopy optimization passes.
             # TritonToTritonXPU adds ClusterLayout encoding needed for type conversion.
@@ -642,7 +666,9 @@ class XPUBackend(BaseBackend):
             xpu.passes.ttxpuir.add_tritonxpu_legalize_pass(pm, XPUBackend.buffer_len, core_num, groups_per_cluster,
                                                            is_use_mask_zero)
             passes.common.add_canonicalizer(pm)
-            if not TTXPU_F_OHTER_VALUE_SIM:
+            # The core-wide tail guard assumes a false read mask also
+            # suppresses every later store. Descriptor bounds are independent.
+            if not TTXPU_F_OHTER_VALUE_SIM and not metadata.get("expanded_descriptors"):
                 xpu.passes.ttxpuir.add_tritonxpu_mask_pass(pm, opt.isClusterOneCoreActOnly, is_use_mask_zero)
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)
@@ -851,6 +877,10 @@ class XPUBackend(BaseBackend):
         llvm.init_targets()
         context = llvm.context()
         llvm_mod = llvm.to_module(mod, context)
+        if metadata.get("dense_block", 0):
+            if not xpu.llvm.emit_dense_activation(llvm_mod, metadata["dense_block"], metadata["dense_reversed"],
+                                                  metadata["dense_silu"]):
+                metadata["dense_block"] = 0
 
         if opt.extern_libs:
             if metadata["is_sdnn"]:
@@ -938,7 +968,9 @@ class XPUBackend(BaseBackend):
         # the LLVM 22 verifier or backend.
         triple = f"xpu{opt.arch}-baidu-none-gnu"
         proc = f"xpu{opt.arch}"
-        scheduled_ir = dma_pipeline.optimize_ir(mod._ir_for_lowering(), metadata, opt.xpu_dma_pipeline)
+        # Never pipeline the already pipelined grid a second time.
+        mode = 0 if metadata.get("dense_block", 0) else opt.xpu_dma_pipeline
+        scheduled_ir = dma_pipeline.optimize_ir(mod._ir_for_lowering(), metadata, mode)
         ir_text = llvm19_toolchain.downgrade_ir(scheduled_ir, "xpu")
         # Merge the payloads in after the downgrade (they are LLVM 19 text).
         try:
@@ -1033,6 +1065,10 @@ class XPUBackend(BaseBackend):
         from .resource_context import current_resource
         args = {"arch": self.target.arch, "resource_kind": current_resource()}
         args.update({k: options[k] for k in XPUOptions.__dataclass_fields__.keys() if k in options})
+        # Respect an explicit per-core buffer override, including the
+        # default numeric value. The second parse sees a normalized options dict.
+        if "dense_activation" not in options and ("buffer_size_limit" in options or "TRITONXPU_BUFFER_SIZE" in os.environ):
+            args["dense_activation"] = False
         return XPUOptions(**args)
 
     def add_stages(self, stages: dict, options: object, language=None) -> None:

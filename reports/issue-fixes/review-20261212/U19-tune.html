@@ -1,0 +1,152 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>U19 · Sigmoid 分块与流水实测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f5;color:#142f40;font:16px/1.72 "Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}header{background:#103549;color:white;padding:30px 0 25px}header div,main,nav>div{width:min(1150px,94%);margin:auto}h1,h2,h3,p{margin:0 0 14px}h1{font-size:clamp(26px,4vw,40px);line-height:1.35}h2{font-size:24px;line-height:1.45}h3{font-size:19px;margin-top:22px}header p{margin:0;max-width:1000px}header small{display:block;letter-spacing:1px;font-weight:bold;color:#a4e6d9;margin-bottom:10px}nav{background:white;box-shadow:0 2px 12px #18334213}nav div{display:flex;gap:8px 22px;align-items:center;flex-wrap:wrap;padding:12px 4px}a{color:#095d8b;text-decoration:underline;text-decoration-color:#a3c2d2;text-underline-offset:4px}a:hover,a:focus{color:#007766}nav a{font-size:15px;font-weight:bold;text-decoration:none}section,figure{background:#fff;padding:25px 30px;margin:19px 0;border-radius:14px;box-shadow:0 2px 12px #18334208}figure{padding:10px}figure img{width:100%;display:block}section:target{outline:2px solid #72bbb4}b,strong{color:#045d57}div.scroll{overflow-x:auto;margin:12px 0 18px}table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:left;vertical-align:top;padding:10px 13px;border-bottom:1px solid #dce6ea}td:first-child,th{font-weight:bold}th{color:#244c60;background:#e8f0f4;white-space:nowrap}tr.hit td{background:#e4f5f1;color:#025c52;font-weight:bold}tr:hover td{background:#f0f7fa}#stock table,#control table{min-width:760px}#pc table,#chain table{min-width:690px}#proof table{min-width:580px}.note{background:#ecf7f4;border-left:4px solid #067b70;border-radius:4px;padding:12px 18px}pre,code{font:14px/1.7 "SFMono-Regular",Consolas,monospace}pre{background:#102e40;color:#e5fcfc;overflow-x:auto;padding:14px;border-radius:6px}details{margin:14px 0}summary{cursor:pointer;color:#21506a;font-weight:bold}summary:hover{text-decoration:underline}#proof td{font-size:14px}#proof a{display:inline-block;margin:2px 0}footer{text-align:center;padding:10px 0 30px}section>:last-child{margin-bottom:0}
+@media(max-width:720px){body{font-size:15px}section{padding:17px}h2{font-size:20px}figure{padding:3px}nav div{gap:6px 14px}td,th{padding:9px}nav a{font-size:14px}}
+@media print{body{background:#fff;font-size:12px}section{padding:4px;box-shadow:none}table,td,th{font-size:11px;padding:4px}div.scroll{overflow:visible}th{white-space:normal}nav,footer{display:none}figure{break-inside:avoid}h2,h3{break-after:avoid}}
+
+.warn{border-left:4px solid #b97124;background:#fff3de;padding:12px 17px;color:#76431a}
+td,th{white-space:nowrap}#proof td{white-space:normal;min-width:85px}#proof td:first-child{min-width:130px}
+</style><header><div><small>U19　 /　 FLAGTREE-OFFICIAL　 /　 c85deb785　 /　 2026-12-12</small><h1>Sigmoid 分块与流水实测</h1><p>连续 FP32，4,194,304 个数。单次中位数从默认 84.343 µs 降至原生联合调参 66.291 µs，双缓冲候选为 58.361 µs，较默认少 30.8%。每核每块 512 个数，预读 1 块，原位展开 16 路。8 次连发均摊 50.433 µs，同轮预分配 eager 50.140 µs。另三轮混合测试超时，保留显式开关，暂不默认启用。</p></div></header>
+<nav><div><a href="审核.html#U19">← 审核表</a><a href="U19.html">前次机器码</a><a href="#compare">取舍</a><a href="#stock">原生</a><a href="#grid">流水</a><a href="#lm">计算</a><a href="#boundary">边界</a><a href="#proof">回执</a><a href="U19-tune.md">Markdown</a></div></nav><main>
+<figure><a href="U19-tune.svg"><img src="U19-tune.svg" width="1120" style="height:auto" alt="每核块宽与实际缓冲数的对照"></a></figure>
+<section id="compare"><h2>01　先选块宽，再选流水和计算方式</h2>
+<p class="note">对这组输入，每核取 512 个数、双缓冲、预读 1 块、16 路展开。单次比未改编译器的联合调参再省 12.0%，与同样预读距离的三缓冲接近。保留双缓冲可以多留 2048 B 栈空间。</p>
+<p class="warn">候选只适用于 P800 KL3 的 64 核 cluster。仍须复核混合测试超时。需要先用原生版本时，可将原例改为 BLOCK=32768、grid=(128,)、buffer_size_limit=2048。</p>
+<div class="scroll"><table><thead><tr><th>路径</th><th>单次 µs</th><th>单次 P25–P75</th><th>8 连发均摊 µs</th><th>栈帧 B</th></tr></thead><tbody>
+<tr><td>原生默认</td><td>84.343</td><td>83.866–84.631</td><td>76.433</td><td>1600</td></tr>
+<tr><td>原生联合调参</td><td>66.291</td><td>65.848–66.771</td><td>58.266</td><td>3200</td></tr>
+<tr><td>单缓冲 · 原位 16 路</td><td>64.862</td><td>64.507–65.259</td><td>57.102</td><td>3712</td></tr>
+<tr><td>双缓冲 · 原 vsigmoidf</td><td>66.919</td><td>66.591–67.404</td><td>58.905</td><td>6016</td></tr>
+<tr class="hit"><td>双缓冲 · 原位 16 路</td><td>58.361</td><td>58.018–58.873</td><td>50.433</td><td>5760</td></tr>
+<tr><td>三缓冲 · 预读 1 块</td><td>58.458</td><td>58.203–58.801</td><td>50.569</td><td>7808</td></tr>
+<tr><td>三缓冲 · 预读 2 块</td><td>58.869</td><td>58.557–59.306</td><td>50.982</td><td>7808</td></tr>
+<tr><td>四缓冲 · 每核 256</td><td>60.554</td><td>60.353–60.953</td><td>52.767</td><td>5760</td></tr>
+<tr><td>eager · 预分配输出</td><td>60.472</td><td>58.446–62.209</td><td>50.140</td><td>—</td></tr>
+<tr><td>eager · 返回新输出</td><td>64.649</td><td>63.254–66.473</td><td>50.940</td><td>—</td></tr>
+</tbody></table></div>
+<p class="">取两次完整运行的共同配置，每种计时各 41 + 41 组。分别合并原始样本取中位数。预热后随机交错，使用同一条流上的设备事件，每次测一发或连续八发，后者除以 8。单次含发射间隙，未计入 JIT 编译。两种口径分开看。</p>
+<p class="">与默认和原生联合调参各比 82 对，候选单次分别更快 82、82 次。与预分配 eager 相比，单次快 60/82，连发快 28/82，连发中位数仍慢 0.293 µs。未证明稳定快于 eager。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/U19-sigmoid-grid.patch">候选补丁</a> · <a href="../../../work/2026-12-12/official-issue-pr/inputs/U19/case.py">原例</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/metrics.json">两轮原始统计</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sweepB/data.json">首轮</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19confirmA/data.json">复测</a></p>
+</section>
+<section id="stock"><h2>02　CoreTiling 的原生参数</h2>
+<p class="">以下 15 组使用 c85deb785 的独立原生构建，每个点 41 次。两组固定 BLOCK 和上限的测试中，单改 num_stages 后的 xpubin 在组内逐字节相同。计时浮动没有对应的流水变化。</p>
+<div class="scroll"><table><thead><tr><th>BLOCK</th><th>上限 B</th><th>num_stages</th><th>实际搬运 B</th><th>栈帧 B</th><th>单次 µs</th><th>连发 µs</th><th>二进制前缀</th></tr></thead><tbody>
+<tr class="hit"><td>8192</td><td>512</td><td>1</td><td>512</td><td>1600</td><td>84.270</td><td>76.430</td><td>23b12b047</td></tr>
+<tr><td>8192</td><td>512</td><td>2</td><td>512</td><td>1600</td><td>83.918</td><td>76.304</td><td>23b12b047</td></tr>
+<tr><td>8192</td><td>512</td><td>3</td><td>512</td><td>1600</td><td>84.233</td><td>76.406</td><td>23b12b047</td></tr>
+<tr><td>8192</td><td>512</td><td>4</td><td>512</td><td>1600</td><td>84.096</td><td>76.377</td><td>23b12b047</td></tr>
+<tr><td>8192</td><td>2048</td><td>1</td><td>512</td><td>1600</td><td>83.829</td><td>76.265</td><td>23b12b047</td></tr>
+<tr><td>16384</td><td>512</td><td>1</td><td>512</td><td>1664</td><td>84.518</td><td>76.979</td><td>761893500</td></tr>
+<tr><td>16384</td><td>1024</td><td>1</td><td>1024</td><td>2176</td><td>71.639</td><td>63.706</td><td>f6b9287ae</td></tr>
+<tr><td>32768</td><td>512</td><td>1</td><td>512</td><td>1664</td><td>87.440</td><td>79.739</td><td>0c9585555</td></tr>
+<tr><td>32768</td><td>1024</td><td>1</td><td>1024</td><td>2176</td><td>70.856</td><td>63.124</td><td>05e877f53</td></tr>
+<tr class="hit"><td>32768</td><td>2048</td><td>1</td><td>2048</td><td>3200</td><td>66.105</td><td>58.189</td><td>dd6424aa6</td></tr>
+<tr><td>32768</td><td>2048</td><td>2</td><td>2048</td><td>3200</td><td>65.950</td><td>58.216</td><td>dd6424aa6</td></tr>
+<tr><td>32768</td><td>2048</td><td>3</td><td>2048</td><td>3200</td><td>65.848</td><td>58.327</td><td>dd6424aa6</td></tr>
+<tr><td>32768</td><td>2048</td><td>4</td><td>2048</td><td>3200</td><td>66.239</td><td>58.231</td><td>dd6424aa6</td></tr>
+<tr><td>65536</td><td>2048</td><td>1</td><td>2048</td><td>3200</td><td>69.698</td><td>61.883</td><td>bf64bf935</td></tr>
+<tr><td>65536</td><td>4096</td><td>1</td><td>4096</td><td>5248</td><td>67.935</td><td>60.287</td><td>10a023733</td></tr>
+</tbody></table></div>
+<p class="">BLOCK=8192 时把上限提至 2048 B，64 核平分后每核仍只有 128 个数。BLOCK=32768 配 512 B 上限也仍要拆分。一起调至 32768 与 2048 B 才得到每次 512 个数。继续增至 65536 与 4096 B，单次反而更慢。</p>
+<p class="">首表的两条原生对照在候选进程中关闭开关复跑，与独立原生版的二进制逐字节相同。默认前缀 23b12b047，联合调参 dd6424aa6。两个表的数据来自不同轮次。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19origA/receipt.json">原生运行</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19origA/data.json">原生计时</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19origA/t_32768_2048_1.s">联合调参汇编</a> · <a href="U19.html">前次分析</a></p>
+</section>
+<section id="grid"><h2>03　LoopGrid 实际缓冲数与预读距离</h2>
+<p class="">保留 BLOCK=8192 与 512 个逻辑程序，把相邻程序中的连续地址合在一起搬运。每个大块横跨 64 核，每核 512 个数时，大块有 32768 个数。首次读入后，一边读下一块，一边在另一块上计算，复用前等待写回。</p>
+<pre>launch = sigmoid[(512,)]
+launch(x, y, 8192, num_warps=8, num_stages=1, is_sdnn=False,
+       sigmoid_stages=2, sigmoid_tile_bytes=2048,
+       sigmoid_lookahead=1, sigmoid_lanes=16)</pre>
+<p class="">上面的内核参数只在本地补丁中可用。sigmoid_stages 默认为 0，显式设为 2 时其余三项可省略。sigmoid_tile_bytes 限制每个缓冲区。预读距离默认取段数减 1。段数指真实本地缓冲区个数，预读距离表示提前多少块发起读。</p>
+<div class="scroll"><table><thead><tr><th>流水</th><th>预读</th><th>申请元素</th><th>实取元素</th><th>缓冲合计 B</th><th>栈帧 B</th><th>单次 µs</th><th>连发 µs</th></tr></thead><tbody>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_1_128_16_0.dis">1 段</a></td><td>0</td><td>128</td><td>128</td><td>512</td><td>2176</td><td>79.916</td><td>72.163</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_2_128_16_1.dis">2 段</a></td><td>1</td><td>128</td><td>128</td><td>1024</td><td>2688</td><td>65.339</td><td>57.754</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_3_128_16_2.dis">3 段</a></td><td>2</td><td>128</td><td>128</td><td>1536</td><td>3200</td><td>65.322</td><td>57.540</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_4_128_16_3.dis">4 段</a></td><td>3</td><td>128</td><td>128</td><td>2048</td><td>3712</td><td>64.873</td><td>56.956</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_1_256_16_0.dis">1 段</a></td><td>0</td><td>256</td><td>256</td><td>1024</td><td>2688</td><td>69.632</td><td>61.995</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_2_256_16_1.dis">2 段</a></td><td>1</td><td>256</td><td>256</td><td>2048</td><td>3712</td><td>60.466</td><td>52.878</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_3_256_16_1.dis">3 段</a></td><td>1</td><td>256</td><td>256</td><td>3072</td><td>4736</td><td>60.790</td><td>53.119</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_3_256_16_2.dis">3 段</a></td><td>2</td><td>256</td><td>256</td><td>3072</td><td>4736</td><td>60.895</td><td>53.118</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_4_256_16_1.dis">4 段</a></td><td>1</td><td>256</td><td>256</td><td>4096</td><td>5760</td><td>60.686</td><td>52.886</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_4_256_16_2.dis">4 段</a></td><td>2</td><td>256</td><td>256</td><td>4096</td><td>5760</td><td>60.641</td><td>53.002</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_4_256_16_3.dis">4 段</a></td><td>3</td><td>256</td><td>256</td><td>4096</td><td>5760</td><td>60.395</td><td>52.813</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_1_512_16_0.dis">1 段</a></td><td>0</td><td>512</td><td>512</td><td>2048</td><td>3712</td><td>64.964</td><td>57.280</td></tr>
+<tr class="hit"><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_2_512_16_1.dis">2 段</a></td><td>1</td><td>512</td><td>512</td><td>4096</td><td>5760</td><td>58.530</td><td>50.478</td></tr>
+<tr class="hit"><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_3_512_16_1.dis">3 段</a></td><td>1</td><td>512</td><td>512</td><td>6144</td><td>7808</td><td>58.337</td><td>50.566</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_3_512_16_2.dis">3 段</a></td><td>2</td><td>512</td><td>512</td><td>6144</td><td>7808</td><td>58.760</td><td>51.015</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_4_512_16_3.dis">4 段</a></td><td>3</td><td>512</td><td>256</td><td>4096</td><td>5760</td><td>60.676</td><td>52.812</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_1_1024_16_0.dis">1 段</a></td><td>0</td><td>1024</td><td>1024</td><td>4096</td><td>5760</td><td>66.100</td><td>58.308</td></tr>
+</tbody></table></div>
+<p class="">本表只列首轮 16 路，每行 41 组。点击段数可看机器码。单缓冲 1024 与双缓冲 512 占用相同的 4096 B 缓冲，后者能把下一次读取与计算重叠。三缓冲预读 1 块在首轮单次略快，复测顺序反转。相对双缓冲，预读 2 块没有进一步收益。</p>
+<p class="">按从大到小的 1024、512、256、128、64 个元素试选。每核缓冲总量限制为 6144 B，另留空间给原路径与溢出，ELF 栈检查仍生效。四段各 512 个数仅缓冲就需 8192 B，故实取 256。两行四段预读 3 的二进制相同。没有测到真正的四段各 512 个数。</p>
+<p class="">CoreTiling.cpp 在 TTIR 上匹配原式和地址。LoopGrid.cpp 的专用生成器经 triton_xpu.cc 绑定，在 backend/compiler.py 生成 LLVM 模块后、链接设备库前插入分支。常规 LoopGrid 仍作回退，未改变通用 num_stages 语义。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/core.cpp">CoreTiling 选择</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/grid.cpp">LoopGrid 实现</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sweepB/s_2_512_16_1.ll">LLVM</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/isa.json">栈帧与指令位置</a></p>
+</section>
+<section id="lm"><h2>04　vsigmoidf 的计算与同步</h2>
+<p class="">固定每核 512 个数、双缓冲和预读 1 块，切换计算入口。旧入口每 16 个值都用一次向量到临时本地内存的中转再读回，包含两条 LM 栅栏。新入口直接读写当前缓冲，按组完成取负、指数、加法和除法，保留原始数学指令。</p>
+<div class="scroll"><table><thead><tr><th>计算入口</th><th>单次 µs</th><th>连发 µs</th><th>栈帧 B</th><th>单次 16 路胜出¹</th><th>连发 16 路胜出¹</th></tr></thead><tbody>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_2_512_1_1.dis">旧向量入口</a></td><td>66.919</td><td>58.905</td><td>6016</td><td>82/82</td><td>81/82</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_2_512_8_1.dis">原位 8 路</a></td><td>58.837</td><td>51.054</td><td>5760</td><td>57/82</td><td>80/82</td></tr>
+<tr class="hit"><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_2_512_16_1.dis">原位 16 路</a></td><td>58.361</td><td>50.433</td><td>5760</td><td>参照</td><td>参照</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_2_512_32_1.dis">原位 32 路</a></td><td>59.076</td><td>51.055</td><td>5760</td><td>61/82</td><td>79/82</td></tr>
+</tbody></table></div>
+<p class="">¹ 每列统计原位 16 路比该行更快的配对次数。改用 16 路原位计算使双缓冲下单次中位数减少 12.8%。固定原位 16 路，从单缓冲改成双缓冲另一次独立对照减少 10.0%。两者基线不同，不能相加。</p>
+<p class="">读实发 xpubin。旧入口 0x0240–0x03a8 在 0x0250 和 0x0398 各等一次，512 个数共 32 组，算术内层执行 64 次 LM 栅栏。首次栅栏可能提前等待刚发出的读取。新入口 0x0214 预取，0x0220–0x03ac 的 16 路内层没有栅栏。到 0x03c4 才等待读取和计算，0x03ec 写回，0x03f0 再同步。保留块级同步。</p>
+<p class="">16 路指展开 16 个独立标量运算。0x02a0 附近仍可见 exp.f.rn，随后是 add.f.rn 和 div.f.rn。加速来自减少中转和等待。没有使用近似倒数或改变指数底数。静态文件还含原路径和末块分支，不能把所有指数指令静态计数当成每次执行次数。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/sigmoid.xpu">设备库实现</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_2_512_1_1.dis">旧入口反汇编</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/s_2_512_16_1.dis">原位反汇编</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sweepB/s_2_512_16_1.s">编译器汇编</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sweepB/s_2_512_16_1.xpubin">实际二进制</a></p>
+</section>
+<section id="boundary"><h2>05　哪些输入值得用</h2>
+<p class="">换用另一台机器的 4 号卡。复用同一批二进制，只变网格与输入长度。两轮各 31 组，表中为合并中位数，单位 µs。小于 1,048,576 个数用 16 次连发，否则用 8 次。此表独立于前面 6 号卡上的主对照。</p>
+<div class="scroll"><table><thead><tr><th>元素数</th><th>默认</th><th>联合调参</th><th>1×512</th><th>2×128</th><th>2×256</th><th>2×512</th><th>3×512 预读 1</th><th>3×512 预读 2</th><th>4×256</th><th>eager 预分配</th></tr></thead><tbody>
+<tr><td>32,768</td><td>15.04</td><td>14.76</td><td>14.76</td><td>14.78</td><td>14.74</td><td>14.95</td><td>14.96</td><td>15.07</td><td>14.80</td><td>12.69</td></tr>
+<tr><td>98,304</td><td>8.95</td><td>8.94</td><td>8.96</td><td>8.93</td><td>8.93</td><td>8.98</td><td>8.95</td><td>8.95</td><td>8.95</td><td>7.92</td></tr>
+<tr><td>196,608</td><td>8.96</td><td>8.99</td><td>8.92</td><td>8.93</td><td>8.93</td><td>8.99</td><td>8.95</td><td>8.97</td><td>8.94</td><td>7.90</td></tr>
+<tr><td>393,216</td><td>9.26</td><td>8.95</td><td>8.95</td><td>8.94</td><td>8.94</td><td>8.97</td><td>8.96</td><td>8.96</td><td>8.96</td><td>7.89</td></tr>
+<tr><td>786,432</td><td>16.23</td><td>13.02</td><td>12.62</td><td>12.78</td><td>11.97</td><td>11.70</td><td>11.74</td><td>12.36</td><td>12.56</td><td>11.97</td></tr>
+<tr><td>1,048,576</td><td>22.01</td><td>18.77</td><td>18.18</td><td>17.23</td><td>17.08</td><td>16.57</td><td>16.57</td><td>17.33</td><td>17.58</td><td>16.94</td></tr>
+<tr class="hit"><td>2,097,152</td><td>40.83</td><td>33.87</td><td>32.90</td><td>31.22</td><td>28.46</td><td>29.32</td><td>29.33</td><td>30.01</td><td>28.81</td><td>28.17</td></tr>
+<tr class="hit"><td>4,194,304</td><td>76.59</td><td>58.51</td><td>57.36</td><td>57.90</td><td>53.48</td><td>50.71</td><td>50.80</td><td>51.40</td><td>53.50</td><td>50.42</td></tr>
+<tr><td>8,388,608</td><td>149.46</td><td>111.66</td><td>110.44</td><td>112.53</td><td>101.34</td><td>97.73</td><td>98.03</td><td>98.37</td><td>100.78</td><td>94.96</td></tr>
+</tbody></table></div>
+<p class="">2×512 表示每核两个缓冲区，每区 512 个 FP32。786432、1048576、4194304 和 8388608 这四个长度中，它在所测编译配置里连发较快。2097152 个数时改用 2×256 更快，可将 sigmoid_tile_bytes 设为 1024。小网格分块收益很小。样本不足以设全局长度阈值。</p>
+<p class="">以设备 12 个 cluster 等步分配估算，2097152 个数用 512 时有 64 个大块，最后一轮只有 4 个 cluster 分到任务。换成 256 后为 128 个大块，最后一轮有 8 个。该现象可解释部分差异，尚无硬件计数器证明其占比。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sizesA/data.json">长度扫描 A</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sizesB/data.json">长度扫描 B</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/sizes.py">计时程序</a></p>
+<h3>正确性与退回原路径的条件</h3>
+<p class="">匹配连续、无掩码、单次读写的两个 FP32 指针，公式为 1 / (1 + exp(−x))。BLOCK 取 1024 到 65536 的二次幂。运行时检查一维网格、32 位索引范围、输入输出不重叠、总元素数可被 64 × 每核块宽整除。无法整除或别名时走原路径。原始无掩码程序本身仍要求输入长度合法。</p>
+<p class="">25 组请求得到 24 份不同的候选二进制。所有 25 组各在原始线性输入和固定种子随机输入上核对 4,194,304 个 FP32，与 P800 eager 逐位相同。计时后再查原例输出和前后各 4096 个哨兵。所有候选 LLVM 通过验证，25 份反汇编均无未知指令。</p>
+<p class="">额外的 63 个设备用例按输入与检查条件分为 32 个预计命中新路径、22 个运行时回退、9 个未匹配。相对开关关闭时，40,140,761 个有限值逐位相同，非有限分类无差异，哨兵未被改写。58 个 sigmoid 用例也对照了 P800 eager FP32，38,830,078 个有限值逐位相同。与相同 CPU 源操作数做 FP64 sigmoid 的最大绝对差为 8.92e-08。</p>
+<p class="">涵盖网格长短、偏移地址、输入输出同址、二维网格、NaN、无穷大和极值。掩码、步长 2、volatile、常数换为 2、SiLU 与非法配置保留旧二进制。另有 5 项设备 pytest、25 项离线匹配和 7196 组逻辑调度检查通过。直接对 BF16、FP16 调 tl.exp 的两个例子在前端拒绝，先转 FP32 的两个例子未匹配。逻辑检查假定栅栏有效，不能替代硬件稳定性测试。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19boundsB/data.json">设备边界 63 项</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pytestB/run.log.zst">5 项回归</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/offline.json">离线匹配</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/schedules.json">逻辑调度</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/guards.py">边界程序</a></p>
+</section>
+<section id="proof"><h2>06　稳定性、版本与回执</h2>
+<p class="warn">混合运行共三次超时。两次已完成单次采样，一次在单次采样中断。超时轮整轮剔除，未把成功片段加入中位数。最后的打印发生在创建事件、发射和等待之前，只能定位当时准备测的配置，不能确定具体阻塞点。</p>
+<h3>如何复核稳定性</h3>
+<p class="">4 号卡分开启动原生默认、联合调参、双缓冲 512 三个内核，各 160 组 × 8 发。每组结束后与原例的 eager 输出做哈希和哨兵核对，全部通过。使用 2442 同一随机种子与二进制重放 11 组编译配置也通过，候选单次 60.800 µs，连发 50.828 µs。使用 2433 重放更宽的 27 组编译配置仍超时。两次回放均不并入主表。</p>
+<p class="">再保留两种随机次序、输出缓冲个数和发射次数，分别将候选替换为两种原生二进制，或统一替换为双缓冲 512 原位 16 路。两组均完整退出。后一组在单次和连发循环中合计调用候选 14,076 次，含丢弃的前五轮。每组测试共 27 个编译输出，结束后核对结果和哨兵，未逐发读回。复用的二进制数量也变少了，仍无法排除驱动、事件、载入或个别流水组合的影响。</p>
+<p class="">下一步在混用多个二进制的测试中把事件创建、入队、设备同步分段记录，逐组缩小参与的二进制集合，待稳定后再讨论默认启用。</p>
+<div class="scroll"><table><thead><tr><th>运行回执</th><th>卡号</th><th>退出码</th><th>用时 s</th><th>复核要点</th></tr></thead><tbody>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19origA/receipt.json">u19origA</a></td><td>6</td><td>0</td><td>23.714</td><td>原生 15 组，41 次</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sweepB/receipt.json">u19sweepB</a></td><td>6</td><td>0</td><td>40.735</td><td>主表首轮，25 组候选及 2 组原生，41 次</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19confirmA/receipt.json">u19confirmA</a></td><td>6</td><td>0</td><td>18.503</td><td>主表第二轮，9 组候选及 2 组原生，41 次</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sweepC/receipt.json">u19sweepC</a></td><td>6</td><td>124</td><td>397.040</td><td>种子 2433，单次完成，未取得连发结果</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19healthB/receipt.json">u19healthB</a></td><td>6</td><td>0</td><td>5.646</td><td>第一次超时后独立复测原生默认及联合调参，各 31 组</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19confirmB/receipt.json">u19confirmB</a></td><td>6</td><td>124</td><td>111.236</td><td>种子 2442，8 连发预热，最后打印 2×512，预读 1，16 路</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19wide0/receipt.json">u19wide0</a></td><td>4</td><td>124</td><td>131.513</td><td>种子 2433 跨卡回放，单次计时，最后打印 3×512，预读 2，16 路</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19replay0/receipt.json">u19replay0</a></td><td>4</td><td>0</td><td>22.613</td><td>种子 2442 跨卡回放，11 组完整完成</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19base0/receipt.json">u19base0</a></td><td>4</td><td>0</td><td>8.913</td><td>原生两种配置分别连发，每种 1280 次</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19opt0/receipt.json">u19opt0</a></td><td>4</td><td>0</td><td>6.239</td><td>只运行 2×512 原位 16 路，1280 次</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19mixStock/receipt.json">u19mixStock</a></td><td>4</td><td>0</td><td>6.915</td><td>保留调度，两种原生二进制对照</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19mixTwo/receipt.json">u19mixTwo</a></td><td>4</td><td>0</td><td>7.797</td><td>保留调度，候选换成同一双缓冲二进制</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sizesA/receipt.json">u19sizesA</a></td><td>4</td><td>0</td><td>10.306</td><td>9 种长度，第一轮</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sizesB/receipt.json">u19sizesB</a></td><td>4</td><td>0</td><td>10.277</td><td>9 种长度，第二轮</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pytestB/receipt.json">u19pytestB</a></td><td>4</td><td>0</td><td>17.062</td><td>补丁自带的 5 项测试</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19boundsB/receipt.json">u19boundsB</a></td><td>4</td><td>0</td><td>51.875</td><td>边界 63 项</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sweepA/receipt.json">u19sweepA</a></td><td>6</td><td>1</td><td>21.878</td><td>检查脚本将缓冲数当作预读距离加一，修正后重测</td></tr>
+<tr><td><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pytestA/receipt.json">u19pytestA</a></td><td>4</td><td>4</td><td>0.158</td><td>初次分发缺测试文件，没有执行测试。补齐文件后重测</td></tr>
+</tbody></table></div>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19sweepC/run.log.zst">首轮中断日志</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19confirmB/run.log.zst">预热中断日志</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19wide0/run.log.zst">跨卡中断日志</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19opt0/data.json">分组压力</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19mixStock/data.json">两种原生</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19mixTwo/data.json">固定双缓冲</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/mix.py">混合对照脚本</a></p>
+<h3>复现版本</h3>
+<p class="">官方源码取自 c85deb785b2b99c656c77767390b72cd5871b875 的独立归档。主机 LLVM 22，设备 XTDK LLVM 19。原生 libtriton 前缀 6d0c650d，sig2 为 1217d064，设备库 9d079d15，后端 c255c1b4。补丁携带 5 项设备回归，应用前已通过 git apply --check --whitespace=error。补丁 SHA-256 为 71f574cb207d1aa46f52aa225a547c5683205dbc0d158198ad5b41c948598b88。</p>
+<p class="">本地实验保留旧向量入口和完整原路径，未修改官方工作区、通用 num_stages、F06 或任何上游 PR。此处只验证算子，未评估整模性能、整模精度或其他架构。</p>
+<p><a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/U19-sigmoid-grid.patch">完整补丁</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/prepare.sh">编译准备</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/build.py">增量编译</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/bench.py">计时脚本</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/evaluate.py">逐项核验</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/inspect_isa.py">反汇编校验</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/test_sigmoid_grid.py">回归源码</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/assemble.log.zst">补丁核验</a> · <a href="../../../work/2026-12-12/official-issue-pr/causes/u19/tune/metrics.json">全部统计</a></p>
+</section><footer><a href="审核.html#U19">返回 U19</a>　·　<a href="U19.html">前次机器码分析</a></footer></main></html>

@@ -114,9 +114,18 @@ def verify_candidate_boundaries(model, *, prepare, validation_inputs, contracts,
         if not checks:
             raise ArithmeticBoundaryError('Candidate did not produce an arithmetic graph')
         completed = True
-    except Exception:
+    except Exception as exc:
         if errors:
             raise ArithmeticBoundaryError(errors[-1]) from None
+        from torch._dynamo.exc import TorchRuntimeError, Unsupported
+        if isinstance(exc, (TorchRuntimeError, Unsupported)):
+            # A dtype-incompatible proposal may fail during FakeTensor
+            # propagation before our backend receives any graph to compare.
+            from ._resource_benchmark import raise_if_device_fault
+            raise_if_device_fault(exc)
+            message = 'Candidate graph capture rejected: ' + str(exc).split('\n\n')[0][:1200]
+            errors.append(message)
+            raise ArithmeticBoundaryError(message) from None
         raise
     finally:
         record.append(dict(passed=completed and bool(checks) and not errors, checks=checks, errors=errors,

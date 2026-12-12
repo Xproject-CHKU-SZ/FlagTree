@@ -95,6 +95,7 @@ def discover(gm):
     views = set()
     bodies = {}
     matrices = set()
+    indexed_points = set()
     for n in sorted(points, key=order.get):
         for root, accesses in indexed.requests(n.all_input_nodes, shapes[n], contraction.registered).items():
             if root not in bodies:
@@ -103,7 +104,25 @@ def discover(gm):
                 matrices.add(root)
             if root in matrices or (bodies[root] is not None and root in points):
                 views.update(v for _, access in accesses for v in access.views)
-    eligible = [n for n in nodes if n in shapes or n in views or n in matrices]
+                indexed_points.update((root, n))
+        # A later pointwise sink can still consume an indexed access.
+        if n in indexed_points:
+            indexed_points.update(u for u in n.users if u in points and epochs[u] == epochs[n])
+
+    # Only enumerate expressions for the specialized emitters. Leave ordinary
+    # ATen (including fan-out) intact for Inductor's loop and buffer analysis.
+    row_points = {target[0] for dest, (_, target) in anchors.items()
+                  if target[0] in points and row._point(target[0]) and epochs[target[0]] == epochs[dest]}
+    for n in reversed(nodes):
+        if n not in points:
+            continue
+        if n in indexed_points:
+            indexed_points.update(p for p in n.all_input_nodes if p in points and epochs[p] == epochs[n])
+        elif n in row_points:
+            row_points.update(p for p in n.all_input_nodes
+                              if p in points and row._point(p) and epochs[p] == epochs[n])
+    needed = indexed_points | row_points
+    eligible = [n for n in nodes if n in needed or n in anchors or n in views or n in matrices]
     ids = {n: i for i, n in enumerate(eligible)}
     def mask(items):
         return sum(1 << ids[n] for n in set(items) if n in ids)
@@ -229,7 +248,7 @@ def discover(gm):
                 if (epochs[root] != epochs[dest] or len(group) > 8 or
                         any(not row._point(n) for n in group)):
                     continue
-                plan = row._leaf_plan(root, group, shape, _value(dest).device)
+                plan = row._leaf_plan(root, group, shape, _value(dest).device, kind)
                 if plan:
                     leaves = tuple(dict.fromkeys([*plan[1], *(p for p in (w,b) if p is not None)]))
                     k = Kernel(dest, kind, group | {dest}, leaves, target, plan)
@@ -238,7 +257,7 @@ def discover(gm):
                         add(k, root)
         options.append(candidates)
     required = mask(n for n in eligible if any(u not in ids for u in n.users))
-    return nodes, eligible, ids, options, required, truncated, decisions
+    return nodes, eligible, ids, options, required, truncated, decisions, len(points - needed)
 
 
 def summarize(selected, eligible):
@@ -260,7 +279,7 @@ def fuse_graph(gm, materialize=False):
     if os.environ.get("FLAGTREE_P800_BUFFER_FUSION", "1") == "1":
         from ._p800_buffer_fusion import optimize
         buffer_audit = optimize(gm)
-    nodes, eligible, ids, options, required, truncated, decisions = discover(gm)
+    nodes, eligible, ids, options, required, truncated, decisions, deferred = discover(gm)
     chosen, stats = solve(options, required)
     alternatives = {}
     single, baseline = solve([[opts[0]] for opts in options], required)
@@ -285,13 +304,24 @@ def fuse_graph(gm, materialize=False):
     alternatives['materialize_shared'] = dict(**once_stats, **summarize(once, eligible))
     one_output, one_stats = solve([[r for r in opts if not r.extra] for opts in options], required)
     alternatives['single_output'] = dict(**one_stats, **summarize(one_output, eligible))
-    tile_readers = Counter(n for r in chosen.values() for n in r.payload.leaves)
-    readers = tile_readers.copy()
+    # Count native readers too, but only a selected tile needs a pinned
+    # buffer. Follow zero-launch views back to its actual producer.
+    readers = Counter()
+    tile_inputs = set()
+    for i in sorted(chosen, reverse=True):
+        region = chosen[i]
+        k = region.payload
+        readers.update(k.leaves)
+        if k.kind != 'native' or (region.charge.launches == 0 and k.dest in tile_inputs):
+            tile_inputs.update(k.leaves)
     readers.update(n for fixed in nodes if fixed not in ids for n in fixed.all_input_nodes)
     audits = [dict(kind='global_plan', visited=len(nodes), tile_families=len(eligible),
-                   candidates=sum(map(len,options)), discarded_candidates=truncated,
+                   deferred_pointwise=deferred, candidates=sum(map(len,options)), discarded_candidates=truncated,
                    fixed_edges=_fixed_edges(nodes, ids), alternatives=alternatives, indexed_boundaries=list(decisions.values()),
                    **stats, **summarize(chosen, eligible))]
+    from ._p800_storage_contract import apply_contracts
+    if not eligible:
+        return [*buffer_audit, *audits, *apply_contracts(gm)]
     graph = torch.fx.Graph()
     env = {}
     for dest in nodes:
@@ -304,7 +334,7 @@ def fuse_graph(gm, materialize=False):
         k = region.payload
         # Several native FX readers may lower to a single kernel. Preserve
         # their native scheduling when no selected tile consumes the cut.
-        shared_point = readers[dest] > 1 and tile_readers[dest] > 0 and pointwise.point(dest)
+        shared_point = readers[dest] > 1 and dest in tile_inputs and pointwise.point(dest)
         if k.kind == 'native' and not shared_point:
             env[dest] = graph.node_copy(dest, env.__getitem__)
             continue
@@ -345,5 +375,4 @@ def fuse_graph(gm, materialize=False):
     graph.lint()
     gm.graph = graph
     gm.recompile()
-    from ._p800_storage_contract import apply_contracts
     return [*buffer_audit, *audits, *apply_contracts(gm)]

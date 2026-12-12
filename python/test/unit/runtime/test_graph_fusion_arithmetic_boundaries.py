@@ -43,6 +43,24 @@ def valued_graph(model, x):
     return graph
 
 
+def inspect_reviewed_on_cpu(model, *, prepare, validation_inputs, record):
+    from triton.experimental.graph_fusion._arithmetic_search import choose_domain, graph_arithmetic
+    from triton.experimental.graph_fusion._model import enable_vendor_capture
+    enable_vendor_capture()
+    graphs = []
+    def capture(gm, inputs):
+        graphs.append(gm)
+        return gm.forward
+    compiled = torch.compile(model, backend=capture, fullgraph=True)
+    for args, kwargs in validation_inputs:
+        a, k = prepare(*args, **kwargs)
+        compiled(*a, **k)
+    rows = [row for gm in graphs for row in graph_arithmetic(gm, reviewed_sdk=True)]
+    record.update(domain=choose_domain(rows), fp32_nodes=sum(r['arithmetic']=='fp32' for r in rows),
+                  runtime=dict(matched=True))
+    return graphs
+
+
 class ArithmeticBoundaryTests(unittest.TestCase):
     def setUp(self):
         torch._dynamo.reset()
@@ -90,11 +108,80 @@ class ArithmeticBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ArithmeticBoundaryError, 'native arithmetic boundary changed'):
                 space.build(('scale',))
 
+    def test_promoting_child_keeps_mixed_parent_mask_and_native_matrix_half(self):
+        class Block(Chain):
+            def forward(self, x, mask):
+                return self.linear(self.scale(x) + torch.relu(mask))
+
+        class Parent(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.block = Block()
+
+            def forward(self, x, mask):
+                return self.block(x, mask)
+
+        with torch.no_grad():
+            master = Parent().eval().requires_grad_(False)
+            low = copy.deepcopy(master).half()
+            x, mask = torch.randn(2, 4), torch.randn(2, 4)
+            record = {}
+            space = LocalPrecisionSpace(low, source_tensors=dict(master.named_parameters()),
+                prepare=lambda x,m: ((x.half(), m.half()), {}), source_prepare=lambda x,m: ((x,m), {}),
+                validation_inputs=[((x,mask),{})], record=record, arithmetic_reviewed_sdk=True,
+                granularity='operator')
+            self.assertIn('block', record['native_parent_inputs'])
+            native = space.build(())
+            torch.testing.assert_close(native(x,mask), low(x.half(),mask.half()), atol=0, rtol=0)
+            # Keep the explicit half boundary on the addition as well.
+            with self.assertRaises(ArithmeticBoundaryError):
+                space.build(('block.scale',))
+
+            class Independent(Block):
+                def forward(self, x, mask):
+                    return self.linear(self.scale(x)), torch.relu(mask)
+
+            master.block = Independent().eval().requires_grad_(False)
+            low = copy.deepcopy(master).half()
+            space = LocalPrecisionSpace(low, source_tensors=dict(master.named_parameters()),
+                prepare=lambda x,m: ((x.half(), m.half()), {}), source_prepare=lambda x,m: ((x,m), {}),
+                validation_inputs=[((x,mask),{})], record={}, arithmetic_reviewed_sdk=True,
+                granularity='operator')
+            candidate = space.build(('block.scale',))
+            expected = low.block.linear(master.block.scale(x.half().float()).half()), torch.relu(mask.half())
+            torch.testing.assert_close(candidate(x,mask), expected, atol=0, rtol=0)
+            self.assertEqual(candidate.block.region.linear.region.weight.dtype, torch.float16)
+
     def test_unreviewed_sdk_does_not_inherit_fp32_region_permission(self):
         with torch.no_grad():
             _, _, _, space, _ = self.space(Chain(), reviewed=False)
             with self.assertRaises(ArithmeticBoundaryError):
                 space.build(('scale',))
+
+    def test_fake_dtype_error_rejects_only_its_candidate(self):
+        from triton.experimental.graph_fusion._arithmetic_boundaries import verify_candidate_boundaries
+        from torch._dynamo.exc import TorchRuntimeError
+
+        class Masked(torch.nn.Module):
+            def forward(self, q):
+                return torch.nn.functional.scaled_dot_product_attention(q, q, q, attn_mask=q.half())
+
+        with torch.no_grad():
+            model = Masked().eval()
+            q = torch.randn(1, 1, 4, 4).half()
+            contracts = [arithmetic_contract(valued_graph(model,q), reviewed_sdk=True)]
+            history = []
+            def verify(value):
+                verify_candidate_boundaries(model, prepare=lambda x: ((x,),{}),
+                    validation_inputs=[((value,),{})], contracts=contracts, reviewed_sdk=True, record=history)
+            with self.assertRaisesRegex(ArithmeticBoundaryError, 'Candidate graph capture rejected'):
+                verify(q.float())
+            self.assertTrue(history[-1]['errors'])
+            verify(q)
+            self.assertTrue(history[-1]['passed'])
+            with patch('torch.compile', side_effect=TorchRuntimeError('XPUERR_EVENTWAIT')):
+                with self.assertRaises(TorchRuntimeError):
+                    verify(q)
 
     def test_unsafe_profiles_never_reach_precision_scoring_or_failed_screen_reopening(self):
         with torch.no_grad():
@@ -138,7 +225,6 @@ class ArithmeticBoundaryTests(unittest.TestCase):
         check_arithmetic_boundaries(valued_graph(Branch(), x), [original], reviewed_sdk=True)
 
     def test_formal_search_splits_coarse_region_and_passes_proof_to_compiler(self):
-        from triton.experimental.graph_fusion._arithmetic_search import graph_arithmetic, choose_domain
         from triton.experimental.graph_fusion._captured_candidates import captured_model_candidate_routes
         class Nested(torch.nn.Module):
             def __init__(self):
@@ -153,25 +239,13 @@ class ArithmeticBoundaryTests(unittest.TestCase):
             x = torch.full((2, 4), 1.0003)
             wanted = low.block[1](master.block[0](x).half())
             scores, record, builds = {}, {}, []
-            def inspect(model, *, prepare, validation_inputs, record):
-                from triton.experimental.graph_fusion._model import enable_vendor_capture
-                enable_vendor_capture()
-                graphs = []
-                def capture(gm, inputs):
-                    graphs.append(gm); return gm.forward
-                compiled = torch.compile(model, backend=capture, fullgraph=True)
-                for args, kwargs in validation_inputs:
-                    a, k = prepare(*args, **kwargs); compiled(*a, **k)
-                rows = [r for gm in graphs for r in graph_arithmetic(gm, reviewed_sdk=True)]
-                record.update(domain=choose_domain(rows), runtime=dict(matched=True))
-                return graphs
             def validate(name, output, *args):
                 scores[name] = (float((output.float() - wanted.float()).abs().sum()),)
                 torch.testing.assert_close(output, wanted, atol=0, rtol=0)
             def build(model, **options):
                 builds.append((model, options))
                 return SimpleNamespace(_f06_audit=[], _f06_resource_allowlist=None)
-            with patch('triton.experimental.graph_fusion._arithmetic_search.inspect_model_arithmetic', inspect), patch(
+            with patch('triton.experimental.graph_fusion._arithmetic_search.inspect_model_arithmetic', inspect_reviewed_on_cpu), patch(
                     'triton.experimental.graph_fusion._model_pipeline.compile_pipeline', build):
                 routes = captured_model_candidate_routes(low, prepare=lambda x: ((x.half(),), {}),
                     source_prepare=lambda x: ((x,), {}), source_tensors=dict(master.named_parameters()),
@@ -179,7 +253,7 @@ class ArithmeticBoundaryTests(unittest.TestCase):
                     precision_score=lambda name: scores[name], record=record,
                     tolerance=dict(atol=3e-4, rtol=3e-4), linear_schedules=('native',),
                     pointwise_policies=('native',), max_precision_trials=12)
-            self.assertTrue(routes)
+            self.assertIn('captured_preserve_operator_native_native', routes)
             self.assertEqual(record['arithmetic_search']['domain'], 'unresolved')
             self.assertTrue(record['local_precision_search']['arithmetic_splits'])
             profiles = record['local_precision_profiles']
@@ -190,6 +264,93 @@ class ArithmeticBoundaryTests(unittest.TestCase):
                 block = getattr(candidate.block, 'region', candidate.block)
                 self.assertEqual(block[1].region.weight.dtype, torch.float16)
                 self.assertTrue(options['precision_options']['arithmetic_boundaries']['contracts'])
+
+    def test_segmented_recovery_keeps_half_and_unknown_ops_inside_a_mixed_block(self):
+        from triton.experimental.graph_fusion._local_precision import compile_source_local_candidate
+
+        class Mixed(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.block = torch.nn.Sequential(Scale(), torch.nn.Linear(4, 4, bias=False), torch.nn.ReLU())
+
+            def forward(self, x):
+                return self.block(x)
+
+        with torch.no_grad():
+            master = Mixed().eval().requires_grad_(False)
+            master.block[1].weight.copy_(torch.eye(4))
+            low = copy.deepcopy(master).half()
+            x = torch.full((2, 4), 1.0003)
+            template = low(x.half())
+            wanted = low.block[2](low.block[1](master.block[0](x).half()))
+            self.assertFalse(torch.equal(template, wanted))
+            record = {}
+            with patch('triton.experimental.graph_fusion._arithmetic_search.inspect_model_arithmetic',
+                       inspect_reviewed_on_cpu), patch('triton.experimental.graph_fusion._model_pipeline.compile_pipeline') as build:
+                route = compile_source_local_candidate(low, lambda x: ((x.half(),), {}), master,
+                    lambda x: ((x,), {}), x, output_template=template, reference=wanted.float(),
+                    tolerance=dict(atol=0.,rtol=0.), record=record, audit=[])
+            self.assertIs(route, build.return_value)
+            self.assertEqual(record['arithmetic_search']['domain'], 'mixed')
+            self.assertEqual(record['granularity'], 'operator')
+            self.assertEqual(record['selected_regions'], ['block.0'])
+            self.assertEqual(record['trials'][0]['selected'], [])
+            candidate = build.call_args.args[0]
+            options = build.call_args.kwargs['precision_options']['arithmetic_boundaries']
+            self.assertTrue(options['reviewed_sdk'])
+            self.assertTrue(any(r['arithmetic']=='fp16' for r in options['contracts'][0]))
+            self.assertTrue(any(r['arithmetic']=='unknown' for r in options['contracts'][0]))
+            self.assertEqual(candidate.block[1].region.weight.dtype, torch.float16)
+            torch.testing.assert_close(candidate(x), wanted, atol=0, rtol=0)
+
+    def test_segmented_recovery_without_verified_math_keeps_native_only(self):
+        from triton.experimental.graph_fusion._local_precision import compile_source_local_candidate
+        low, master = torch.nn.ReLU().eval(), torch.nn.ReLU().eval()
+        x = torch.ones(4).half()
+        record = {}
+        with torch.no_grad(), patch('triton.experimental.graph_fusion._arithmetic_search.inspect_model_arithmetic',
+                                    inspect_reviewed_on_cpu):
+            route = compile_source_local_candidate(low, lambda x: ((x,), {}), master, lambda x: ((x.float(),), {}),
+                x, output_template=x, reference=x.float(), tolerance=dict(atol=0.,rtol=0.), record=record, audit=[])
+        self.assertIsNone(route)
+        self.assertEqual(record['state'], 'no_verified_fp32_compute')
+
+    def test_half_input_before_first_module_keeps_native_preprocessing_for_mixed_candidate(self):
+        class ReluFirst(Chain):
+            def forward(self,x):
+                return self.linear(self.scale(torch.relu(x)))
+
+        with torch.no_grad():
+            master, low, x, space, record = self.space(ReluFirst())
+            self.assertEqual(record['input_precision'], 'original_preprocessing')
+            self.assertTrue(record['zero_promotion_bitwise_equal'])
+            candidate = space.build(('scale',))
+            args, kwargs = space.prepare(x)
+            self.assertEqual(args[0].dtype, torch.float16)
+            # Raw FP32 preprocessing would also widen the first ReLU.
+            expected = low.linear(master.scale(torch.relu(x.half()).float()).half())
+            torch.testing.assert_close(candidate(*args, **kwargs), expected, atol=0, rtol=0)
+
+    def test_incompatible_local_capture_keeps_original_candidate_family(self):
+        from triton.experimental.graph_fusion._captured_candidates import captured_model_candidate_routes
+        low = Chain().eval().requires_grad_(False).half()
+        master = copy.deepcopy(low).float()
+        x = torch.randn(2,4)
+        def compile_native(model, **kwargs):
+            self.assertIs(model, low)
+            return SimpleNamespace(_f06_audit=[], _f06_resource_allowlist=None)
+        record = {}
+        with torch.no_grad(), patch('triton.experimental.graph_fusion._arithmetic_search.inspect_model_arithmetic',
+            inspect_reviewed_on_cpu), patch.object(LocalPrecisionSpace, 'build',
+            side_effect=ArithmeticBoundaryError('native operation changed')), patch(
+            'triton.experimental.graph_fusion._model_pipeline.compile_pipeline', compile_native):
+            routes = captured_model_candidate_routes(low, prepare=lambda x: ((x.half(),), {}),
+                source_prepare=lambda x: ((x,),{}), source_tensors=dict(master.named_parameters()),
+                output_template=low(x.half()), validation_inputs=[((x,), {})], validate=lambda *a: None,
+                precision_score=lambda name: (0,), record=record, tolerance=dict(atol=.003,rtol=.003),
+                linear_schedules=('native',), pointwise_policies=('native',))
+        self.assertIn('captured_preserve_operator_native_native', routes)
+        self.assertEqual(record['local_precision_search']['state'], 'no_equivalent_local_baseline')
 
     def test_inductor_entry_rechecks_contract_before_lowering(self):
         from triton.experimental.graph_fusion._model_inductor import inductor_backend

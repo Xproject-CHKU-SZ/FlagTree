@@ -520,7 +520,8 @@ class WholeGraphTests(unittest.TestCase):
              patch('triton.experimental.graph_fusion._p800_matmul.native_template_eligibility',return_value=nullcontext()), \
              config.patch({'max_autotune_gemm':False}):
             with self.assertRaisesRegex(ValueError,'deliberate'):
-                with p800_gemm_candidates(torch.device('cuda:0'),audit):
+                with patch.object(Scheduler, 'can_fuse', return_value=True), \
+                     p800_gemm_candidates(torch.device('cuda:0'), audit):
                     template=SimpleNamespace(is_template=lambda:True)
                     nonlinear=SimpleNamespace(is_template=lambda:False,get_nodes=lambda:[SimpleNamespace(_body=SimpleNamespace(
                         get_nodes=lambda:[SimpleNamespace(op='call_method',target='sigmoid')]))])
