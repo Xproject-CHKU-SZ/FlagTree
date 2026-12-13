@@ -64,7 +64,7 @@ F08_REQUIRE_TORCH=1 "$MINI" -B -m unittest discover -s "$ENTRY" -p 'test_suite.p
 ```
 
 服务器应27/27，无跳过；本地无 torch 时只能完成22项纯软件检查，5项必须在服务器真正执行。
-通过后开始真实模型，不需要再单独申请一个 CPU 审计阶段：
+测试通过后的模型运行命令如下。
 
 ```bash
 "$MINI" -B "$ENTRY/run_models.py" \
@@ -77,8 +77,8 @@ F08_REQUIRE_TORCH=1 "$MINI" -B -m unittest discover -s "$ENTRY" -p 'test_suite.p
 整个套件固定一张卡，每个子进程启动前复核占用，进程内核实物理卡/PID/cuda:0；失去空闲条件就停止。
 无任何终止他人进程/清共享缓存/安装依赖/改共享 wheel 的操作。
 
-输出 RESULTS.md 是本次实际结果汇总，不是日报。新数据没有生成之前，不填预测收益。
-未更新日报、冻结评测源码、旧 G1/G2 交付或旧原始测量。
+RESULTS.md 汇总实测结果，未测项目不填预测收益。
+冻结评测源码、旧 G1/G2 交付和原始测量保持不变。
 
 ## 依赖
 

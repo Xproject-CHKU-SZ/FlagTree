@@ -2,7 +2,7 @@
 
 ## 范围
 
-用户2026-10-23确认按项目重点模型推进：BGE-M3为主要优化对象，
+2026-10-23 评测范围中，BGE-M3为主要优化对象，
 Qwen/Qwen3-Embedding-0.6B为下一重点接入。MiniLM只作回归，不默认扩大相似模型列表。
 本入口独立另存，不改已完成的五模型短程、长稳、G1/G2冻结产物或共享环境。
 
@@ -68,7 +68,7 @@ F08_REQUIRE_TORCH=1 "$MINI" -B -m unittest discover -s "$ENTRY" -p 'test_top5.py
 
 自动选安全空闲且允许使用的PPU；--exclude-cards 排除预约/禁用卡，默认上限18MiB，
 不自动放宽，整组固定同卡，每个worker核对PID→物理卡→cuda:0。只清理本任务超时子进程组。
-没有下载、安装、清共享缓存或修改wheel/venv的操作，不更新日报。
+没有下载、安装、清共享缓存或修改wheel/venv的操作。
 
 输出：每模型case、gate/编译产物/数值证据、9份原始样本、summary，
 BGE额外node-events，根目录baseline-index与RESULTS.md。缺臂不生成完整性能表，
@@ -76,7 +76,7 @@ BGE额外node-events，根目录baseline-index与RESULTS.md。缺臂不生成完
 
 ## 依赖及边界
 
-DEPENDENCIES.json固定已验证的比较入口6文件、共享选卡/子进程函数2文件、G1/G03模块4文件。
+DEPENDENCIES.json固定比较入口6文件、共享选卡/子进程函数2文件、G1/G03模块4文件。
 检查不匹配先留档，不覆盖服务器实现来使哈希通过。bridge.environment在gate与测量中记录现场身份。
 不调用旧bridge中写死物理14的main/correctness_gate；复用的build、编译函数和新的门禁显式传当前卡。
 原始G03报告runtime_release不修改，显式新执行器在真实门禁中证明使用情况。

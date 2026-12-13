@@ -14,7 +14,7 @@ constexpr：N、BLOCK、APPROXIMATE。Python launcher 要求传入完整源签�
 新增 `test_kernel_contracts.py` 六项纯软件回归：真实 PPU driver 源码的
 18/15 参数复现、首次探针和返回 callable 的完整签名、闭包引用释放、热路径不重编译、
 形状/offset 拒绝。测试使用依赖替身，不能作为 PPU 数值或启动成功证据。
-本轮应先在服务器核对和应用最小补丁，再以新目录仅重跑 MiniLM gate。
+启动修复需在独立目录通过 MiniLM gate。
 G2 arena/offset 仍未绑定实际执行，不能把此次调用修复写成显存优化收益。
 
 ## 范围与门禁
@@ -32,28 +32,10 @@ G2 arena/offset 仍未绑定实际执行，不能把此次调用修复写成显�
 
 本机没有 torch/Triton/PPU：软件合同测试与 dry-run 可做，CPU torch 测试应明确跳过；设备正确性与编译收益待服务器验证。服务器须先跑 `test_runtime.py` 的五项实际 CPU 测试与现有 memory_planner 回归。
 
-## 上传（Mac 终端，仅此新目录，不覆盖旧执行器）
+## 设备验证前提
 
-```bash
-rsync -az --progress --exclude='__pycache__/' \
-  '/Users/a86158/Documents/科研/搜广推AI模型适配优化/FlagTree/python/scripts/f08_flagtree_eval/' \
-  'zhoulexian@192.168.5.112:/bmcp_lvm_fs/zhoulexian/workspace/FlagTree/python/scripts/f08_flagtree_eval/'
-
-rsync -az --progress \
-  '/Users/a86158/Documents/科研/搜广推AI模型适配优化/FlagTree/docs/project-plan/F08-方向与验收边界.md' \
-  'zhoulexian@192.168.5.112:/bmcp_lvm_fs/zhoulexian/workspace/FlagTree/docs/project-plan/'
-```
-
-容器映射：`/workspace/zhoulexian/FlagTree/python/scripts/f08_flagtree_eval/`。上传前若服务器同名目录已存在，先备份、比较哈希，不能覆盖未知服务器修改。不上传本地旧 `memory_planner`、旧 G03 执行器或清理归档。
-
-## 交给服务器 AI 的执行要求
-
-1. 完整阅读本文件与项目 `docs/project-plan/F08-方向与验收边界.md`。保存旧 `converge-and-scale-20260929` 原始结果，不恢复纯 ATen 的 64x128/长稳任务，不更新日报/Word/组会稿。
-2. 校验新目录 MANIFEST；只读确认四模型快照 revision、venv、服务器现有 G03 指纹/设备/顺序护栏及依赖。配置错误只更正到已确认的现有资源，保存 diff；禁止联网下载、改共享 venv、覆盖旧模块。
-3. CPU 测试通过后，核查当次物理 PPU 14 权限/预约/空闲；脚本也会在每子进程前查 ppu-smi，并要求 PID→14 与逻辑 cuda:0 映射。权限不能由“空闲”替代；未知输出/PID namespace 无法证明时停止，不跳过检查、不换卡。
-4. **只跑 MiniLM gate，阈值先用 0/0**。如果 exact GELU 数学实现与 vendor ATen 不逐位一致，保留编译 IR 和误差结果，报告阻塞；不得自动放宽阈值。非零项目阈值必须先获得确认并明确记录。
-5. gate 通过后，使用同一确认阈值，去掉 `--gate-only --limit-models 1` 跑四模型。任何安全/编译/数值失败都保留 failure，不伪造表格，不切回 ATen 后标注为 FlagTree。非首模型缺资源/不支持记录原因。
-6. 回传编译器来源/实际调用、三个对照臂、逐模型候选/拒绝明细、原始 samples 与总峰值、MANIFEST 和退出占用。只有当前 PPU 实跑才是 E2/E3；无收益照实报告。先完成这个有限任务，不扩展新框架/大规模参数搜索。
+在独立测试目录核对 MANIFEST、模型 revision 和执行环境，保留冻结结果。先通过 CPU 测试，再确认运行权限、预约及设备空闲状态。核对物理卡与逻辑设备映射，映射不明时停止。
+先使用 MiniLM 单模型校验，初始绝对及相对容差均为 0。保留异常、误差和编译产物，未经确认不放宽容差。单模型通过后再使用同一阈值执行完整评测。
 
 容器内先校验与 CPU 测试（使用 MiniLM 现有 venv，命令不占卡）：
 
@@ -82,10 +64,10 @@ gate 与数值阈值确认后，完整评测可将上条命令去掉 `--limit-mo
 
 结果入口：`suite-summary.json` → 每模型 `summary.json`；证据在 `gate/{model-plan,bindings,legality,lowering,kernel-probes,compare,result}.json` 和 `gate/compiler/*/gelu.{ttir,ttgir,llir,hgbin}`。9 个测量进程各自保存 compiler、result、preflight、mapping 与日志。错误路径不生成优化收益表。
 
-## 20260929 本地验证记录（不是日报/设备结果）
+## 20260929 本地验证记录
 
 - 新入口：29 项纯软件合同检查通过，5 项 torch CPU 执行测试因本机没有 torch 而跳过（34 项枚举，不能写成 34 项全通过）。
 - 原本地 `python/test/unit/memory_planner` 39 项通过；它不是服务器 185 项套件，未冒充重跑服务器套件。
 - 7 个 Python 文件 AST 语法检查与 CLI help 通过；4 模型 dry-run 仅产生 planned_only，6 个输出文件 SHA 校验通过，未上卡。
-- 只把旧本地交接目录中未列入 MANIFEST 的 4 个 .pyc 移到 `清理归档/20260929_015137_开发缓存/`，可恢复；旧本地交接包 25 项校验通过。旧源码/冻结包/测量/失败记录均保留。
+- 旧交付包 25 项校验通过，原始测量与失败记录保留。
 - 尚未登录上传服务器、未做当前 FlagTree PPU 编译/全图/性能验证。源码是待设备验证的接入候选，不是已经获得优化收益。

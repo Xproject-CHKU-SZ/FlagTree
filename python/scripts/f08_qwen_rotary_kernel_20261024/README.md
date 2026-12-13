@@ -2,7 +2,7 @@
 
 ## 本轮范围
 
-用户已确认局部原型范围。仅 Qwen/Qwen3-Embedding-0.6B、revision 97b0c614…、
+仅 Qwen/Qwen3-Embedding-0.6B、revision 97b0c614…、
 64 句、B32/S24、FP32、cache-off。不是全模型 FlagTree，不是通用 MLIR 融合 Pass。
 本地已写 kernel/执行器/门禁/A-B 入口，但本机没有 torch/triton/PPU，**未验证设备运行或收益**。
 本地 35 项测试中 29 通过、6 项真实 Torch CPU 测试跳过；服务器须 35/35，无跳过。
@@ -64,7 +64,7 @@ F08_REQUIRE_TORCH=1 "$QWEN" -B -m unittest discover -s "$ENTRY" -p 'test_*.py' -
 
 ## 一条设备执行命令（CPU 测试通过、冻结后）
 
-先按团队许可/预约确认可用范围。用户已授权在许可资源内自动选空闲卡；不能仅凭
+自动选卡仅限团队许可且无预约冲突的资源。不能仅凭
 “空闲”认定预约许可。已知预约卡通过 --exclude-cards 排除，团队给定范围可加 --allowed-cards。
 --confirm-allocation 表示操作者已完成这项核对；不改变 18 MiB / 无他人 PID / 0% 合同。
 
@@ -75,7 +75,7 @@ F08_REQUIRE_TORCH=1 "$QWEN" -B -m unittest discover -s "$ENTRY" -p 'test_*.py' -
   --physical-card auto --idle-mib-max 18 --confirm-allocation
 ```
 
-可先加 --gate-only 只执行门禁；默认 gate 通过才自动做六进程 A/B，不因“尚未有收益”停在审计。
+可先加 --gate-only 只执行门禁；默认 gate 通过才自动做六进程 A/B。
 无设备 dry-run 使用 --dry-run，不读 PPU 状态、不会 import torch/triton；
 共享依赖校验在 Mac dry-run 延后（本地已有阅读版注释，不能拿它覆盖服务器冻结实现）。
 新输出目录若存在换编号，不能删除旧结果。
@@ -100,5 +100,5 @@ F08_REQUIRE_TORCH=1 "$QWEN" -B -m unittest discover -s "$ENTRY" -p 'test_*.py' -
 输出包含 gate、G1/G03/派生计划、tuple绑定、微探针/28节点探针/两batch比较、
 TTIR/TTGIR/LLIR/hgbin、六份原始样本、baseline-index、源码/依赖身份、选卡/退出记录。
 组内固定一张卡；超时只终止本任务进程组，使用已验证的旧 launcher，不清共享缓存。
-本轮不跑 STS/A100/长稳，不改共享 wheel/venv，不更新日报，不 commit/push。
-先记录结果，再确认下一轮方向；不因本次成功就自动扩全部 56 条或其他模型。
+不包含 STS/A100/长稳测试，不改共享 wheel/venv。
+结论仅适用于上述 28 条路径，不能外推到全部 56 条或其他模型。

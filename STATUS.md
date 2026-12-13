@@ -25,4 +25,4 @@
 
 历史模型级 G01 保留，G02 Arena、Inductor 改造、跨内核调度、按模型数扩测均暂停。整图峰值与旧验收条款的差异保留在[边界说明](docs/f08/README.md)。旧的卷积展开报错尚无 F08 因果证据，暂不立项。
 
-[Agent 约定](AGENTS.md) · [源码、验证与停止条件](docs/f08/README.md) · [测试工具](tools/f08/check.py)
+[源码、验证与停止条件](docs/f08/README.md) · [测试工具](tools/f08/check.py)

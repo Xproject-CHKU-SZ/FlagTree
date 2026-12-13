@@ -58,7 +58,7 @@ F08_REQUIRE_TORCH=1 "$QWEN" -B -m unittest discover -s "$ENTRY" -p 'test_export_
 ```
 
 先MiniLM环境48项，再Qwen环境19项（含真实导出6项）均无跳过；若失败停留原始证据。
-实际模型通过门禁后直接三臂各3进程，不停在审核完成处。
+实际模型通过门禁后执行三臂对照，每臂 3 个进程。
 默认stage=qwen，all/bge只为兼容保留，本轮不运行。完整Qwen组为gate+9测量进程。
 目录已存在就换新编号，不覆盖/拼接旧gate。DEPENDENCIES12项不匹配先报告，不覆盖凑哈希。
 自动选择许可空闲PPU，18MiB上限不自动增加，完整进程表/0利用率/PID映射，整组同卡。
@@ -68,8 +68,7 @@ F08_REQUIRE_TORCH=1 "$QWEN" -B -m unittest discover -s "$ENTRY" -p 'test_export_
 
 原/派生图、各自指纹、规范化报告、G1/G03、FlagTree四阶段/探针、3×3原始样本、
 baseline-index、实际收益或阻塞、模型环境/物理映射/退出占用。失败也保留原始现场。
-不更新日报，不下载/安装，不改共享环境，不追加长稳/STS/A100，不预先承诺收益。
-完成后回报：做了什么、用了什么方法/工具、结果、局限、下一步与F08/FlagTree方向。
+不下载或安装依赖，不改共享环境，不追加长稳、STS 或 A100 测试。
 
 官方接口依据（不等于本模型已验证）：
 https://docs.pytorch.org/docs/2.10/export.html

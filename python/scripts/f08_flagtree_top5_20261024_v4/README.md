@@ -5,7 +5,7 @@
 仅 Qwen/Qwen3-Embedding-0.6B，固定 v3 模型 revision、64 句、B32/S24、FP32、cache-off。
 基于已验证的 v3 服务器快照，execution/qwen/mul_kernel/tuple_bindings/support/export_adapter
 六文件逐字节保持，见 V3-PINS.json。不是采用本地“阅读版注释”覆盖服务器模块。
-原 DEPENDENCIES.json 的13项保持原样；共享 bridge/planner/wheel/venv 不改。
+DEPENDENCIES.json 固定 13 项依赖。文档修订只影响 README 校验值，bridge、planner 代码和历史基线仍按原值校验。
 PRIOR-BASELINE.json 固定已验证v3包的原始MANIFEST、case、revision、图/输入/编译身份；
 不能通过“改了旧文件再重算旧清单”替换本轮的历史参考。
 新增诊断不会产生新的 FlagTree 优化收益，SiLU 仍为原生算子，Mul 才走真实 FlagTree。
@@ -75,11 +75,11 @@ F08_REQUIRE_TORCH=1 "$QWEN" -B -m unittest discover -s "$ENTRY" -p 'test_peak_di
 逐节点同步会改变分配重叠，不能用其峰值或耗时替代正常结果。
 peak-max(before,after)只是端点没捕获的分配；allocated减去已观察storage的差额
 也可能含图外对象/分配粒度等，均标为未归因，不直接命名为GEMM/attention工作区。
-原始v3包只读核对，不混入当前样本；不做STS/长稳/扩模型/新融合/arena优化/日报。
+原始v3包只读核对，不混入当前样本；不做STS/长稳/扩模型/新融合/arena优化。
 
-本轮在诊断报告完成后停止，由人审核：
+诊断结果的审核要点如下。
 1. 两次重复、两个batch的峰值位置是否一致，是否接近正常对照？
 2. Mul同址是否只降低局部峰值但不影响整图峰值？
 3. 存活大缓冲由谁持有、最后消费者何时执行？
 4. 有无可安全释放/复用且能落到真实FlagTree的候选？
-无证据充分候选就明确停止，不能自动进入优化。
+只有证据充分的候选才适合后续优化。
