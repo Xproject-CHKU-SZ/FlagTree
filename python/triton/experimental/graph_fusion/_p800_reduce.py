@@ -208,7 +208,13 @@ def match(gm, inputs):
 
     # mul-sum: the remaining root is the sum, and it must fold a mul of the
     # two region inputs (not a product internal to a larger fused op).
-    if mul is None or sum_node.args[0] is not mul:
+    if mul is None or 'out' in sum_node.kwargs:
+        return None
+    if sum_node.args:
+        if sum_node.args[0] is not mul or 'input' in sum_node.kwargs:
+            return None
+    elif (sum_node.target is not torch.sum or sum_node.kwargs.get('input') is not mul
+          or sum_node.kwargs.keys() - {'input', 'dim', 'keepdim', 'dtype'}):
         return None
     if not _is_last_dim(_arg(sum_node, 'dim', 1)):
         return None

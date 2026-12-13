@@ -10,10 +10,14 @@ _search = ContextVar('f06_subgraph_search', default=None)
 _overrides = ContextVar('f06_selected_guard_schedules', default=None)
 
 
-def has_cuda_autocast(graph):
+def has_cuda_autocast(graph, *, ignore_disabled=False):
     import torch
+    disabled = ()
+    if ignore_disabled:
+        from ._p800_gelu_plan import _balanced_disabled_autocast
+        disabled = _balanced_disabled_autocast(graph)
     return torch.is_autocast_enabled('cuda') or any(
-        n.op == 'call_function' and getattr(n.target, '__name__', None) in
+        n not in disabled and n.op == 'call_function' and getattr(n.target, '__name__', None) in
         ('_enter_autocast', '_exit_autocast', 'wrap_with_autocast') for n in graph.nodes)
 
 
@@ -25,6 +29,27 @@ def _inplace_position(target):
         return positional.index('inplace') if 'inplace' in positional else None
     except (TypeError, ValueError):
         return None
+
+
+def _deterministic_dropout(node):
+    # ATen's seeded tag covers stochastic and deterministic dropout alike.
+    # Only bypass it for the non-mutating overloads with static arguments.
+    import torch
+    import torch.nn.functional as F
+    if node.op != 'call_function' or node.target not in (
+            F.dropout, torch.dropout, torch.ops.aten.dropout.default):
+        return False
+    functional = node.target is F.dropout
+    names = ('input', 'p', 'training', 'inplace') if functional else (
+        'input', 'p', 'train')
+    from ._patterns import _bind
+    defaults = {'p': .5, 'training': True, 'inplace': False} if functional else None
+    args = _bind(node, names, defaults)
+    if args is None:
+        return False
+    p, train = args['p'], args['training' if functional else 'train']
+    return (args.get('inplace', False) is False and type(train) is bool
+            and type(p) in (int, float) and 0 <= p <= 1 and (not train or p in (0, 1)))
 
 
 def has_implicit_replay_effect(graph):
@@ -56,7 +81,7 @@ def has_implicit_replay_effect(graph):
             return True
         if target is F.multi_head_attention_forward and arg('training', 13, True) is not False and arg('dropout_p', 10) != 0.:
             return True
-        if 'dropout' in name and arg('training', 2, True) is not False:
+        if 'dropout' in name and arg('training', 2, True) is not False and not _deterministic_dropout(node):
             return True
         if name == 'rrelu' and arg('training', 3, False) is not False:
             return True
@@ -73,6 +98,8 @@ def uses_randomness(graph):
     import torch
     for node in graph.nodes:
         if node.op in ('call_method', 'call_function'):
+            if _deterministic_dropout(node):
+                continue
             if torch.Tag.nondeterministic_seeded in getattr(node.target, 'tags', ()):
                 return True
             name = getattr(node.target, '__name__', node.target)

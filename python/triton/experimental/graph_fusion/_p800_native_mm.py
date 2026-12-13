@@ -36,10 +36,13 @@ def match(gm, inputs, *, vendor_product=False):
             return None
     M, K, N = int(a.shape[0]), int(a.shape[1]), int(b.shape[1])
 
+    from ._patterns import _pair
     nodes = [n for n in gm.graph.nodes if n.op in ('call_function', 'call_method')]
     mm = add = act = None
     for node in nodes:
-        name = getattr(getattr(node, 'target', None), '__name__', '')
+        name = getattr(node.target, '__name__', '')
+        if not vendor_product and node.op == 'call_method' and node.target in ('matmul', 'mm', 'add'):
+            name = node.target
         if mm is None and (name in ('mm', 'matmul') or node.target in (
                 torch.mm, torch.matmul, torch.ops.aten.mm.default, torch.ops.aten.matmul.default)):
             mm = node
@@ -57,14 +60,36 @@ def match(gm, inputs, *, vendor_product=False):
     if mm is None or add is None:
         return None
     placeholders = tuple(node for node in gm.graph.nodes if node.op == 'placeholder')
-    if len(placeholders) != 3 or tuple(mm.args) != placeholders[:2]:
+    aten_mm = mm.target in (torch.ops.aten.mm.default, torch.ops.aten.matmul.default)
+    product = mm.args if aten_mm and not mm.kwargs else _pair(mm, 'matmul')
+    if len(placeholders) != 3 or product != placeholders[:2]:
         return None
-    if (len(add.args) != 2 or set(add.args) != {mm, placeholders[2]} or
-            add.kwargs.get('alpha', 1) != 1 or 'out' in add.kwargs):
+    if add.target is torch.ops.aten.add.Tensor:
+        if len(add.args) != 2 or set(add.kwargs) - {'alpha'} or add.kwargs.get('alpha', 1) != 1:
+            return None
+        operands = add.args
+    else:
+        operands = _pair(add, 'add')
+    if not operands or (vendor_product and len(add.args) != 2):
         return None
+    # The native kernel owns the product. A private dense clone adds no
+    # observable storage or value. The vendor path still needs its fixed ABI.
+    copied = None
+    if set(operands) != {mm, placeholders[2]}:
+        if vendor_product or len(mm.users) != 1:
+            return None
+        copied, = mm.users
+        if not ((copied.op == 'call_method' and copied.target == 'clone') or
+                (copied.op == 'call_function' and copied.target in (torch.clone, torch.ops.aten.clone.default))):
+            return None
+        if (copied.args != (mm,) or tuple(copied.users) != (add,) or
+                set(operands) != {copied, placeholders[2]} or set(copied.kwargs) - {'memory_format'} or
+                copied.kwargs.get('memory_format') not in (None, torch.preserve_format, torch.contiguous_format)):
+            return None
     # Activation must directly consume the add.
     if act is not None:
-        if act.args[0] is not add:
+        from ._p800_flat import _activation_operand
+        if _activation_operand(act) is not add:
             return None
         if act.target in (torch.ops.aten.clamp_min.default,) or getattr(act.target, '__name__', '') in ('clamp', 'clamp_min'):
             min_v = act.kwargs.get('min', act.args[1] if len(act.args) > 1 else None)
@@ -90,9 +115,9 @@ def match(gm, inputs, *, vendor_product=False):
         dtype = str(a.dtype).removeprefix('torch.')
         kind = ('bias_add', 'silu', 'relu', 'gelu_tanh', 'gelu_exact')[act_code]
         supported = (dtype == 'bfloat16' and act_code in (1, 2) and 0 < M * N <= 65536)
-        if K == 64 and (M, N) in ((64, 1024), (512, 1024), (2048, 2048)):
-            supported |= (act_code == 4 and dtype == 'bfloat16' and toolchain_available()
-                          or (dtype == 'bfloat16' or act_code == 3) and configuration(kind, dtype, M, N) is not None)
+        if not supported and K == 64 and (M, N) in ((64, 1024), (512, 1024), (2048, 2048)):
+            supported = (act_code == 4 and dtype == 'bfloat16' and toolchain_available()
+                         or (dtype == 'bfloat16' or act_code == 3) and configuration(kind, dtype, M, N) is not None)
         if not supported or os.environ.get('FLAGTREE_FLAT_ADD', '1') != '1':
             return None
     # GELU split is fp32-only: for fp16 the matmul kernel's accumulation order
@@ -121,6 +146,8 @@ def match(gm, inputs, *, vendor_product=False):
     # Anything consuming the add (gelu/silu/cast/extra arithmetic) is declined:
     # the native kernel computes exactly matmul+bias(+relu).
     allowed = {mm, add} | ({act} if act is not None else set())
+    if copied is not None:
+        allowed.add(copied)
     if any(node not in allowed for node in nodes):
         return None
     for user in add.users:

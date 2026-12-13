@@ -13,7 +13,6 @@ changes the native path when the matcher returns ``None``.
 """
 import hashlib
 import json
-import operator
 import os
 import tempfile
 
@@ -31,12 +30,6 @@ def _fallback_enabled():
 _TLE_DTYPES = ('float32', 'float16')
 
 
-def _is(node, targets, name):
-    target = getattr(node, 'target', None)
-    return target in targets or getattr(target, '__name__', '') == name
-
-
-
 def _output_nodes(gm):
     import torch
     out = next((n for n in gm.graph.nodes if n.op == 'output'), None)
@@ -50,11 +43,38 @@ def _output_nodes(gm):
     return frozenset()
 
 
-def _placeholder_operands(node):
+def _add_operands(node):
     import torch
-    return (len(node.args) >= 2
-            and all(isinstance(item, torch.fx.Node) and item.op == 'placeholder'
-                    for item in node.args[:2]))
+    from ._patterns import _bind, _pair
+    if isinstance(node, torch.fx.Node) and node.target is torch.ops.aten.add.Tensor:
+        args = _bind(node, ('self', 'other', 'alpha'), {'alpha': 1})
+        if args and type(args['alpha']) in (int, float) and args['alpha'] == 1:
+            return args['self'], args['other']
+        return None
+    return _pair(node, 'add')
+
+
+def _activation_operand(node):
+    import torch
+    from torch.nn import functional as F
+    if node.target in (F.gelu, torch.ops.aten.gelu, torch.ops.aten.gelu.default):
+        from ._resource_fx import _gelu_arguments
+        args = _gelu_arguments(node)
+        return args[0] if args else None
+    if node.target in (torch.ops.aten.silu.default, torch.ops.aten.relu.default):
+        from ._patterns import _bind
+        args = _bind(node, ('self',))
+        return args['self'] if args else None
+    if node.target is torch.ops.aten.silu.out or 'out' in node.kwargs:
+        return None
+    if node.args:
+        return node.args[0]
+    if node.target in (F.silu, F.relu):
+        if node.kwargs.get('inplace', False) is not False or node.kwargs.keys() - {'input', 'inplace'}:
+            return None
+    elif node.target is not torch.relu or set(node.kwargs) != {'input'}:
+        return None
+    return node.kwargs.get('input')
 
 
 def match(gm, inputs):
@@ -65,12 +85,10 @@ def match(gm, inputs):
     act_targets = {
         'silu': (F.silu, torch.nn.functional.silu, torch.ops.aten.silu.default,
                  torch.nn.SiLU, torch.ops.aten.silu.out),
-        'relu': (F.relu, torch.relu, torch.relu_, torch.ops.aten.relu.default),
+        'relu': (F.relu, torch.relu, torch.relu_, torch.ops.aten.relu.default, 'relu'),
         'gelu_tanh': (torch.ops.aten.gelu.default,),
         'gelu_exact': (torch.ops.aten.gelu.default,),
     }
-    add_targets = (torch.add, operator.add, torch.ops.aten.add.Tensor,
-                   torch.ops.aten.add.Scalar, torch.ops.aten.add.default)
     nodes = [n for n in gm.graph.nodes if n.op != 'output']
     if not nodes or not isinstance(inputs, (tuple, list)):
         return None
@@ -122,16 +140,12 @@ def match(gm, inputs):
         from ._p800_vector_rows import configuration
         if configuration(act, dt, m, n) is None:
             return None
-    if not act_node.args:
-        return None
-    add_node = act_node.args[0]
+    add_node = _activation_operand(act_node)
     # The activation must consume the add of the two region inputs. Matching a
     # stray add elsewhere in the region would replace the activation with add.
-    if not isinstance(add_node, torch.fx.Node) or not _is(add_node, add_targets, 'add'):
-        return None
-    if add_node.kwargs.get('alpha') not in (None, 1):
-        return None
-    if not _placeholder_operands(add_node) or set(add_node.args[:2]) != {n for n in nodes if n.op == 'placeholder'}:
+    operands = _add_operands(add_node)
+    if (not operands or not all(isinstance(x, torch.fx.Node) and x.op == 'placeholder' for x in operands)
+            or set(operands) != {n for n in nodes if n.op == 'placeholder'}):
         return None
     if _fallback_enabled():
         # After the sigmoid-identity GELU(tanh) rewrite and the wider XBLOCK cap

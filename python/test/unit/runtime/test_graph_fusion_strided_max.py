@@ -172,3 +172,15 @@ def test_p800_nonfinite_maxima_and_indices(variant):
         pytest.skip("P800 device required")
     row = device_case(variant)
     assert all(value == 0 for key, value in row.items() if key.endswith('_outside')), row
+
+
+def test_large_output_requires_compact_three_dimensional_layout_and_int32_extents():
+    with FakeTensorMode():
+        x = torch.empty(262145, 2, 8192, device='cuda')
+        assert routing._wide_strided_axis(x, -2)
+        expanded = torch.empty_strided(x.shape, (0, 8192, 1), device='cuda')
+        assert not routing._wide_strided_axis(expanded, 1)
+        assert not routing._wide_strided_axis(x.unsqueeze(0), 2)
+        assert not routing._wide_strided_axis(torch.empty(2**31, 2, 16, device='cuda'), 1)
+        assert not routing._wide_strided_axis(torch.empty(3, 2**31, 16, device='cuda'), 1)
+        assert not routing._wide_strided_axis(torch.empty(2, 3, 2**31, device='cuda'), 1)

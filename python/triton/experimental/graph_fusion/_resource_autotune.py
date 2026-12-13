@@ -14,7 +14,7 @@ import operator
 import statistics
 import threading
 
-from ._resource_fx import build_region, context_fingerprint, unsafe_sdnn_sum
+from ._resource_fx import _add_gelu_mode, build_region, context_fingerprint, unsafe_sdnn_sum
 
 
 @dataclass(frozen=True)
@@ -38,22 +38,6 @@ def _matrix(node):
         node.op == 'call_function' and node.target in (
             torch.mm, torch.matmul, operator.matmul, torch.ops.aten.mm.default,
             torch.ops.aten.matmul.default))
-
-
-def _add_gelu_mode(nodes):
-    import torch
-    if len(nodes) != 2:
-        return None
-    add, gelu = nodes
-    if not ((add.op == 'call_method' and add.target == 'add') or
-            (add.op == 'call_function' and add.target in
-             (operator.add, torch.add, torch.ops.aten.add.Tensor, torch.ops.aten.add.Scalar))):
-        return None
-    if (gelu.op != 'call_function' or gelu.target not in
-            (torch.nn.functional.gelu, torch.ops.aten.gelu.default)):
-        return None
-    operand = gelu.args[0] if gelu.args else gelu.kwargs.get('input', gelu.kwargs.get('self'))
-    return gelu.kwargs.get('approximate', 'none') if operand is add else None
 
 
 def candidate_plans(gm, inputs, *, single_kernel=None, split_reductions=False, split_gelu=False):
@@ -194,7 +178,7 @@ def context_key(gm, inputs, environment_key):
     from pathlib import Path
     source = b''.join((Path(__file__).parent / p).read_bytes() for p in (
         '_resource_autotune.py', '_p800_shared_fp32.py', '_p800_inline_fp32.py', '_p800_fp32_region.py', '_p800_fp32_mm.py', '_resource_benchmark.py', '_resource_runtime.py', '_resource_fx.py', '_resource_entry.py',
-        '_p800_generated.py', '_resource_codegen.py', '_p800_matmul.py', '_p800_native_mm.py', '_p800_bound_launch.py', '_p800_reduce.py', '_p800_flat.py', '_p800_dsa.py',
+        '_p800_generated.py', '_resource_codegen.py', '_p800_matmul.py', '_p800_native_mm.py', '_patterns.py', '_p800_bound_launch.py', '_p800_reduce.py', '_p800_flat.py', '_p800_dsa.py',
         '_p800_inductor_softmax.py', '_p800_add_gelu.py', '_p800_bf16_gelu.py', '_p800_bf16_gelu.xpu', '_p800_vector_rows.py', '_p800_vector_rows.xpu', '_p800_inductor_vector_rows.py', '_p800_inductor_gelu.py', '_p800_layernorm.py', '_p800_layernorm.xpu', '_p800_inductor_layernorm.py'))
     cpu_entry = Path(__file__).with_name('_resource_entry.c')
     if cpu_entry.is_file():

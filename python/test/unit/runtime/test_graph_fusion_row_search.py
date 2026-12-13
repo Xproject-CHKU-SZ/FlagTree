@@ -9,6 +9,50 @@ from triton.experimental.graph_fusion._p800_model_schedule import _row_reduction
 
 
 class RowSearchTests(unittest.TestCase):
+    def test_masked_mean_xblock_applies_to_short_irregular_fp32_rows_only(self):
+        from triton.experimental.graph_fusion._p800_model_schedule import _embedding_reduction_xblock
+
+        source = ("# *i64, *fp32\nr0_numel = 18\nx0 = (xindex % 384)\nx1 = xindex // 384\n"
+                  "totals = tl.sum(values, 1)\ncount = tl.sum(weights, 1)")
+        for n in (13, 18):
+            self.assertEqual(_embedding_reduction_xblock(source.replace('= 18', f'= {n}')), 32)
+        for n in (8, 16, 32, 119):
+            self.assertIsNone(_embedding_reduction_xblock(source.replace('= 18', f'= {n}')))
+        for a, b in (('*i64', '*i32'), ('*fp32', '*fp16'), ('% 384', '% 128'), ('tl.sum', 'tl.max')):
+            self.assertIsNone(_embedding_reduction_xblock(source.replace(a, b)))
+
+    def test_long_masked_mean_preserves_both_sums_and_ignores_other_reductions(self):
+        import torch
+        from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
+        from triton.experimental.graph_fusion._p800_model_schedule import expose_embedding_mask_floor
+
+        for n, stride, op, expected in ((119, 0, 'mul', True), (151, 0, 'mul', True), (64, 0, 'mul', False),
+                                        (119, 1, 'mul', False), (119, 0, 'add', False)):
+            with self.subTest(length=n, stride=stride, op=op):
+                graph = torch.fx.Graph()
+                mode = FakeTensorMode()
+                mask = graph.placeholder('mask')
+                tensor = graph.placeholder('tensor')
+                shape = (2, n, 384)
+                raw = torch.empty(shape if stride else (2, n, 1), dtype=torch.int64, device='meta')
+                mask.meta['val'] = FakeTensor(mode, raw.expand(shape), torch.device('cuda:0'))
+                cast = graph.call_method('to', (mask, torch.float32))
+                product = graph.call_method(op, (tensor, cast))
+                product.meta['val'] = FakeTensor(mode, torch.empty(shape, device='meta'), torch.device('cuda:0'))
+                numerator = graph.call_function(torch.sum, (product, 1))
+                count = graph.call_method('sum', (cast, 1))
+                count.meta['val'] = FakeTensor(mode, torch.empty((2, 384), device='meta'), torch.device('cuda:0'))
+                denom = graph.call_function(torch.clamp, (count,), {'min': 1.e-9})
+                graph.output(graph.call_method('div', (numerator, denom)))
+                gm = torch.fx.GraphModule({}, graph)
+                data = torch.randn(shape)
+                weights = torch.randint(2, (2, n, 1)).expand(shape)
+                ref = gm(weights, data)
+                self.assertEqual(bool(expose_embedding_mask_floor(gm)), expected)
+                gm.graph.lint()
+                self.assertEqual(numerator.target is count.target, expected)
+                torch.testing.assert_close(gm(weights, data), ref, atol=0, rtol=0)
+
     def test_row_backend_options_are_forwarded_only_to_the_owning_jit(self):
         fn,other=object(),object()
         source=SimpleNamespace(fn=fn); foreign=SimpleNamespace(fn=other)

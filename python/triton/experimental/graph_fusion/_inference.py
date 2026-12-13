@@ -414,19 +414,22 @@ def _call_name(target: Any) -> str:
     return str(target)
 
 
-def _tensor_rich_comparison(node: fx.Node) -> bool:
-    """Dynamo can retain Tensor's Python comparison method instead of aten.eq etc."""
-    if (node.op != "call_method" or node.target not in
-            ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__")
-            or len(node.args) != 2 or node.kwargs):
+def _pure_tensor_method(node: fx.Node) -> bool:
+    """Only known Tensor methods whose trailing underscore is part of a dunder."""
+    if node.op != "call_method" or node.kwargs:
+        return False
+    unary = node.target in ("__neg__", "__abs__")
+    if not unary and node.target not in ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__",
+                                        "__mul__", "__add__", "__sub__", "__truediv__"):
+        return False
+    if len(node.args) != (1 if unary else 2):
         return False
     from torch._subclasses.fake_tensor import FakeTensor
     operands = [arg.meta.get("example_value", arg.meta.get("val")) if isinstance(arg, fx.Node) else arg
                 for arg in node.args]
     tensors = (torch.Tensor, torch.nn.Parameter, FakeTensor)
-    # Unknown subclasses/objects may implement their own comparison. Plain
-    # Tensor rich comparisons return fresh bool storage and never write either operand.
-    return type(operands[0]) in tensors and type(operands[1]) in (*tensors, int, float, bool, complex)
+    # Unknown subclasses can override even a normally pure method.
+    return type(operands[0]) in tensors and (unary or type(operands[1]) in (*tensors, int, float, bool, complex))
 
 
 def _mutation_reason(node: fx.Node) -> Optional[str]:
@@ -440,7 +443,7 @@ def _mutation_reason(node: fx.Node) -> Optional[str]:
     # Python appends "_" to keyword-named operators. Their mutating variants
     # (iand, ior, ...) have distinct identities in _MUTATING_CALLABLES.
     if (short.endswith("_") and node.target not in (operator.and_, operator.or_, operator.not_, operator.is_)
-            and not _tensor_rich_comparison(node)):
+            and not _pure_tensor_method(node)):
         return "inplace_call"
     if node.kwargs.get("inplace") is True:
         return "inplace_keyword"
@@ -695,8 +698,8 @@ def _find_small_matmul(analysis: _Analysis):
 def _find_matmul_epilogue(analysis: _Analysis, *, small: bool):
     """Recognize dense GEMM epilogues without reading tensor values.
 
-    The small policy retains its bounds and diagnostic codes. The large policy
-    shares the same dtype, layout, broadcast and precision requirements.
+    Only P800's single-kernel ReLU path has extended admission. Other
+    activations and the large policy retain their precision requirements.
     """
     activations = {
         "matmul_bias": "none",
@@ -728,7 +731,10 @@ def _find_matmul_epilogue(analysis: _Analysis, *, small: bool):
         return None, "small_matmul_rank_or_inner_dimension"
     m, k = x.shape
     n = w.shape[1]
-    if min(m, n, k) <= 0 or (small and not (m <= 64 and n <= 1024 and k <= 128)):
+    from ._p800_matmul import is_p800
+    native_relu = small and x.dtype == torch.float32 and match.kind == "matmul_bias_relu" and is_p800(x)
+    max_rows = 128 if native_relu else 64
+    if min(m, n, k) <= 0 or (small and not (m <= max_rows and n <= 1024 and k <= 128)):
         return None, "outside_small_matmul_bounds"
     if bias.ndim == 0:
         strides = (0, 0)
@@ -822,16 +828,23 @@ def _single_inductor_kernel(sources):
 
 def _make_small_matmul_plan(analysis, spec, fallback):
     from torch._inductor import config
-    from ._p800_matmul import is_p800, native_template_eligibility
+    from ._p800_matmul import is_p800, native_template_eligibility, static_mm_timing
     value = (analysis.example_inputs + analysis.attr_values)[spec.indices[0]]
     p800 = is_p800(value)
     options = _small_matmul_options()
+    timing = nullcontext()
     if p800:
         # The temporary NVIDIA heuristic override is not part of native graph
         # cache identity. Do not reuse a graph produced without this policy.
         options.update(fx_graph_cache=False, fx_graph_remote_cache=False)
+        # KL3 reports zero for CUDA's opt-in SM budget. Applying NVIDIA's
+        # shared-memory estimate to that sentinel discards every template.
+        if (value.device.type == "cuda" and hasattr(config, "max_autotune_prune_choices_based_on_shared_mem")
+                and getattr(torch.cuda.get_device_properties(value.device), "shared_memory_per_block_optin", None) == 0):
+            options["max_autotune_prune_choices_based_on_shared_mem"] = False
+            timing = static_mm_timing()
     scope = native_template_eligibility(value.device) if p800 else nullcontext()
-    with scope, config.patch(options):
+    with scope, config.patch(options), timing:
         plan = _make_compiler_plan(analysis, fallback, None, prepare_launch=not p800, require_p800_kernel=p800)
     kernel_name = _single_inductor_kernel(plan.generated_sources)
     plan.plan_info.update(
@@ -1391,6 +1404,14 @@ def compile_static(
         if _small_matmul_device_supported((analysis.example_inputs + analysis.attr_values)[small.indices[0]]):
             return _make_small_matmul_plan(analysis, small, fallback)
         small_reason = "small_matmul_requires_nvidia_sm80_or_p800"
+
+    if small_reason == "small_matmul_requires_full_precision_reduction" and analysis.match.kind == "matmul_bias_relu":
+        from ._p800_matmul import is_p800
+        value = (analysis.example_inputs + analysis.attr_values)[0]
+        if value.dtype == torch.float16 and is_p800(value):
+            # An FP32 dot alone cannot undo rounding before bias cancellation.
+            # Let the public runtime use its existing non-static route.
+            raise UnsupportedStaticInference(small_reason)
 
     # Only activation epilogues outside the small bounds use this policy.
     # Preserve the existing bias-only reuse path and all non-NVIDIA behavior.

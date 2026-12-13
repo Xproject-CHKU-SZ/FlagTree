@@ -319,3 +319,19 @@ class CandidateTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_pointwise_bindings_respect_named_arguments_and_explicit_policy():
+    from torch.fx.passes.fake_tensor_prop import FakeTensorProp
+
+    def f(x, y):
+        return torch.add(input=torch.multiply(x, other=y), other=y, alpha=0.25)
+
+    gm = fx.symbolic_trace(f)
+    x, y = torch.randn(4), torch.randn(4)
+    FakeTensorProp(gm).propagate(x, y)
+    before = gm.code
+    assert not preserve_pointwise(gm, 'generated') and gm.code == before
+    assert len(preserve_pointwise(gm, 'native_mul', dry_run=True)) == 1
+    assert len(preserve_pointwise(gm, 'native')) == 2
+    torch.testing.assert_close(gm(x, y), f(x, y), rtol=0, atol=0)

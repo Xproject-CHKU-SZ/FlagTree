@@ -55,7 +55,16 @@ def _static_call(source, binding):
     return dev, layouts, shape, stride, itemgetter(*(names.index(n) for n in tensor_names[:-1])), constants
 
 
-def _packet_for_launcher(launcher, binary, layouts, shape, stride, constants, empty, stream, dev, *, dtype=None):
+def _packet_for_buffers(launcher, binary, nargs, constants):
+    """Inductor owns all input and output slots, including in-place updates."""
+    meta = binary.metadata
+    if meta.is_sdnn or meta.xpu_arch != 3 or getattr(meta, 'tensor_args', ()):
+        return None
+    return _packet_for_launcher(launcher, binary, (None,) * nargs, (), (), constants,
+                                None, None, None, output_count=0)
+
+
+def _packet_for_launcher(launcher, binary, layouts, shape, stride, constants, empty, stream, dev, *, dtype=None, output_count=1):
     """Resolve the static Inductor launch using opaque argument markers, once."""
     from ._p800_bound_launch import _pack_launch
     import torch
@@ -79,7 +88,9 @@ def _packet_for_launcher(launcher, binary, layouts, shape, stride, constants, em
             or type(runner).__module__ != 'triton.backends.xpu.driver'
             or getattr(binary.metadata, 'global_scratch_size', 0) or getattr(binary.metadata, 'profile_scratch_size', 0)):
         return None
-    markers = tuple(object() for _ in range(len(layouts)+1))
+    if output_count > 1 and binary.metadata.is_sdnn:
+        return None
+    markers = tuple(object() for _ in range(len(layouts) + output_count))
     saved = []
     def record(*args):
         saved.append(args)
@@ -103,18 +114,26 @@ def _packet_for_launcher(launcher, binary, layouts, shape, stride, constants, em
     runtime_args = [arg for typ, arg in zip(signature, args[9:]) if typ != 'constexpr']
     if any(not typ.startswith('*') and typ not in ('constexpr', 'i1', 'i32', 'i64') for typ in signature):
         return None
+    if output_count > 1 or (len(shape) == 3 and len(constants) == 2):
+        expected = {torch.float16: '*fp16', torch.float32: '*fp32'}.get(dtype)
+        if not expected or [t for t in signature if t.startswith('*')] != [expected] * len(markers):
+            return None
     seen = [arg for arg in runtime_args if type(arg) is not int]
     if len(seen) != len(markers) or any(arg is not marker for arg, marker in zip(seen, markers)):
         return None
     slots = tuple(9+i for i,v in enumerate(runtime_args) if type(v) is not int)
+    if output_count == 0:
+        types_at_runtime = [t for t in signature if t != 'constexpr']
+        if slots != tuple(9 + i for i, t in enumerate(types_at_runtime) if t.startswith('*')):
+            return None
     words = tuple(None if type(v) is not int else v for v in runtime_args)
     # The normal SDNN tensor ABI passes numel beside each live pointer.
     import math
     counts = (tuple(math.prod(layout[0]) for layout in layouts) + (math.prod(shape),)
-              if binary.metadata.is_sdnn else (None,) * (len(layouts) + 1))
+              if binary.metadata.is_sdnn else (None,) * len(markers))
     header = args[:6] + (None, None, None)
-    fn = _pack_launch(runner.launch, header, words, slots, counts, empty,
-                      (shape, stride, torch.float32 if dtype is None else dtype), stream, dev)
+    layout = (shape, stride, torch.float32 if dtype is None else dtype) if output_count else ()
+    fn = _pack_launch(runner.launch, header, words, slots, counts, empty, layout, stream, dev, output_count=output_count)
     state = getattr(fn, '__self__', None)
     if type(state) is not tuple or len(state) != 13:
         return None

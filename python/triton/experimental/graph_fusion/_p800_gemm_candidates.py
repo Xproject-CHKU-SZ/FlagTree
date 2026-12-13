@@ -193,7 +193,11 @@ def _fp32_output_scale(template, ops):
     if 'add' in by_name:
         other = next(op for op in loads if op is not value)
         bias = V.graph.try_get_buffer(other.args[1])
-        if bias is None or bias.get_dtype() != torch.float32 or tuple(bias.get_size()) != (matrix.get_size()[1],):
+        width = matrix.get_size()[1]
+        if bias is None or bias.get_dtype() != torch.float32:
+            return False
+        shape = tuple(bias.get_size())
+        if shape != (width,) and not (shape == (1, width) and bias.get_stride()[-1] == 1):
             return False
         add = by_name['add']
         if add.args[1:] not in ((value, other), (other, value)):
@@ -461,6 +465,12 @@ def p800_gemm_candidates(device, audit, *, full_k=False, native_bias=False):
         def jit_lines(kernel):
             text = original_jit_lines(kernel)
             if not full_k or kernel.use_jit:
+                return text
+            # Only the optional KL3 DMA reuse pass consumes static byte
+            # bounds. Stock backends have no such option or pass. Keep
+            # Inductor's ordinary template instead of claiming reuse.
+            from triton.backends.xpu.compiler import XPUOptions
+            if 'xpu_sdnn_tensor_bytes' not in XPUOptions.__dataclass_fields__:
                 return text
             _, _, signature, _ = kernel.args.python_argdefs()
             spans = template_tensor_spans(kernel, signature, V.graph.get_buffer)

@@ -290,7 +290,6 @@ def restore_relu(mod, directory):
     """Standalone native maximum discards NaN; linear's ReLU propagates it."""
     text = serialize(mod, directory, 'before_relu_restore')
     zero = set(re.findall(r'(%[\w]+) = arith.constant 0\.000000e\+00 : f32', text))
-    ones = re.findall(r'(%[\w]+) = arith.constant 1\.000000e\+00 : f32', text)
     records = []
     pattern = re.compile(
         r'^(?P<indent>\s*)sdnn\.ew maximum (?P<dst>%[\w]+) src0 (?P<src>%[\w]+) c (?P<c>%[\w]+) \{(?P<attrs>[^\n]+)\} : \((?P<dstty>memref<[^>]+>), (?P<srcty>memref<[^>]+>), f32\) -> \(\)$',
@@ -298,8 +297,13 @@ def restore_relu(mod, directory):
 
     def replace(match):
         if match['c'] not in zero: return match[0]
-        assert ones, 'cannot identify exact linear coefficient'
-        result = (f"{match['indent']}sdnn.ew linear {match['dst']} src0 {match['src']} a {ones[0]} "
+        # A full-K dot need not materialize 1.0 elsewhere. Define a local
+        # dominating operand and let the canonicalizer deduplicate it.
+        unit = f"%f06_relu_unit_{len(records)}"
+        if unit in text:
+            raise RuntimeError('occupied ReLU coefficient name')
+        result = (f"{match['indent']}{unit} = arith.constant 1.000000e+00 : f32\n"
+                  f"{match['indent']}sdnn.ew linear {match['dst']} src0 {match['src']} a {unit} "
                   f"{{activation = 1 : i32, {match['attrs']}}} : ({match['dstty']}, {match['srcty']}, f32) -> ()")
         records.append({'from': match[0].strip(), 'to': result.strip()})
         return result

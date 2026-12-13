@@ -208,6 +208,134 @@ def test_layernorm_launch_obeys_compiled_pointer_metadata(metadata, sized):
     assert calls[0][9:] == tuple((t.data_ptr(), t.numel()) if sized else t.data_ptr() for t in tensors)
 
 
+def test_dense_multiple_outputs_require_a_verified_packet():
+    from triton.experimental.graph_fusion._p800_bound_launch import _pack_launch
+
+    def unexpected(*args):
+        pytest.fail('unverified launcher called')
+
+    for count in (2, 6):
+        assert _pack_launch(unexpected, (1, 1, 1, None, 44, (), None, None, None), (None,) * 6,
+                            tuple(range(9, 15)), (None,) * 6, torch.empty, ((8,),), lambda _: 0, 0,
+                            output_count=count) is None
+
+
+@pytest.mark.parametrize('dtype', [torch.float16, torch.float32])
+def test_p800_direct_single_3d_row_preserves_storage_stream_and_shared_winner(dtype):
+    from triton.experimental.graph_fusion import _p800_generated, _resource_codegen, _template_local_fusion
+
+    if (_resource_codegen.baidu_target() or {}).get('arch') != 3:
+        pytest.skip('requires P800')
+
+    def fn(x, b, w, t):
+        return (torch.nn.functional.layer_norm(x + b, (384,), w, t),)
+
+    exports, issued = [], []
+    original = _p800_generated._packet_for_launcher
+
+    def record(*args, **kwargs):
+        exports.append(hasattr(args[1].run.launch.__self__, '_dense_launch_abi'))
+        result = original(*args, **kwargs)
+        if not result:
+            return None
+        packet, *rest = result
+
+        def observe(*inputs):
+            out = packet(*inputs)
+            issued.append(out is not None)
+            return out
+
+        return observe, *rest
+
+    shape = (10, 54, 384)
+    args = tuple(torch.randn(size, device='cuda', dtype=dtype) for size in (shape, shape, (384,), (384,)))
+    graph = torch.fx.symbolic_trace(fn)
+    with torch.no_grad(), patch.object(_p800_generated, '_packet_for_launcher', record):
+        proof = {}
+        call = _template_local_fusion.compile_region(graph, args, 512, proof)
+        first, = call(*args)
+        again = _template_local_fusion.compile_region(graph, args, 512, {})
+        again(*args)
+        assert len(exports) == 2 and exports[0] == exports[1]
+        if exports[0]:
+            assert proof['prepared_region_launch']['physical_outputs'] == 1
+        else:
+            assert 'prepared_region_launch' not in proof
+        issued.clear()
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            other = (-args[0], *args[1:])
+            second, = call(*other)
+            third, = again(*other)
+            with patch.object(torch.autograd, '_profiler_enabled', return_value=True):
+                native, = call(*other)
+        stream.synchronize()
+        assert issued == ([True, True] if exports[0] else [])
+        assert len({x.data_ptr() for x in (*args, other[0], first, second, third, native)}) == 9
+        for out in (second, third):
+            assert out.shape == shape and out.stride() == (20736, 384, 1) and out.dtype == dtype
+            torch.testing.assert_close(out, native, atol=0, rtol=0)
+        torch.testing.assert_close(call(*args)[0], first, atol=0, rtol=0)
+
+
+def test_p800_direct_multiple_outputs_preserve_order_and_live_storage():
+    from triton.experimental.graph_fusion import _p800_generated, _resource_codegen, _template_local_fusion
+
+    if (_resource_codegen.baidu_target() or {}).get('arch') != 3:
+        pytest.skip('requires P800')
+
+    def fn(x, b, w, t):
+        residual = x + b
+        y = torch.nn.functional.layer_norm(residual, (64,), w, t)
+        return y, residual, y * .5
+
+    packets, exports, issued = [], [], []
+    original = _p800_generated._packet_for_launcher
+
+    def record(*args, **kwargs):
+        exports.append(hasattr(args[1].run.launch.__self__, '_dense_launch_abi'))
+        result = original(*args, **kwargs)
+        if not result:
+            return None
+        packet, *rest = result
+        packets.append(packet)
+
+        def observe(*inputs):
+            out = packet(*inputs)
+            issued.append(out is not None)
+            return out
+
+        return observe, *rest
+
+    args = tuple(torch.randn(shape, device='cuda') for shape in ((32, 64), (32, 64), (64,), (64,)))
+    proof = {}
+    with torch.no_grad(), patch.object(_p800_generated, '_packet_for_launcher', record):
+        graph = torch.fx.symbolic_trace(fn)
+        call = _template_local_fusion.compile_region(graph, args, 512, proof)
+        first = call(*args)
+        other = (-args[0], *args[1:])
+        second = call(*other)
+        assert len({x.data_ptr() for x in (*first, *second, *args, other[0])}) == 11
+        for values, outputs in ((args, first), (other, second)):
+            torch.testing.assert_close(outputs, fn(*values), atol=.0003, rtol=.0003)
+        assert len(exports) == 1
+        if not exports[0]:
+            assert not packets and 'prepared_region_launch' not in proof
+            return
+        assert proof['prepared_region_launch']['physical_outputs'] == 3
+        packet, = packets
+        # The second region may share the same Inductor module and tuner.
+        again = _template_local_fusion.compile_region(graph, args, 512, {})
+        again(*args)
+        issued.clear()
+        for run in (call, again):
+            torch.testing.assert_close(run(*other), second, atol=0, rtol=0)
+        assert issued == [True, True]
+        assert packet(*args[:-1]) is None
+        assert packet(torch.empty(2049, device='cuda')[1:].view(32, 64), *args[1:]) is None
+
+
 def test_native_dense_tracks_storage_offsets_and_preserves_accessor_errors():
     from triton.experimental.graph_fusion._p800_bound_launch import _pack_launch
 
@@ -254,15 +382,20 @@ def test_dense_preserves_an_overridden_accessor_on_aliased_inputs():
     assert len(seen) == 3 and seen[0] is x and seen[1] is x and seen[2] is out
 
 
-def test_single_output_projection_preserves_call_order_and_guards():
+@pytest.mark.parametrize("reverse", [False, True])
+def test_single_output_projection_preserves_call_order_and_guards(reverse):
     from triton.experimental.graph_fusion import _resource_autotune, _resource_codegen, _resource_entry
 
     class Product(torch.nn.Module):
         def forward(self, a, b):
             return (a @ b).relu()
+    class Reverse(torch.nn.Module):
+        def forward(self, a, b):
+            return (b @ a).relu()
+
     a = torch.tensor([[1., 3.], [2., 0.]])
     b = torch.tensor([[2., 1.], [1., 4.]])
-    model = Product()
+    model = Reverse() if reverse else Product()
     with (torch.no_grad(), patch.object(_resource_codegen, 'baidu_target', return_value={'arch': 3}),
           patch.object(torch.cuda, 'is_current_stream_capturing', return_value=False),
           patch.object(_resource_autotune, 'calibrate_resources',
@@ -279,3 +412,53 @@ def test_single_output_projection_preserves_call_order_and_guards():
         assert hot((a[:1], b[:1])) is _resource_entry._GUARD_MISS
         with patch.object(manager, 'check', return_value=False):
             assert hot((a, b)) is _resource_entry._GUARD_MISS
+
+
+def test_single_output_validates_every_native_slot():
+    from triton.experimental.graph_fusion import _resource_entry
+
+    bind = _resource_entry._frame_extension().bind_single_output
+    fn = lambda *args: (args,)
+    for bad in (b'', bytes([0]), bytes([0, 0]), bytes([0, 2]), bytes([255, 0]), [0, 1]):
+        assert bind(fn, 2, bad) is None
+    assert bind(fn, 3, bytes([2, 0, 1]))(None, 'a', 'b', 'c') == ('c', 'a', 'b')
+    assert bind(fn, 2)(None, 'a', 'b') == ('a', 'b')
+
+
+@pytest.mark.parametrize('n', [1, 4])
+def test_single_output_new_arities_recheck_live_guards(n):
+    from triton.experimental.graph_fusion import _resource_autotune, _resource_codegen, _resource_entry
+
+    class Unary(torch.nn.Module):
+        def forward(self, a):
+            return a.relu()
+
+    class Permuted(torch.nn.Module):
+        def forward(self, a, b, c, d):
+            return ((c * a + d) * b).relu()
+
+    model = Unary() if n == 1 else Permuted()
+    xs = tuple(torch.arange(32, dtype=torch.float32).view(4, 8) + i for i in range(n))
+    bind = _resource_entry._frame_extension().bind_single_output
+    for invalid in (0, 5):
+        assert bind(model, invalid) is None
+    assert bind(model, n, bytes([n] * n)) is None
+    if n == 4:
+        assert bind(model, n, bytes([0, 2, 3, 2])) is None
+    with (torch.no_grad(), patch.object(_resource_codegen, 'baidu_target', return_value={'arch': 3}),
+          patch.object(torch.cuda, 'is_current_stream_capturing', return_value=False),
+          patch.object(_resource_autotune, 'calibrate_resources',
+                       side_effect=lambda gm, xs, **kwargs: (gm.forward, {}))):
+        backend = _resource_autotune.autotune_resource_backend(tolerance=dict(atol=0., rtol=0.),
+                                                              environment_key='positional-replay')
+        public = torch.compile(model, backend=backend, fullgraph=True, dynamic=False)
+        if getattr(public.forward, '_flagtree_hot_entry', None) is not backend:
+            public = backend._flagtree_wrap_module(public)
+        assert torch.equal(public(*xs), model(*xs))
+        (_, replay), hot = inspect.getclosurevars(public.forward).nonlocals['native']
+        assert replay.__name__ == 'single_output'
+        live = tuple(-x for x in reversed(xs))
+        assert torch.equal(public(*live), model(*live))
+        assert hot((xs[0][:1], *xs[1:])) is _resource_entry._GUARD_MISS
+        with pytest.raises(TypeError):
+            replay(model, *xs[:-1])

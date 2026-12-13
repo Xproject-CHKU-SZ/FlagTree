@@ -660,6 +660,47 @@ extern "C" __device__ void kl3_packed_bf16_norm_2048(const _global_ptr_ int16_t 
     }
 }
 
+// Each FP32 tile has a whole number of 64-column blocks. In one pass
+// over local memory, merge four samples per SIMD lane with block Welford.
+template<int Affine>
+static __device__ inline void finish_welford_row(float *tile, _global_ptr_ float *out,
+        const _shared_ptr_ float *w, const _shared_ptr_ float *s, int n, float eps) {
+    #pragma clang fp contract(off)
+    float pivot = tile[0];
+    if (!__builtin_isfinite(pivot)) pivot = 0.f;
+    float32x16_t mean = {}, m2 = {};
+    #pragma clang loop unroll(disable)
+    for (int k = 0; k < n; k += 64) {
+        float scale = 1.f / (k / 64 + 1);
+        float32x16_t parts[4];
+        #pragma clang loop unroll(full)
+        for (int j = 0; j < 4; ++j) {
+            float *p = tile + k + 16 * j;
+            parts[j] = svadd_float32x16(-pivot, vload_lm_float32x16(p));
+            vstore_lm_float32x16(p, parts[j]);
+        }
+        auto avg = svmul_float32x16(.25f, (parts[0] + parts[1]) + (parts[2] + parts[3]));
+        auto diff = avg - mean;
+        mean = svmac_float32x16(scale, diff, mean);
+        float32x16_t sq[4];
+        #pragma clang loop unroll(full)
+        for (int j = 0; j < 4; ++j) {
+            auto z = parts[j] - avg;
+            sq[j] = z * z;
+        }
+        auto within = (sq[0] + sq[1]) + (sq[2] + sq[3]);
+        m2 = __builtin_elementwise_fma(diff, svmul_float32x16(4.f, avg - mean), m2 + within);
+    }
+    mfence_lm();
+    // Each lane holds n/16 samples. Include the between-lane contribution.
+    // Keep (x - pivot) - delta to avoid rounding a large FP32 mean back into x.
+    float delta = fold(mean) * (1.f / 16.f);
+    auto rem = svadd_float32x16(-delta, mean);
+    float variance = fold(__builtin_elementwise_fma(rem, svmul_float32x16(n / 16, rem), m2)) / n;
+    float inv = 1.f / __builtin_sqrtf(variance + eps);
+    normalize_output<float, Affine, Affine == ScaleAndShift>(tile, out, w, s, n, delta, inv);
+}
+
 template<class IO, int Affine, int Parts = 1>
 static __device__ inline void finish_model_row(float *tile, _global_ptr_ IO *out,
         const _shared_ptr_ float *w, const _shared_ptr_ float *s, int n, float eps) {

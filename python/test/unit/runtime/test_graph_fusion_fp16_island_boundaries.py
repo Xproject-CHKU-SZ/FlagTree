@@ -60,6 +60,8 @@ def test_an_explicit_public_rounded_branch_and_its_view_remain_shared():
 @pytest.mark.parametrize('barrier', [
     lambda x: torch.relu(x), lambda x: torch.clamp(x, 0, 2048),
     lambda x: torch.mm(x, x), lambda x: x.to(dtype=torch.float32, copy=True),
+    lambda x: x.to(dtype=torch.float16, copy=True),
+    lambda x: torch.ops.aten._to_copy.default(x, dtype=torch.float16),
 ])
 def test_fp16_compute_and_explicit_storage_copy_separate_islands(barrier):
     def model(x):
@@ -229,3 +231,95 @@ def test_changed_public_output_alias_is_rejected_even_with_identical_values():
         selector(x)
     assert audit['route'] is None and audit['state'] == 'rejected'
     assert [r['route'] for r in audit['rejected']] == [name]
+
+
+@pytest.mark.parametrize('repeat', [lambda x: x.half(), lambda x: x.to(dtype=torch.float16),
+                                    lambda x: x.float().float()])
+def test_repeated_dtype_cast_keeps_a_rounding_candidate(repeat):
+    x = torch.full((4,), 2048, dtype=torch.float16)
+    gm = capture(lambda t: (repeat((t.float()+1).half()).float()-2048).half(), x)
+    assert len(propose_fp32_islands(gm, [x], apply=True)) == 1
+    assert torch.equal(gm(x), torch.ones_like(x))
+
+
+@pytest.mark.parametrize('fn', [
+    lambda x: torch.multiply(input=x + 1, other=2.),
+    lambda x: (x + 1).multiply(2.),
+    lambda x: torch.ops.aten.multiply.Scalar(x + 1, 2.),
+    lambda x: torch.ops.aten.multiply.Tensor(x + 1, x),
+])
+def test_multiply_aliases_require_the_same_half_contract(fn):
+    x = torch.ones(3, dtype=torch.float16)
+    gm = capture(fn, x)
+    assert not propose_fp32_islands(gm, [x])
+    tag_device(list(gm.graph.nodes), 'cuda:0')
+    prefix = 'triton.experimental.graph_fusion.'
+    with patch(prefix + '_p800_arithmetic_runtime.reviewed_runtime', return_value={'matched': True}), \
+            patch(prefix + '_p800_inductor_gelu._on_p800', return_value=True):
+        rows = propose_fp32_islands(gm, [x])
+    assert len(rows) == 1 and len(rows[0]['compute_nodes']) == 2
+    assert set(rows[0]['contracts'].values()) == {'P800_M06'}
+
+
+@pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16, torch.float32])
+def test_aligned_flat_relu_slices_only(dtype):
+    from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
+    from triton.experimental.graph_fusion import _p800_shared_fp32 as shared
+    gm = fx.symbolic_trace(lambda x, b: torch.relu(x + b))
+    other = fx.symbolic_trace(lambda x, b: torch.nn.functional.silu(x + b))
+    mode = FakeTensorMode()
+    def fake(t):
+        return FakeTensor(mode, t, torch.device('cuda:0'))
+    with patch('triton.experimental.graph_fusion._resource_codegen.baidu_target',
+               return_value={'arch': 3, 'warp_size': 1}):
+        x = fake(torch.empty(10, 8, dtype=dtype, device='meta')[1:])
+        b = torch.empty(16, dtype=dtype, device='meta')
+        pair = (x, fake(b[8:]))
+        assert (shared.region(gm, pair) is not None) == (dtype != torch.float32)
+        assert shared.region(gm, (x, fake(b[1:9]))) is None
+        assert shared.region(gm, (x, fake(b[::2]))) is None
+        assert shared.region(other, pair) is None
+
+
+@pytest.mark.parametrize('convert', [lambda x: x.bfloat16(), lambda x: x.to(dtype=torch.bfloat16),
+                                      lambda x: torch.ops.aten.to.dtype(x, torch.bfloat16)])
+def test_private_bf16_storage_between_fp32_operations(convert):
+    from triton.experimental.graph_fusion import _model_inductor as mi
+
+    x = torch.full((5,), 256.)
+    gm = capture(lambda t: -convert(t + 1).float(), x)
+    expected = mi._fp16_island_sites(gm, [x])
+    assert len(expected) == 1 and set(expected[0]['contracts'].values()) == {'explicit_fp32'}
+    assert propose_fp32_islands(gm, [x], apply=True) == expected
+    assert torch.equal(gm(x), -(x + 1))
+
+
+@pytest.mark.parametrize('tag', ['public', 'users', 'arith', 'copy', 'view', 'write'])
+def test_bf16_rounding_must_be_private_and_pure(tag):
+    def fn(x):
+        if tag == 'arith':
+            return (x.bfloat16() + 1).float() * 2
+        a = (x + 1).to(torch.bfloat16, copy=tag == 'copy')
+        if tag == 'write':
+            a.add_(1)
+        y = a.float()
+        if tag == 'public':
+            return y * 2, a
+        if tag == 'users':
+            return y * 2, y
+        if tag == 'view':
+            return y.view(-1) * 2
+        return y * 2
+
+    x = torch.ones(5)
+    gm = capture(fn, x)
+    before = gm.code
+    assert not propose_fp32_islands(gm, [x], apply=True)
+    assert before == gm.code
+
+
+@pytest.mark.parametrize('op', [torch.neg, torch.negative, torch.ops.aten.neg.default, lambda x: x.neg()])
+def test_negation_requires_explicit_fp32_math(op):
+    x = torch.ones(4)
+    assert propose_fp32_islands(capture(lambda a: op((a + 1).half().float()), x), [x])
+    assert not propose_fp32_islands(capture(lambda a: op((a + 1).half()), x), [x])

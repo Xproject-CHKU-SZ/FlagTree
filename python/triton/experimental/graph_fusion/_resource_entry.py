@@ -60,7 +60,7 @@ def _single_tensor_replay(code, bindings, graph):
               'BUILD_LIST', 'LIST_EXTEND', 'POP_TOP', 'BUILD_LIST', 'ROT_TWO',
               'DELETE_FAST', 'RETURN_VALUE')
     n = code.co_argcount - 1
-    if n not in (2, 3) or len(ops) != len(prefix) + n + len(suffix):
+    if not 1 <= n <= 4 or len(ops) != len(prefix) + n + len(suffix):
         return None
     start, args, end = ops[:len(prefix)], ops[len(prefix):len(prefix)+n], ops[-len(suffix):]
     if (tuple(i.opname for i in start) != prefix or tuple(i.opname for i in end) != suffix
@@ -74,7 +74,7 @@ def _single_tensor_replay(code, bindings, graph):
             or type(end[10].argval) is not int or end[10].argval != 0
             or [end[j].arg for j in (12, 13, 15, 16, 18)] != [0, 0, 0, 2, 1]
             or any(i.opname != 'LOAD_FAST' for i in args)
-            or tuple(i.argval for i in args) != code.co_varnames[1:n+1]):
+            or {i.argval for i in args} != set(code.co_varnames[1:n+1])):
         return None
     # The compiler's original formal arguments and temporaries must be disjoint.
     temps = {start[4].argval, start[6].argval, end[3].argval, end[8].argval}
@@ -82,7 +82,15 @@ def _single_tensor_replay(code, bindings, graph):
         return None
     module = _frame_extension()
     bind = getattr(module, 'bind_single_output', None)
-    return bind(graph, n) if bind is not None else None
+    if bind is None:
+        return None
+    # Dynamo loads graph operands in encounter order, not necessarily in
+    # signature order. Only accept a bijection of all positional tensors.
+    formals = code.co_varnames[1:n+1]
+    order = tuple(i.argval for i in args)
+    if order == formals:
+        return bind(graph, n)
+    return bind(graph, n, bytes(formals.index(v) for v in order))
 
 
 def _guarded_frame(forward, backend, frame_locals):
@@ -182,7 +190,7 @@ def attach_module_entry(optimized, backend, calibration):
 
     def bind_frame(frame):
         from collections import OrderedDict
-        if (frame is None or nargs not in (2, 3) or type(cls) is not type
+        if (frame is None or not 1 <= nargs <= 4 or type(cls) is not type
                 or type(mod) is not cls or cls.forward is not forward or forward.__code__ is not code
                 or cls.__call__ is not module_call or cls._call_impl is not call_impl
                 or cls.__getattribute__ is not object.__getattribute__ or cls.__getattr__ is not torch.nn.Module.__getattr__):

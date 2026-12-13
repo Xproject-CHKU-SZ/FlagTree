@@ -53,16 +53,16 @@ def _packet_scope():
                         or self.no_x_dim or 'y' in self.numels or 'z' in self.numels):
                     return False
                 n = self.features.numel
-                if not isinstance(n, (int, sympy.Integer)) or n < max(_packet_sizes):
+                if not isinstance(n, (int, sympy.Integer)) or n < min(_packet_sizes):
                     return False
-                # Smaller FP16 inputs to a larger iteration domain include
+                # Smaller FP16/BF16 inputs to a larger iteration domain include
                 # broadcast vectors and repeated table reads. Eligibility only
                 # adds schedules; it is never a proof of address continuity.
                 for node in self.features.scheduler_nodes():
                     for read in node.read_writes.reads:
                         if read.name not in V.graph.graph_inputs and read.name not in V.graph.name_to_buffer and read.name not in V.graph.constants:
                             continue
-                        if V.graph.get_dtype(read.name) == torch.float16:
+                        if V.graph.get_dtype(read.name) in (torch.float16, torch.bfloat16):
                             size = V.graph.get_numel(read.name)
                             if isinstance(size, (int, sympy.Integer)) and 1 < size < n:
                                 return True
@@ -82,7 +82,7 @@ def _packet_scope():
                 if self.packet_search and marker in source and self.triton_meta:
                     pointers = [v for v in self.triton_meta['signature'].values()
                                 if isinstance(v, str) and v.startswith('*')]
-                    if set(pointers) == {'*fp16'}:
+                    if set(pointers) in ({'*fp16'}, {'*bf16'}):
                         import_line = 'from triton.experimental.graph_fusion._native_candidate_scope import packet_pointwise\n'
                         return import_line + source.replace(marker, '@packet_pointwise(', 1)
                 return source

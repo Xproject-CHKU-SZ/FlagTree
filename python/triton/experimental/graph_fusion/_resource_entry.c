@@ -6,6 +6,8 @@
 #error "This guarded entry requires CPython 3.10"
 #endif
 
+enum { MAX_FRAME_INPUTS = 4, MAX_DENSE_WORDS = 23 };
+
 enum Field {
   MODEL, FORWARD, CODE, MODEL_DICT, HOOK_MAPS, MODE_CHECKS, CALLBACK, PROFILER,
   EVAL_FRAME, HOOK_MODULE, TENSOR_TYPE, NAMES, MANAGER, REPLAY, MISS, GUARD_MISS, REFRESH, FIELD_COUNT
@@ -86,7 +88,7 @@ static PyObject *try_frame_values(PyObject *self, PyObject *const *args, Py_ssiz
 #define FIELD(i) PyTuple_GET_ITEM(config, (i))
 #define MISS_FRAME() return Py_NewRef(FIELD(MISS))
   PyObject *names = FIELD(NAMES);
-  if ((count != 2 && count != 3) || count + 1 != PyTuple_GET_SIZE(names)) {
+  if (count < 1 || count > MAX_FRAME_INPUTS || count + 1 != PyTuple_GET_SIZE(names)) {
     MISS_FRAME();
   }
   PyObject *model = FIELD(MODEL);
@@ -168,7 +170,7 @@ static PyObject *try_frame_values(PyObject *self, PyObject *const *args, Py_ssiz
   PyObject *locals = PyDict_New();
   if (locals == NULL)
     return NULL;
-  PyObject *values[4] = {model};
+  PyObject *values[MAX_FRAME_INPUTS + 1] = {model};
   for (Py_ssize_t i = 0; i <= count; ++i) {
     if (i != 0)
       values[i] = args[i - 1];
@@ -333,15 +335,15 @@ struct DenseLaunchABI {
 struct DensePacket {
   const DenseLaunchABI *abi;
   uintptr_t function;
-  int grid[6], slots[5], words;
-  int64_t values[23], counts[23];
+  int grid[6], slots[MAX_DENSE_WORDS], words, outputs;
+  int64_t values[MAX_DENSE_WORDS], counts[MAX_DENSE_WORDS];
 };
 
 static void free_packet(PyObject *capsule) {
   PyMem_Free(PyCapsule_GetPointer(capsule, "f06.dense_packet.v1"));
 }
 
-static PyObject *make_packet(PyObject *config) {
+static PyObject *make_packet(PyObject *config, int outputs) {
   PyObject *entry = PyTuple_GET_ITEM(config, 0), *base = PyTuple_GET_ITEM(config, 1);
   if (!PyCFunction_Check(entry)) Py_RETURN_NONE;
   PyObject *owner = PyCFunction_GET_SELF(entry);
@@ -350,8 +352,9 @@ static PyObject *make_packet(PyObject *config) {
   if (!capsule || !PyCapsule_IsValid(capsule, "triton.xpu.dense_launch.v1")) Py_RETURN_NONE;
   DensePacket p = {};
   p.abi = (const DenseLaunchABI *)PyCapsule_GetPointer(capsule, "triton.xpu.dense_launch.v1");
+  p.outputs = outputs;
   p.words = (int)PyTuple_GET_SIZE(base) - 9;
-  if (p.words < 1 || p.words > 23 || strlen(p.abi->types) != (size_t)p.words) Py_RETURN_NONE;
+  if (p.words < 1 || p.words > MAX_DENSE_WORDS || strlen(p.abi->types) != (size_t)p.words) Py_RETURN_NONE;
   for (int j = 6; j < 9; ++j)
     if (PyTuple_GET_ITEM(base, j) != Py_None) Py_RETURN_NONE;
   PyObject *meta = PyTuple_GET_ITEM(base, 5);
@@ -404,28 +407,65 @@ static PyObject *make_packet(PyObject *config) {
 static PyObject *launch_dense(PyObject *config, PyObject *const *inputs, Py_ssize_t nargs) {
   PyObject *base = PyTuple_GET_ITEM(config, 1);
   PyObject *slots = PyTuple_GET_ITEM(config, 2), *counts = PyTuple_GET_ITEM(config, 3);
-  if (nargs + 1 != PyTuple_GET_SIZE(slots))
-    Py_RETURN_NONE;
-  PyObject *argv[32], *owned[5] = {NULL};
+  Py_ssize_t nslots = PyTuple_GET_SIZE(slots), outputs = 1;
+  PyObject *argv[32], *owned[MAX_DENSE_WORDS] = {NULL};
   PyObject *stream = NULL, *out = NULL, *result = NULL, *status = NULL;
 #ifdef __cplusplus
   using DataPtr = void *(*)(PyObject *);
   const DensePacket *packet = PyTuple_GET_SIZE(config) == 13
       ? (const DensePacket *)PyCapsule_GetPointer(PyTuple_GET_ITEM(config, 12), "f06.dense_packet.v1") : NULL;
-  int64_t values[23];
-  if (packet) memcpy(values, packet->values, packet->words * sizeof(int64_t));
+  int64_t values[MAX_DENSE_WORDS];
+  if (packet) {
+    outputs = packet->outputs;
+    memcpy(values, packet->values, packet->words * sizeof(int64_t));
+  }
   DataPtr tensor_ptr = PyTuple_GET_SIZE(config) >= 12
       ? reinterpret_cast<DataPtr>(PyLong_AsVoidPtr(PyTuple_GET_ITEM(config, 11))) : nullptr;
 #endif
+  /* With zero allocations the generated wrapper passes every live buffer
+   * (including aliases) and its current raw stream as the final argument. */
+  if (!outputs) {
+    if (nargs != nslots + 1 || !PyLong_CheckExact(inputs[nslots])) Py_RETURN_NONE;
+    --nargs;
+  }
+  if (nargs + outputs != nslots)
+    Py_RETURN_NONE;
   Py_ssize_t argc = PyTuple_GET_SIZE(base);
   for (Py_ssize_t i = 0; i < argc; ++i)
     argv[i] = PyTuple_GET_ITEM(base, i);
-  for (Py_ssize_t i = 0; i <= nargs; ++i) {
-    if (i == nargs) {
-      out = PyObject_CallObject(PyTuple_GET_ITEM(config, 5), PyTuple_GET_ITEM(config, 6));
-      if (!out) goto done;
+  for (Py_ssize_t i = 0; i < nslots; ++i) {
+    PyObject *tensor;
+    if (i < nargs) {
+      tensor = inputs[i];
+      if (!outputs) {
+        if ((PyObject *)Py_TYPE(tensor) != PyTuple_GET_ITEM(config, 9) &&
+            (PyObject *)Py_TYPE(tensor) != PyTuple_GET_ITEM(config, 10)) {
+          result = Py_NewRef(Py_None);
+          goto done;
+        }
+        PyObject *on_device = PyObject_GetAttrString(tensor, "is_cuda");
+        if (!on_device) goto done;
+        int valid = on_device == Py_True;
+        Py_DECREF(on_device);
+        if (!valid) {
+          result = Py_NewRef(Py_None);
+          goto done;
+        }
+      }
+    } else {
+      /* Keep all allocations alive until issue. A partial tuple owns earlier
+       * outputs if allocation, alignment or stream lookup fails. */
+      if (i == nargs && outputs > 1) {
+        out = PyTuple_New(outputs);
+        if (!out) goto done;
+      }
+      tensor = PyObject_CallObject(PyTuple_GET_ITEM(config, 5), PyTuple_GET_ITEM(config, 6));
+      if (!tensor) goto done;
+      if (outputs == 1)
+        out = tensor;
+      else
+        PyTuple_SET_ITEM(out, i - nargs, tensor);
     }
-    PyObject *tensor = i == nargs ? out : inputs[i];
     PyObject *count = PyTuple_GET_ITEM(counts, i);
     long slot = PyLong_AsLong(PyTuple_GET_ITEM(slots, i));
     PyObject *ptr = NULL;
@@ -446,7 +486,7 @@ static PyObject *launch_dense(PyObject *config, PyObject *const *inputs, Py_ssiz
         void *raw = tensor_ptr(tensor);
         address = reinterpret_cast<uintptr_t>(raw);
         if (packet) {
-          if ((address & 15) || (!address && packet->counts[packet->slots[i]])) {
+          if ((address & 15) || (!address && (!outputs || packet->counts[packet->slots[i]]))) {
             result = Py_NewRef(Py_None);
             goto done;
           }
@@ -470,7 +510,7 @@ static PyObject *launch_dense(PyObject *config, PyObject *const *inputs, Py_ssiz
 #ifdef __cplusplus
     if (packet) {
       Py_DECREF(ptr);
-      if ((address & 15) || (!address && packet->counts[packet->slots[i]])) {
+      if ((address & 15) || (!address && (!outputs || packet->counts[packet->slots[i]]))) {
         result = Py_NewRef(Py_None);
         goto done;
       }
@@ -490,7 +530,8 @@ static PyObject *launch_dense(PyObject *config, PyObject *const *inputs, Py_ssiz
     }
     argv[slot] = owned[i];
   }
-  stream = PyObject_CallOneArg(PyTuple_GET_ITEM(config, 7), PyTuple_GET_ITEM(config, 8));
+  stream = !outputs ? Py_NewRef(inputs[nargs])
+                    : PyObject_CallOneArg(PyTuple_GET_ITEM(config, 7), PyTuple_GET_ITEM(config, 8));
   if (!stream) goto done;
   argv[3] = stream;
 #ifdef __cplusplus
@@ -500,7 +541,10 @@ static PyObject *launch_dense(PyObject *config, PyObject *const *inputs, Py_ssiz
     Py_BEGIN_ALLOW_THREADS
     packet->abi->issue(packet->grid, handle, packet->function, values, packet->counts);
     Py_END_ALLOW_THREADS
-    if (!PyErr_Occurred()) {result = out; out = NULL;}
+    if (!PyErr_Occurred()) {
+      result = !outputs ? Py_NewRef(Py_True) : out;
+      out = NULL;
+    }
     goto done;
   }
 #endif
@@ -511,7 +555,7 @@ static PyObject *launch_dense(PyObject *config, PyObject *const *inputs, Py_ssiz
     out = NULL;
   }
 done:
-  for (Py_ssize_t i = 0; i <= nargs; ++i) Py_XDECREF(owned[i]);
+  for (Py_ssize_t i = 0; i < nslots; ++i) Py_XDECREF(owned[i]);
   Py_XDECREF(stream);
   Py_XDECREF(out);
   return result;
@@ -524,7 +568,7 @@ static PyObject *bind_dense(PyObject *module, PyObject *config) {
   PyObject *base = PyTuple_GET_ITEM(config, 1), *slots = PyTuple_GET_ITEM(config, 2);
   PyObject *counts = PyTuple_GET_ITEM(config, 3);
   if (!PyTuple_CheckExact(base) || PyTuple_GET_SIZE(base) < 9 || PyTuple_GET_SIZE(base) > 32 ||
-      !PyTuple_CheckExact(slots) || PyTuple_GET_SIZE(slots) < 2 || PyTuple_GET_SIZE(slots) > 5 ||
+      !PyTuple_CheckExact(slots) || PyTuple_GET_SIZE(slots) < 2 || PyTuple_GET_SIZE(slots) > MAX_DENSE_WORDS ||
       !PyTuple_CheckExact(counts) || PyTuple_GET_SIZE(counts) != PyTuple_GET_SIZE(slots) ||
       !PyTuple_CheckExact(PyTuple_GET_ITEM(config, 6))) Py_RETURN_NONE;
   for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(slots); ++i) {
@@ -541,10 +585,19 @@ static PyObject *bind_dense(PyObject *module, PyObject *config) {
 #ifdef __cplusplus
 static PyObject *bind_native_dense(PyObject *module, PyObject *args) {
   PyObject *config, *tensor_type, *parameter_type;
-  if (!PyArg_ParseTuple(args, "O!O!O!", &PyTuple_Type, &config, &PyType_Type, &tensor_type,
-                        &PyType_Type, &parameter_type)) return NULL;
+  int outputs = 1;
+  if (!PyArg_ParseTuple(args, "O!O!O!|i", &PyTuple_Type, &config, &PyType_Type, &tensor_type,
+                        &PyType_Type, &parameter_type, &outputs)) return NULL;
   PyObject *fallback = bind_dense(module, config);
   if (!fallback || fallback == Py_None) return fallback;
+  if (outputs < 0 || outputs >= PyTuple_GET_SIZE(PyTuple_GET_ITEM(config, 2)) ||
+      (!outputs && (PyTuple_GET_ITEM(config, 5) != Py_None || PyTuple_GET_ITEM(config, 7) != Py_None))) {
+    Py_DECREF(fallback);
+    Py_RETURN_NONE;
+  }
+  /* The generic fallback can allocate exactly one physical output. */
+  if (outputs != 1)
+    Py_SETREF(fallback, Py_NewRef(Py_None));
   PyObject *guards = PyImport_ImportModule("torch._C._dynamo.guards");
   if (!guards) {
     if (PyErr_ExceptionMatches(PyExc_ImportError)) { PyErr_Clear(); return fallback; }
@@ -561,7 +614,11 @@ static PyObject *bind_native_dense(PyObject *module, PyObject *args) {
     return fallback;
   }
   Py_DECREF(fallback);
-  PyObject *packet = make_packet(config);
+  PyObject *packet = make_packet(config, outputs);
+  if (outputs != 1 && packet == Py_None) {
+    Py_DECREF(addr);
+    return packet;
+  }
   if (!packet) { Py_DECREF(addr); return NULL; }
   PyObject *extra = packet == Py_None ? PyTuple_Pack(3, tensor_type, parameter_type, addr)
                                       : PyTuple_Pack(4, tensor_type, parameter_type, addr, packet);
@@ -584,7 +641,17 @@ static PyObject *single_output(PyObject *config, PyObject *const *values, Py_ssi
     PyErr_SetString(PyExc_TypeError, "Unexpected number of guarded frame arguments");
     return NULL;
   }
-  PyObject *result = PyObject_Vectorcall(PyTuple_GET_ITEM(config, 0), values + 1, count, NULL);
+  PyObject *ordered[MAX_FRAME_INPUTS];
+  PyObject *order = PyTuple_GET_ITEM(config, 3);
+  ++values;  /* Skip the receiver. */
+  if (order != Py_None) {
+    const char *slots = PyBytes_AS_STRING(order);
+    for (Py_ssize_t i = 0; i < count; ++i) {
+      ordered[i] = values[(unsigned char)slots[i]];
+    }
+    values = ordered;
+  }
+  PyObject *result = PyObject_Vectorcall(PyTuple_GET_ITEM(config, 0), values, count, NULL);
   if (!result) return NULL;
   PyObject *out = PyObject_GetItem(result, PyTuple_GET_ITEM(config, 2));
   Py_DECREF(result);
@@ -596,9 +663,19 @@ static PyMethodDef single_call = {"single_output", (PyCFunction)single_output, M
 static PyObject *bind_single_output(PyObject *module, PyObject *args) {
   PyObject *graph;
   int nargs;
-  if (!PyArg_ParseTuple(args, "Oi", &graph, &nargs)) return NULL;
-  if (!PyCallable_Check(graph) || (nargs != 2 && nargs != 3)) Py_RETURN_NONE;
-  PyObject *config = Py_BuildValue("(Oii)", graph, nargs, 0);
+  PyObject *order = Py_None;
+  if (!PyArg_ParseTuple(args, "Oi|O", &graph, &nargs, &order)) return NULL;
+  if (!PyCallable_Check(graph) || nargs < 1 || nargs > MAX_FRAME_INPUTS) Py_RETURN_NONE;
+  if (order != Py_None) {
+    if (!PyBytes_CheckExact(order) || PyBytes_GET_SIZE(order) != nargs) Py_RETURN_NONE;
+    int seen = 0;
+    for (int i = 0; i < nargs; ++i) {
+      int slot = (unsigned char)PyBytes_AS_STRING(order)[i];
+      if (slot >= nargs || (seen & (1 << slot))) Py_RETURN_NONE;
+      seen |= 1 << slot;
+    }
+  }
+  PyObject *config = Py_BuildValue("(OiiO)", graph, nargs, 0, order);
   if (!config) return NULL;
   PyObject *bound = PyCFunction_New(&single_call, config);
   Py_DECREF(config);

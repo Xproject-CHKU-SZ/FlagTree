@@ -48,9 +48,17 @@ def region(gm, inputs, *, canonical=True):
             or inputs[0].device.type != 'cuda' or inputs[0].dtype not in _DTYPES
             or any(x.device != inputs[0].device or x.dtype != inputs[0].dtype
                    or any(type(size) is not int for size in x.shape)
-                   or not x.is_contiguous() or x.storage_offset() != 0 for x in inputs)
+                   or not x.is_contiguous() or type(x.storage_offset()) is not int for x in inputs)
             or not template_graph(gm.graph)):
         return None
+    if any(x.storage_offset() for x in inputs):
+        # The flat ReLU kernel loads from each slice's own data pointer.
+        # Its other paths upcast the low-precision inputs to fresh FP32 storage.
+        from ._p800_flat import match
+        if (len(inputs) != 2 or inputs[0].dtype == torch.float32
+                or any(x.is_neg() or x.storage_offset() % 8 for x in inputs)
+                or (match(gm, inputs) or {}).get('kind') != 'relu'):
+            return None
     from ._resource_codegen import baidu_target
     target = baidu_target()
     if not target or (target['arch'], target['warp_size']) != (3, 1):
@@ -111,7 +119,7 @@ def _empty_softmax(core, inputs):
 def native_entry(gm, inputs, compile_fx, options):
     """Prepare the guarded row specialization or compile the canonical FP32 graph."""
     from torch._inductor import config
-    from ._p800_fp32_region import _mm_epilogue
+    from ._p800_fp32_region import _epilogue_input, _mm_epilogue
     if (torch.is_grad_enabled() or not isinstance(gm, GraphModule)
             or options.get('triton.cudagraphs', config.triton.cudagraphs)
             or options.get('freezing', config.freezing)):
@@ -128,8 +136,8 @@ def native_entry(gm, inputs, compile_fx, options):
     if tuple(inputs[0].shape) == (2048, 64) and len(inputs) == 3 and tuple(inputs[1].shape) == (64, 2048):
         for node in native_core.graph.nodes:
             if _mm_epilogue(node) == 'silu':
+                node.args, node.kwargs = (_epilogue_input(node), 'silu'), {}
                 node.target = torch.ops.flagtree_p800.fp32_epilogue.default
-                node.args, node.kwargs = (node.args[0], 'silu'), {}
                 native_core.recompile()
                 break
     amp = torch.is_autocast_enabled('cuda')

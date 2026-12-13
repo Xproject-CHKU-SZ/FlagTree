@@ -151,3 +151,165 @@ def test_compiled_operand_bits(kind):
     for program in (old, new):
         actual = torch.compile(program, backend='inductor', fullgraph=True)(x)
         assert torch.equal(actual.view(torch.int32), bits)
+
+
+@transparent_op('storage_proof_test::several_copies')
+def _several(x: torch.Tensor, raw: bool) -> torch.Tensor:
+    a = x.contiguous().sin()
+    b = x.contiguous().cos()
+    return a + b + x if raw else a + b
+
+
+@_several.register_fake
+def _several_fake(x, raw):
+    return x.new_empty(x.shape)
+
+
+@pytest.mark.parametrize('raw', [False, True])
+def test_all_dense_copies_must_disappear(raw):
+    x = torch.randn(3, 5)
+    def fn(x):
+        return _several(_write(x, [1, 3]), raw)
+    gm = make_fx(fn, tracing_mode='fake')(x)
+    writable_strides(_write._opoverload, 'stride', ())
+    assert propagate_dense_writes(gm) == int(not raw)
+    assert not propagate_dense_writes(gm)
+    gm.recompile()
+    torch.testing.assert_close(gm(x), fn(x), check_stride=True)
+
+
+@pytest.mark.parametrize('op,identity', [(torch.logical_and, True), (torch.bitwise_and, True),
+                                          (torch.logical_xor, False), (torch.bitwise_xor, False)])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_boolean_projection_only_from_canonical_comparisons(op, identity, reverse):
+    def fn(x):
+        a, b = x > 0, torch.full([], identity, dtype=torch.bool)
+        return op(b, a) if reverse else op(a, b)
+    x = torch.tensor([float('nan'), 1., 0., -float('inf')])
+    gm = make_fx(fn, tracing_mode='fake')(x)
+    assert fold_scalar_projections(gm, device_type='cpu') == 1
+    gm.recompile()
+    assert torch.equal(gm(x), fn(x))
+    bits = torch.tensor([0, 2, 255], dtype=torch.uint8).view(torch.bool)
+    gm = make_fx(lambda b: op(b.clone(), torch.full([], identity, dtype=torch.bool)), tracing_mode='fake')(bits)
+    assert not fold_scalar_projections(gm, device_type='cpu')
+
+
+def test_abs_range_through_views_preserves_layout_and_unknown_branches():
+    from triton.experimental.graph_fusion._p800_buffer_fusion import simplify_broadcasts
+
+    def run(kind, limit):
+        def fn(x, y):
+            if kind == 'runtime':
+                z = x.to(torch.int64)
+            elif kind == 'overflow':
+                z = torch.arange(-2**63, -2**63 + 8, dtype=torch.int64).view(2, 4)
+            else:
+                a = torch.arange(7, -9, -2, dtype=torch.int64)
+                z = a.view(4, 2).transpose(0, 1) if kind == 'transpose' else -a.view(2, 4)
+            return torch.where(z.abs() <= limit, x, y) + x
+
+        args = torch.randn(2, 4), torch.randn(2, 4)
+        gm = make_fx(fn, tracing_mode='fake')(*args)
+        simplify_broadcasts(gm)
+        gm.graph.lint()
+        gm.recompile()
+        torch.testing.assert_close(gm(*args), fn(*args), check_stride=True)
+        return any(n.target == torch.ops.aten.where.self for n in gm.graph.nodes)
+
+    assert not run('view', 7)
+    assert not run('view', -1)
+    assert run('view', 4)
+    assert run('runtime', 7)
+    assert run('overflow', 7)
+    assert run('transpose', 7)
+
+
+@transparent_op('storage_proof_test::mix')
+def mix(x: torch.Tensor, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    return x.flatten().cos() + a.flatten() * b.flatten()
+
+
+@transparent_op('storage_proof_test::branch')
+def branch(x: torch.Tensor, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    y = x.flatten()
+    return y.sin() if a is b and x.is_contiguous() else y.cos()
+
+
+@mix.register_fake
+@branch.register_fake
+def fake_mix(x, a, b):
+    return x.new_empty((x.numel(),))
+
+
+def _layout_fn(tag, m):
+    def fn(x, a, b):
+        y = _write(x, [1, m])
+        if tag == 'source':
+            return mix(y, y, a)
+        if tag == 'view':
+            return mix(y, a, a.view_as(a))
+        if tag.startswith('branch'):
+            return branch(y, a, b if tag == 'branch_independent' else a)
+        return mix(y, a, b if tag == 'independent' else a)
+    return fn
+
+
+@pytest.mark.parametrize('tag, expected', [
+    ('independent', 1), ('repeat', 1), ('view', 0), ('source', 0), ('branch_independent', 1), ('branch', 0),
+])
+def test_repeat_identity_in_layout_proof(tag, expected):
+    args = tuple(torch.randn(4, 17) for _ in range(3))
+    fn = _layout_fn(tag, 4)
+    gm = make_fx(fn, tracing_mode='fake')(*args)
+    writable_strides(_write._opoverload, 'stride', (1,))
+    assert propagate_dense_writes(gm) == expected
+    assert not propagate_dense_writes(gm)
+    gm.recompile()
+    torch.testing.assert_close(gm(*args), fn(*args), check_stride=True)
+
+
+@pytest.mark.parametrize('mode', ['private', 'shared', 'preserve', 'unit_axis'])
+def test_only_private_contiguous_copy_moves_to_the_fresh_writer(mode):
+    def fn(x):
+        source = _write(x, [1, 4])
+        if mode == 'preserve':
+            return source.clone()
+        value = source.contiguous()
+        return (value, source) if mode == 'shared' else value
+
+    x = torch.randn(4, 17)
+    gm = make_fx(fn, tracing_mode='fake')(x)
+    writable_strides(_write._opoverload, 'stride', (0,) if mode == 'unit_axis' else (1,))
+    assert propagate_dense_writes(gm) == int(mode == 'private')
+    assert not propagate_dense_writes(gm)
+    gm.graph.lint()
+    gm.recompile()
+    assert any(n.target == torch.ops.aten.clone.default for n in gm.graph.nodes) == (mode != 'private')
+    torch.testing.assert_close(gm(x), fn(x), check_stride=True)
+    if mode == 'private':
+        assert not torch._C._is_alias_of(gm(x), x)
+
+
+@pytest.mark.parametrize('op,limit', [('minimum', float('inf')), ('maximum', float('-inf'))])
+def test_named_projection_tracks_helper_replacement(monkeypatch, op, limit):
+    from torch._inductor.runtime import triton_helpers
+    x = torch.tensor([0., -0., 3., float('nan')])
+
+    def candidate():
+        gm = make_fx(lambda a: getattr(torch, op)(torch.full([1], limit), a.clone()), tracing_mode='fake')(x)
+        node = list(gm.graph.nodes)[-2]
+        left, right = node.args
+        node.args, node.kwargs = (), {'other': right, 'self': left}
+        return gm
+
+    assert fold_scalar_projections(candidate(), device_type='cpu') == 1
+    gm = candidate()
+    with monkeypatch.context() as ctx:
+        ctx.setattr(triton_helpers, op, None)
+        assert fold_scalar_projections(gm, device_type='cpu') == 0
+    assert fold_scalar_projections(gm, device_type='cpu') == 1
+    gm.recompile()
+    y = gm(x)
+    assert torch.equal(y.view(torch.int32), x.view(torch.int32))
+    assert not torch._C._is_alias_of(x, y)

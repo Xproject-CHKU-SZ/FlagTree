@@ -55,7 +55,7 @@ def test_native_shortcut_still_requires_supported_arithmetic(scoped_scheduler, r
 
 
 @pytest.mark.parametrize("variant", [
-    "scale", "reverse", "bias", "wrong_bias", "other_buffer", "fp16", "nonfinite", "tensor", "prologue",
+    "scale", "reverse", "bias", "row", "strided_row", "wrong_bias", "other_buffer", "fp16", "nonfinite", "tensor", "prologue",
     "other_template", "after_scale",
 ])
 def test_only_single_fp32_template_output_scale_is_admitted(scoped_scheduler, variant):
@@ -75,13 +75,16 @@ def test_only_single_fp32_template_output_scale_is_admitted(scoped_scheduler, va
     bias = Mock()
     bias.get_dtype.return_value = torch.float32
     bias.get_size.return_value = [2, 8] if variant == "wrong_bias" else [8]
+    if variant in ("row", "strided_row"):
+        bias.get_size.return_value = [1, 8]
+        bias.get_stride.return_value = [8, 1 if variant == "row" else 2]
     matrix.get_dtype.return_value = torch.float16 if variant == "fp16" else torch.float32
     template = node("template")
     template.get_template_node = lambda: matrix
 
     def body(index, reduction):
         x = ops.load("other" if variant == "other_buffer" else "mm", index[0])
-        if variant in ("bias", "wrong_bias"):
+        if variant in ("bias", "row", "strided_row", "wrong_bias"):
             x = ops.add(x, ops.load("bias", index[0] % 8))
         if variant == "tensor":
             y = ops.load("y", index[0])
@@ -98,7 +101,7 @@ def test_only_single_fp32_template_output_scale_is_admitted(scoped_scheduler, va
     pointwise = node("pointwise")
     pointwise.get_nodes = lambda: [SimpleNamespace(_body=loop)]
     pair = (pointwise, template) if variant == "prologue" else (template, pointwise)
-    expected = variant in ("scale", "reverse", "bias")
+    expected = variant in ("scale", "reverse", "bias", "row")
     with V.set_graph_handler(SimpleNamespace(try_get_buffer=lambda name: bias if name == "bias" else None)):
         assert Scheduler.can_fuse(None, *pair) is expected
     assert bool(audit) == (not expected)

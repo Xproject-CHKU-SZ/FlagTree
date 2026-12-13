@@ -16,8 +16,9 @@ UNKNOWN = object()
 
 class _Input:
     """A symbolic FP32 or boolean scalar, identified by its source node."""
-    def __init__(self, dtype):
+    def __init__(self, dtype, *, comparison=False):
         self.dtype = dtype
+        self.comparison = comparison
 
 
 def _compare(op, a, b):
@@ -42,9 +43,8 @@ def _either(a,b):
 
 
 @lru_cache(maxsize=64)
-def _helper(name):
-    from torch._inductor.runtime import triton_helpers
-    fn=getattr(getattr(triton_helpers,name,None),'fn',None)
+def _helper(fn):
+    """Cache the parsed implementation, never a binding that can be replaced."""
     if fn is None:
         return None
     try:
@@ -62,6 +62,15 @@ def _expr(n, env, depth):
         return _compare(n.ops[0],_expr(n.left,env,depth),_expr(n.comparators[0],env,depth))
     if isinstance(n,ast.BinOp) and isinstance(n.op,ast.BitOr):
         return _either(_expr(n.left,env,depth),_expr(n.right,env,depth))
+    if isinstance(n,ast.BinOp) and isinstance(n.op,(ast.BitAnd,ast.BitXor)):
+        a,b=_expr(n.left,env,depth),_expr(n.right,env,depth)
+        identity=isinstance(n.op,ast.BitAnd)
+        source = a if b is identity else b if a is identity else None
+        # A bool tensor can contain noncanonical bytes. Only a comparison
+        # supplies the canonical 0/1 values needed for these identities.
+        if isinstance(source,_Input) and source.dtype == torch.bool and source.comparison:
+            return source
+        return UNKNOWN
     if not isinstance(n,ast.Call) or n.keywords:
         return UNKNOWN
     name=ast.unparse(n.func)
@@ -75,7 +84,9 @@ def _expr(n, env, depth):
     if name=='is_floating' and len(args)==1 and args[0] is not UNKNOWN:
         return args[0].dtype == torch.float32 if isinstance(args[0], _Input) else isinstance(args[0], float)
     if name.startswith('triton_helpers.') and depth <= 1:
-        fn=_helper(n.func.attr)
+        from torch._inductor.runtime import triton_helpers
+        helper = getattr(triton_helpers, n.func.attr, None)
+        fn = _helper(getattr(helper, 'fn', None))
         if isinstance(fn,ast.FunctionDef) and len(fn.args.args)==len(args):
             local={p.arg:v for p,v in zip(fn.args.args,args)}
             return _block(fn.body, local, 2)[1]
@@ -184,28 +195,40 @@ def fold_scalar_projections(gm, *, device_type='cuda', candidates=None):
 
     changed = 0
     for node in list(gm.graph.nodes if candidates is None else candidates):
-        if (node.op != 'call_function' or node.kwargs or not node.users
+        args = node.args
+        if node.kwargs:
+            if node.target not in (torch.ops.aten.maximum.default, torch.ops.aten.minimum.default):
+                continue
+            from ._patterns import _bind
+            bound = _bind(node, ('self', 'other'))
+            if not bound:
+                continue
+            args = (bound['self'], bound['other'])
+        if (node.op != 'call_function' or not node.users
                 or torch.Tag.pointwise not in getattr(node.target, 'tags', ())
                 or node.target not in lowerings or node.target._schema.name.split('::')[0] not in ('aten', 'prims')
-                or not node.args or any(not isinstance(arg, torch.fx.Node) for arg in node.args)):
+                or not args or any(not isinstance(arg, torch.fx.Node) for arg in args)):
             continue
         spec = _spec(_value(node))
-        inputs = tuple(_spec(_value(arg)) for arg in node.args)
+        inputs = tuple(_spec(_value(arg)) for arg in args)
         if (spec is None or spec[0].type != device_type or not _fresh_result(node)
                 or any(item is None or item[0] != spec[0] for item in inputs)):
             continue
 
         env = {}
         symbols = {}
-        for i, arg in enumerate(node.args):
+        for i, arg in enumerate(args):
             if arg.target == torch.ops.aten.full.default and len(arg.args) >= 2 and type(arg.args[1]) in (int, float, bool):
                 literal = arg.args[1]
                 env[f'x{i}'] = bool(literal) if inputs[i][-1] == torch.bool else ctypes.c_float(literal).value
             else:
-                env[f'x{i}'] = symbols.setdefault(arg, _Input(inputs[i][-1]))
-        if not symbols or len(symbols) == len(node.args):
+                comparison = arg.target in (torch.ops.aten.gt.Scalar, torch.ops.aten.lt.Scalar,
+                                            torch.ops.aten.ge.Scalar, torch.ops.aten.le.Scalar,
+                                            torch.ops.aten.eq.Scalar, torch.ops.aten.ne.Scalar)
+                env[f'x{i}'] = symbols.setdefault(arg, _Input(inputs[i][-1], comparison=comparison))
+        if not symbols or len(symbols) == len(args):
             continue
-        body = _scalar_body(lowerings[node.target], inputs, tuple(arg not in symbols for arg in node.args), spec)
+        body = _scalar_body(lowerings[node.target], inputs, tuple(arg not in symbols for arg in args), spec)
         if body is None:
             continue
         result = _expr(body, env, 0)

@@ -86,6 +86,37 @@ _ALLOWED_ATEN_OVERLOADS = frozenset({
 })
 
 
+def _gelu_arguments(node):
+    if (not isinstance(node, torch.fx.Node) or node.op != 'call_function' or
+            node.target not in (F.gelu, torch.ops.aten.gelu, torch.ops.aten.gelu.default)):
+        return None
+    # Both aten::gelu and F.gelu take a single tensor and a keyword-only
+    # approximation. The overload packet can also represent the out overload.
+    name = 'input' if node.target is F.gelu else 'self'
+    if len(node.args) == 1 and not (node.kwargs.keys() - {'approximate'}):
+        x = node.args[0]
+    elif not node.args and name in node.kwargs and not (node.kwargs.keys() - {name, 'approximate'}):
+        x = node.kwargs[name]
+    else:
+        return None
+    mode = node.kwargs.get('approximate', 'none')
+    if not isinstance(x, torch.fx.Node) or not isinstance(mode, str) or mode not in ('none', 'tanh'):
+        return None
+    return x, mode
+
+
+def _add_gelu_mode(nodes):
+    if len(nodes) != 2:
+        return None
+    add, gelu = nodes
+    if not ((add.op == 'call_method' and add.target == 'add') or
+            (add.op == 'call_function' and add.target in
+             (operator.add, torch.add, torch.ops.aten.add.Tensor, torch.ops.aten.add.Scalar))):
+        return None
+    args = _gelu_arguments(gelu)
+    return args[1] if args and args[0] is add else None
+
+
 def unsafe_sdnn_sum(nodes, inputs):
     """The KL3 SDNN reduction launch faults on narrow inputs or a partial row pair."""
     tensors = [x for x in inputs if isinstance(x, torch.Tensor)]
@@ -124,6 +155,7 @@ _candidate_targets = [
     operator.matmul,
     F.relu,
     F.gelu,
+    torch.ops.aten.gelu,
     F.silu,
     F.softmax,
     F.layer_norm,
@@ -263,6 +295,8 @@ def _validate_call_target(node: torch.fx.Node) -> None:
             raise UnsupportedGraph(f"{node.name!r}: inplace/out aten overloads are unsupported")
     elif isinstance(target_name, str) and target_name.endswith("_"):
         raise UnsupportedGraph(f"{node.name!r}: inplace/out function targets are unsupported")
+    if node.target is torch.ops.aten.gelu and _gelu_arguments(node) is None:
+        raise UnsupportedGraph(f"{node.name!r}: unsupported GELU arguments")
     if not _is_supported_function(node.target):
         safe_target = (_target_identity(node.target) if aten is None else f"aten.{aten[0]}.{aten[1]}")
         raise UnsupportedGraph(f"{node.name!r}: unsupported or side-effecting call target "

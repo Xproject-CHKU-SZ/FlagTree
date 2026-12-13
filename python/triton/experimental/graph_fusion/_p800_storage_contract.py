@@ -74,10 +74,19 @@ def _output_contract(clone):
     aten = torch.ops.aten
     if clone.target != aten.clone.default or clone.kwargs.get('memory_format') != torch.contiguous_format:
         return None
-    transpose = clone.args[0]
-    if transpose.target != aten.permute.default or set(transpose.users) != {clone}:
+    from ._patterns import _bind
+    args = _bind(clone, ('self', 'memory_format'))
+    transpose = args['self'] if args else None
+    if (not isinstance(transpose, torch.fx.Node) or transpose.target != aten.permute.default
+            or set(transpose.users) != {clone}):
         return None
-    op, axes = transpose.args
+    permute = _bind(transpose, ('self', 'dims'))
+    if not permute:
+        return None
+    op, axes = permute['self'], permute['dims']
+    if (not isinstance(op, torch.fx.Node) or not isinstance(axes, (tuple, list))
+            or not all(type(axis) is int for axis in axes)):
+        return None
     if (op.target != torch.ops.flagtree_p800.precision_matmul.default or set(op.users) != {transpose}
             or op.args[2:] != ('matmul',) or sorted(axes) != list(range(4)) or axes[-1] != 3
             or tuple(axes) == (0, 1, 2, 3)):

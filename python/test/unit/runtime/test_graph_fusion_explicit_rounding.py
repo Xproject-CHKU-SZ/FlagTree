@@ -156,3 +156,47 @@ def test_default_compiled_winner_preserves_nonisland_rounding_on_hot_inputs(pack
                 torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     assert len(audit) == 1 and audit[0]['route'] == 'inductor_f06'
     assert any(rejection['reason'] == 'observable intermediate rounding' for rejection in audit[0]['rejected'])
+
+
+@pytest.mark.parametrize('target', [torch._cast_Half, torch.ops.aten._cast_Half, torch.ops.aten._cast_Half.default])
+def test_legacy_half_cast_is_an_observable_rounding_boundary(target):
+    from torch.fx.passes.fake_tensor_prop import FakeTensorProp
+
+    gm = torch.fx.symbolic_trace(lambda x: target(x).float() - 2048.)
+    x = torch.full((8,), 2049.)
+    FakeTensorProp(gm).propagate(x)
+    protect_explicit_rounding(gm)
+    protect_explicit_rounding(gm)
+    markers = [n for n in gm.graph.nodes if n.meta.get('f06_storage_round')]
+    assert len(markers) == 1
+    assert torch.equal(gm(x), torch.zeros_like(x))
+
+
+@pytest.mark.parametrize('target', [torch.as_tensor, torch.asarray, torch.tensor, 'new_tensor'])
+def test_constructor_rounds_the_data_operand(target):
+    from triton.experimental.graph_fusion._explicit_rounding import explicit_narrowings
+    g = torch.fx.Graph()
+    ref, data = g.placeholder('ref'), g.placeholder('data')
+    ref.meta['val'] = torch.ones(1, dtype=torch.float16)
+    data.meta['val'] = torch.tensor([2049.])
+    cast = (g.call_method(target, (ref, data)) if target == 'new_tensor'
+            else g.call_function(target, (data,), {'dtype': torch.float16}))
+    cast.meta['val'] = data.meta['val'].half()
+    g.output(g.call_method('float', (cast,)))
+    gm = torch.fx.GraphModule({}, g)
+    assert list(explicit_narrowings(gm)) == [(gm, cast)]
+    protect_explicit_rounding(gm)
+    assert next(iter(cast.users)).meta['f06_storage_round']
+
+
+@pytest.mark.parametrize('mode', ['private', 'external', 'shared', 'returned'])
+def test_out_rounding_only_with_a_private_destination_and_a_widening(mode):
+    from triton.experimental.graph_fusion._explicit_rounding import _cast
+    g = torch.fx.Graph()
+    data = g.placeholder('data')
+    dst = (g.placeholder('out') if mode == 'external'
+           else g.call_function(torch.empty_like, (data,), {'dtype': torch.float16}))
+    cast = g.call_function(torch.ops.aten._to_copy.out, (data,), {'out': dst})
+    wide = g.call_method('float', (cast,))
+    g.output((wide, dst) if mode == 'shared' else (wide, cast) if mode == 'returned' else wide)
+    assert _cast(cast) is (mode == 'private')

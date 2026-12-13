@@ -1,7 +1,15 @@
 """Supply native SDNN lookup functions, without GEMM code."""
 import hashlib
 import json
+import re
 from pathlib import Path
+
+
+def _function_name(name):
+    # KL3 distinguishes exponent and sigmoid tables by range. Preserve the
+    # complete record in the cache key and only strip it for dispatch.
+    match = re.fullmatch(r'(math\.exp2?|tt\.sigmoid)@[0-9]+:[0-9]+', name)
+    return match.group(1) if match else name
 
 
 def make_ewtable(mod, metadata, opt):
@@ -33,7 +41,7 @@ def make_ewtable(mod, metadata, opt):
     if cached is None:
         ks, bs = b'', b''
         for name, dtype, mode, size, lower, interval in records:
-            fn = functions[name]
+            fn = functions[_function_name(name)]
             table = [0.0] * (size * 2)
             if mode == 0:
                 values = [fn(lower + i * interval) for i in range(size + 1)]

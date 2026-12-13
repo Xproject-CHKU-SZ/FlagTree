@@ -102,7 +102,8 @@ def _scores(node):
     expr = args[0]
     terms, chain = [], []
     while _is_call(expr, (operator.add, operator.iadd, torch.add, torch.ops.aten.add.Tensor)):
-        if len(expr.args)!=2 or expr.kwargs or len(expr.users)!=1 or len(terms)==2:
+        # At most eight pointwise producers including the scale.
+        if len(expr.args) != 2 or expr.kwargs or len(expr.users) != 1 or len(terms) == 7:
             return None
         chain.append(expr)
         terms.append(expr.args[1])
@@ -124,7 +125,20 @@ def _scores(node):
         if (a is None or a.ndim > 4 or a.device != v.device
                 or any(i not in (1,j) for i,j in zip(reversed(a.shape),reversed(v.shape)))):
             return None
-    return source, float(scale), multiply, terms, [*chain, expr]
+    from ._p800_subgraph_schedule import active_schedule
+    scheduled = active_schedule() in ('auto', 'global')
+    pure = all(add.target is not operator.iadd for add in chain)
+    operands = [_row_term(t) for t in terms] if scheduled and pure else terms
+    # Repeated masks need only one input slot. Keep each addition in FX order.
+    width = v.size(-1)
+    visible = (scheduled and (multiply or pure) and fits_softmax(width, len({source, *operands}))
+               and all(_value(t).is_contiguous() and _value(t).ndim
+                       and _value(t).size(-1) in (1, width) for t in operands))
+    # The native probabilities operator accepts only a mask and a bias.
+    if len(terms) > 2 and (not visible or not pure or any(_value(t).is_neg() or _value(t).is_conj()
+                                                           for t in operands)):
+        return None
+    return source, float(scale), multiply, terms, [*chain, expr], operands if visible else None
 
 
 def _row_term(term):
@@ -152,8 +166,6 @@ def fuse_scheduled_softmax(gm):
 def rewrite(gm, preserve=()):
     from ._p800_model_schedule import preserve_block_transpose, short_softmax_revision
     from ._p800_padding_mask import fold_integer_padding
-    from ._p800_subgraph_schedule import active_schedule
-    scheduled = active_schedule() in ('auto', 'global')
     records = fold_integer_padding(gm)
     destinations = {}
     for soft in list(gm.graph.nodes):
@@ -162,15 +174,8 @@ def rewrite(gm, preserve=()):
         match = _scores(soft)
         if match is None:
             continue
-        qk, scale, multiply, terms, dead = match
-        # Count distinct FX inputs, as the row emitter loads a repeated mask only once.
-        width = _value(qk).size(-1)
-        pure = all(add.target is not operator.iadd for add in dead[:-1])
-        operands = [_row_term(t) for t in terms] if scheduled and pure else terms
-        visible = (scheduled and (multiply or pure) and fits_softmax(width, len({qk, *operands}))
-                   and all(_value(term).is_contiguous() and _value(term).ndim
-                           and _value(term).size(-1) in (1, width) for term in operands))
-        if visible:
+        qk, scale, multiply, terms, dead, operands = match
+        if operands is not None:
             if not multiply:
                 scaled = dead[-1]
                 scaled.target = torch.ops.flagtree_p800.model_attention_div.default

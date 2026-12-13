@@ -45,6 +45,7 @@ def _kind(node):
 def source_mixed_candidate(gm, example_inputs, *, fp16_modules, fp32_modules=(),
                            fp16_ops=('linear','attention')):
     from ._model_inductor import _value,refresh_graph_metadata
+    from ._operator_precision import _linear_operands
     from torch._guards import detect_fake_mode
     from torch._subclasses.fake_tensor import FakeTensorMode
     allowed=tuple(fp16_modules);protected=tuple(fp32_modules);ops=set(fp16_ops)
@@ -60,6 +61,9 @@ def source_mixed_candidate(gm, example_inputs, *, fp16_modules, fp32_modules=(),
     graph=gm.graph;nodes=list(graph.nodes)
     placeholders=[n for n in nodes if n.op=='placeholder']
     if len(placeholders)!=len(example_inputs):raise ValueError('Example/placeholder count mismatch')
+    # Recognize uses of frozen parameters by argument role before rewriting
+    # any consumer. A parameter shared with another operation stays FP32.
+    linears={n:_linear_operands(n) for n in nodes if _kind(n)=='linear'}
     positions={n:i for i,n in enumerate(placeholders)}
     examples=list(example_inputs);packed={};records=[]
     mode=detect_fake_mode(example_inputs) or FakeTensorMode(allow_non_fake_inputs=True)
@@ -69,7 +73,7 @@ def source_mixed_candidate(gm, example_inputs, *, fp16_modules, fp32_modules=(),
         if node not in positions:return None
         index=positions[node];value=example_inputs[index]
         if (not isinstance(value,torch.nn.Parameter) or value.requires_grad or
-                any(_kind(u)!='linear' or node not in u.args[1:3] for u in node.users)):
+                any(not linears.get(u) or node is linears[u][0] or node not in linears[u][1:] for u in node.users)):
             return None
         if index not in packed:
             with graph.inserting_after(last_placeholder):
@@ -84,21 +88,25 @@ def source_mixed_candidate(gm, example_inputs, *, fp16_modules, fp32_modules=(),
         if kind not in ops or not matches(path,allowed) or matches(path,protected):continue
         value=_value(node)
         if not isinstance(value,torch.Tensor) or value.dtype!=torch.float32:continue
-        original_args=node.args
-        # Keywords/aliases that do not match the reviewed native ABI stay FP32.
         if kind=='linear':
-            if node.kwargs or len(node.args) not in (2,3):continue
-            x,w=node.args[:2];b=node.args[2] if len(node.args)==3 else None
+            if not linears[node]:continue
+            x,w,b=linears[node]
             pw=parameter_copy(w)
             pb=parameter_copy(b) if b is not None else None
             if pw is None or (b is not None and pb is None):continue
             with graph.inserting_before(node):hx=graph.call_method('half',(x,))
-            node.args=(hx,pw,pb)
+            node.args,node.kwargs=(hx,pw,pb),{}
         else:
-            if len(node.args)<3:continue
-            q,k,v=node.args[:3]
+            if len(node.args)>4:continue
+            names=('query','key','value','attn_mask')
+            kwargs=dict(node.kwargs)
+            if set(kwargs).intersection(names[:len(node.args)]):continue
+            bound=dict(zip(names,node.args))
+            for key in names[:3]:
+                if key in kwargs:bound[key]=kwargs.pop(key)
+            q,k,v=(bound.get(key) for key in names[:3])
             if any(not isinstance(_value(x),torch.Tensor) or _value(x).dtype!=torch.float32 for x in (q,k,v)):continue
-            if len(node.args)>4 or set(node.kwargs)-{'attn_mask','dropout_p','is_causal','scale','enable_gqa'}:continue
+            if set(kwargs)-{'attn_mask','dropout_p','is_causal','scale','enable_gqa'}:continue
             mask=node.kwargs.get('attn_mask',node.args[3] if len(node.args)>3 else None)
             mv=_value(mask)
             if isinstance(mv,torch.Tensor) and mv.dtype not in (torch.bool,torch.float32):continue
@@ -107,7 +115,7 @@ def source_mixed_candidate(gm, example_inputs, *, fp16_modules, fp32_modules=(),
                 low=[graph.call_method('half',(x,)) for x in (q,k,v)]
             # A floating mask stays FP32: narrowing its sentinel can change
             # causal semantics. Native SDPA accepts an FP32 mask with half QKV.
-            node.args=(*low,*node.args[3:])
+            node.args,node.kwargs=(*low,*node.args[3:]),kwargs
         original_users=list(node.users)
         with graph.inserting_after(node):wide=graph.call_method('float',(node,))
         for user in original_users:user.replace_input_with(node,wide)
@@ -127,9 +135,10 @@ def source_mixed_candidate(gm, example_inputs, *, fp16_modules, fp32_modules=(),
     target=_linear._opoverload
     make_fallback(target,warn=False);_lower_reviewed(target,_linear)
     for node in nodes:
-        if _kind(node)=='linear' and not node.kwargs:
+        if linears.get(node):
             node.target=target
-            if len(node.args)==2:node.args=(*node.args,None)
+            if node.kwargs or len(node.args)==2:
+                node.args,node.kwargs=linears[node],{}
     graph.lint();gm.recompile();refresh_graph_metadata(gm,examples)
     return gm,examples,tuple(packed),records
 

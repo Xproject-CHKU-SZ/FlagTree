@@ -15,26 +15,17 @@ from ._resource_benchmark import raise_if_device_fault
 
 
 def _permute_order(node, rank):
-    if not isinstance(node, fx.Node) or node.kwargs:
+    from ._storage_layout import _view_axes
+    if not isinstance(node, fx.Node):
         return None
     aten = torch.ops.aten
-    if (node.op == 'call_method' and node.target == 'transpose' or
-            node.op == 'call_function' and node.target in (torch.transpose, aten.transpose.int)):
-        dims = node.args[1:]
-        if len(dims) != 2 or not all(type(i) is int and -rank <= i < rank for i in dims):
-            return None
-        a, b = (i % rank for i in dims)
-        axes = list(range(rank))
-        axes[a], axes[b] = axes[b], axes[a]
-        return axes
-    if (node.op == 'call_method' and node.target == 'permute' or
-            node.op == 'call_function' and node.target in (torch.permute, aten.permute.default)):
-        axes = node.args[1:]
-        if len(axes) == 1 and isinstance(axes[0], (list, tuple)):
-            axes = axes[0]
-        if len(axes) == rank and all(type(i) is int and -rank <= i < rank for i in axes):
-            return [i % rank for i in axes]
-    return None
+    transpose = (node.op == 'call_method' and node.target == 'transpose' or
+                 node.op == 'call_function' and node.target in (torch.transpose, aten.transpose.int))
+    if not transpose and not (node.op == 'call_method' and node.target == 'permute' or
+                              node.op == 'call_function' and node.target in (torch.permute, aten.permute.default)):
+        return None
+    axes = _view_axes(node, rank, transpose=transpose)
+    return list(axes) if axes is not None else None
 
 
 class Demand(NamedTuple):
@@ -102,16 +93,29 @@ def _access(users):
     return result
 
 
+def _matmul_operands(node):
+    # Bind once by argument role for discovery, calibration and rewriting.
+    if node.op == 'call_method' and node.target == 'matmul':
+        names = ('self', 'other')
+    elif node.op == 'call_function' and node.target in (torch.matmul, torch.ops.aten.matmul.default):
+        names = ('input' if node.target is torch.matmul else 'self', 'other')
+    elif node.op == 'call_function' and node.target is operator.matmul:
+        return node.args if len(node.args) == 2 and not node.kwargs else None
+    else:
+        return None
+    if len(node.args) > 2 or set(node.kwargs) != set(names[len(node.args):]):
+        return None
+    return (*node.args, *(node.kwargs[n] for n in names[len(node.args):]))
+
+
 def discover(graph):
     """Collect the layout demands of every branch before choosing a physical store."""
-    aten = torch.ops.aten
     sites = {}
     for mm in graph.nodes:
-        if (len(mm.args) != 2 or mm.kwargs or
-                not (mm.op == 'call_function' and mm.target in (operator.matmul, torch.matmul, aten.matmul.default)
-                     or mm.op == 'call_method' and mm.target == 'matmul')):
+        operands = _matmul_operands(mm)
+        if operands is None:
             continue
-        x, y = map(_value, mm.args)
+        x, y = map(_value, operands)
         if not can_emit(x, y, (0, 1, 2, 3)):
             continue
         demands, orders, external = [], [], []
@@ -220,7 +224,7 @@ def choose(gm, sites, args, tolerance, audit, compile_region):
     class Measure(fx.Interpreter):
         def run_node(self, node):
             if node.name in sites:
-                x, y = self.fetch_args_kwargs_from_env(node)[0]
+                x, y = fx.map_arg(_matmul_operands(node), self.env.__getitem__)
                 site = sites[node.name]
                 demands = tuple((d.order, d.access) for d in site.demands)
                 orders = {('direct' if len(site.orders) == 1 else 'direct_' + ''.join(map(str, axes))): axes
@@ -266,7 +270,7 @@ def apply(gm, plan):
         copies = [nodes[d.name] for d in site.demands]
         perms = tuple(dict.fromkeys(n.args[0] for n in copies))
         with gm.graph.inserting_before(mm):
-            values, restored = _emit(gm.graph, *mm.args, [(d.order, d.access) for d in site.demands],
+            values, restored = _emit(gm.graph, *_matmul_operands(mm), [(d.order, d.access) for d in site.demands],
                                      order, site.restore_original)
         for old, new in zip(copies, values):
             new.meta = dict(old.meta)

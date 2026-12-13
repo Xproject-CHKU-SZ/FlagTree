@@ -45,7 +45,7 @@ def discover_regions(gm, templates=None):
     Contiguous pure calls are replaced at their original last call. No outside
     computation, mutation, or use may be moved across that boundary.
     """
-    registry = Registry((*default_registry().templates,
+    registry = Registry((*default_registry(private_relu=True).templates,
                          FusionTemplate('quick_gelu', 1, 40, _quickgelu)))
     calls = [n for n in gm.graph.nodes if n.op.startswith('call_')]
     position = {n:i for i,n in enumerate(calls)}
@@ -87,6 +87,12 @@ def partition_regions(gm, templates, make_region, record):
     for index, (template, match, expected_outputs) in enumerate(selected):
         name = '_f06_template_region_' + str(index)
         assert not hasattr(copied, name)
+        if dict(match.options).get('private_relu'):
+            # Only the extracted copy is functionalized, after proving the
+            # fresh add has no other reader. Keep the native ReLU boundary.
+            relu = match.nodes[-1]
+            relu.op, relu.target = 'call_function', torch.relu
+            relu.args, relu.kwargs = (match.nodes[-2],), {}
         region, inputs, outputs = fuse_as_graphmodule(copied, list(match.nodes), name,
             {n:None for n in match.nodes}, always_return_tuple=True)
         assert set(outputs) == set(expected_outputs)
@@ -240,8 +246,6 @@ def compile_region(gm, args, buffer_bytes, record):
         raise _NoCompiledRegion('Template region produced no generated kernel')
     # make_fx/compile_fx_inner keep these explicit tensor inputs in order.
     # No AOT parameter lifting, hidden weights, backward or saved tensors.
-    def call(*values):
-        return module.call(list(values))
     record.update(state='compiled', buffer_bytes=buffer_bytes, signature=repr(_key(args)),
         graph_code=gm.code, lowered_code=lowered.code, wrapper_path=module.__file__,
         wrapper_sha256=hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest(),
@@ -253,7 +257,40 @@ def compile_region(gm, args, buffer_bytes, record):
                     for name,kernel in kernels if hasattr(kernel,'p800_row_candidates')],
         call_boundary='guarded_generated_wrapper', precision='preserve_operator_boundaries')
     from ._p800_region_launch import prepare
-    return prepare(module, args, record) or call
+
+    def call(*values):
+        return module.call(list(values))
+
+    if (len(kernels) != 1 or len(evidence) <= 1 or len(args) != 4
+            or getattr(args[0], 'ndim', None) not in (2, 3)):
+        return prepare(module, args, record) or call
+
+    # A row search has multiple verified launchers until its first real
+    # call. Bind only a unique winner from that exact precompiled set.
+    _, tuner = kernels[0]
+    choices = tuple(zip(tuner.launchers, evidence))
+    selected = None
+
+    def after_search(*values):
+        nonlocal selected, choices
+        if selected is not None:
+            return selected(*values)
+        outputs = call(*values)
+        selected = call
+        if len(tuner.launchers) == 1:
+            winner, = tuner.launchers
+            for launcher, entry in choices:
+                if launcher is winner:
+                    live = dict(record, binary_evidence=[entry])
+                    prepared = prepare(module, values, live)
+                    if prepared is not None:
+                        record['prepared_region_launch'] = live['prepared_region_launch']
+                        selected = prepared
+                    break
+        choices = ()
+        return outputs
+
+    return after_search
 
 
 class _Region(torch.nn.Module):

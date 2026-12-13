@@ -178,3 +178,16 @@ def test_rotary_layout_at_private_matrix_operand(transposed, with_cat, side_use)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
         assert actual.stride() == expected.stride()
     assert routing.route_broadcast_trig(model) == 0
+
+
+@pytest.mark.parametrize('through_alias', [False, True])
+def test_matrix_pack_accepts_method_views_but_requires_exclusive_use(through_alias):
+    graph = Graph()
+    x, w = graph.placeholder('x'), graph.placeholder('w')
+    view = graph.call_method('transpose', (x, 1, 2))
+    packed = graph.call_function(aten.clone.default, (view,), {'memory_format': torch.contiguous_format})
+    source = graph.call_function(aten.alias.default, (packed,)) if through_alias else packed
+    graph.call_method('bmm', (source, w))
+    assert routing._matrix_input_pack(x) == (packed, view)
+    graph.output(packed)
+    assert routing._matrix_input_pack(x) is None

@@ -136,3 +136,38 @@ class ModelPartitionTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+def test_kl3_layout_in_fake_capture_is_scoped_and_preserves_inplace_aliases():
+    from torch._subclasses.fake_tensor import FakeTensorMode
+    from triton.experimental.graph_fusion._model import _PointwiseLayout, _use_pointwise_layout
+
+    assert not _use_pointwise_layout('disabled')
+    with FakeTensorMode():
+        base = torch.empty_strided((2, 4, 13, 64), (3328, 64, 256, 1), device='cuda')
+        cpu = torch.empty_strided(base.shape, base.stride())
+        with _PointwiseLayout():
+            y = base.neg()
+            assert y.is_contiguous() and y.view(2, -1).shape == (2, 3328)
+            assert (base * .25).is_contiguous()
+            assert torch.relu(base).is_contiguous()
+            assert base.clone().stride() == base.stride()
+            assert cpu.neg().stride() == cpu.stride()
+            assert torch.nn.functional.relu(base, True) is base
+            assert torch.neg(base, out=base) is base
+        assert base.neg().stride() == base.stride()
+
+
+def test_kl3_preserves_dense_permutations_only_for_preserve_format_allocations():
+    from torch._subclasses.fake_tensor import FakeTensorMode
+    from triton.experimental.graph_fusion import _p800_model_schedule  # Registers model_contiguous
+    from triton.experimental.graph_fusion._model import _PointwiseLayout, _dense_permutation
+
+    with FakeTensorMode(), _PointwiseLayout():
+        shape = (2, 4, 7, 64)
+        for steps, dense in [((1792, 64, 256, 1), True), ((3328, 64, 512, 1), False)]:
+            x = torch.empty_strided(shape, steps, device='cuda')
+            assert _dense_permutation(x) is dense
+            assert x.clone().is_contiguous() is not dense
+            assert torch.empty_like(x).is_contiguous() is not dense
+            assert x.clone(memory_format=torch.contiguous_format).is_contiguous()

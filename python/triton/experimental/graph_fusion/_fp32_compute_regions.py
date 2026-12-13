@@ -21,7 +21,8 @@ def _dtype(node):
 
 
 _ADD = (operator.add, torch.add, torch.ops.aten.add.Tensor, torch.ops.aten.add.Scalar)
-_MUL = (operator.mul, torch.mul, torch.ops.aten.mul.Tensor, torch.ops.aten.mul.Scalar)
+_MUL = (operator.mul, torch.mul, torch.multiply, torch.ops.aten.mul.Tensor, torch.ops.aten.mul.Scalar,
+        torch.ops.aten.multiply.Tensor, torch.ops.aten.multiply.Scalar)
 _SIGMOID = (torch.sigmoid, torch.ops.aten.sigmoid.default)
 _NORM = (F.layer_norm, torch.ops.aten.layer_norm.default)
 _VIEWS = {'view', 'reshape', 'transpose', 'permute', 'flatten', 'unsqueeze', 'squeeze', 'expand'}
@@ -29,27 +30,36 @@ _CASTS = {'float', 'half', 'to'}
 
 
 def _island_cast(node):
-    """Return the source of a pure dtype-changing cast with default storage semantics."""
-    if not node.args or not isinstance(node.args[0], fx.Node):
+    """Return the source of a pure precision cast with default storage semantics."""
+    from ._patterns import _bind
+    source = node.args[0] if node.args else node.kwargs.get('self')
+    if not isinstance(source, fx.Node):
         return None
-    source = node.args[0]
-    if {_dtype(source), _dtype(node)} != {torch.float16, torch.float32}:
+    # Repeated dtype casts can occur inside an explicit FP16/FP32 round trip.
+    # The argument checks below still exclude copies and layout changes.
+    dtypes = {_dtype(source), _dtype(node)}
+    if dtypes in ({torch.float16}, {torch.float32}):
+        if not (node.op == 'call_method' and node.target in ('float', 'half', 'to') or
+                node.op == 'call_function' and node.target == torch.ops.aten.to.dtype):
+            return None
+    elif dtypes not in ({torch.float16, torch.float32}, {torch.bfloat16, torch.float32}):
         return None
-    if node.op == 'call_method' and node.target in ('float', 'half'):
-        return source if len(node.args) == 1 and not node.kwargs else None
+    if node.op == 'call_method' and node.target in ('float', 'half', 'bfloat16'):
+        if (len(node.args) == 1 and not node.kwargs.keys() - {'memory_format'}
+                and node.kwargs.get('memory_format', torch.preserve_format) is torch.preserve_format):
+            return source
+        return None
     if node.op == 'call_method' and node.target == 'to' or (
             node.op == 'call_function' and node.target in (
                 torch.ops.aten.to.dtype, torch.ops.aten._to_copy.default,
                 torch.ops.prims.convert_element_type.default)):
-        options = dict(node.kwargs)
-        if len(node.args) == 2 and 'dtype' not in options:
-            dtype = node.args[1]
-        elif len(node.args) == 1:
-            dtype = options.pop('dtype', None)
-        else:
+        # Only aten.to.dtype accepts positional flags in this schema.
+        if len(node.args) > 2 and node.target is not torch.ops.aten.to.dtype:
             return None
-        if (dtype is _dtype(node) and options.pop('copy', False) is False
-                and options.pop('non_blocking', False) is False and not options):
+        options = _bind(node, ('self', 'dtype', 'non_blocking', 'copy', 'memory_format'),
+                        {'non_blocking': False, 'copy': False, 'memory_format': torch.preserve_format})
+        if (options and options['dtype'] is _dtype(node) and options['copy'] is False
+                and options['non_blocking'] is False and options['memory_format'] is torch.preserve_format):
             return source
     return None
 
@@ -83,22 +93,24 @@ def _island_math(node, reviewed_device):
         return None
     if storage == torch.float32 and (
             node.op == 'call_function' and node.target in (
-                operator.sub, torch.sub, aten.sub.Tensor, aten.sub.Scalar, F.gelu, aten.gelu.default,
+                operator.sub, torch.sub, aten.sub.Tensor, aten.sub.Scalar,
+                operator.neg, torch.neg, torch.negative, aten.neg.default, aten.negative.default,
+                F.gelu, aten.gelu.default,
                 torch.relu, F.relu, aten.relu.default, torch.tanh, aten.tanh.default,
                 torch.exp, aten.exp.default, operator.truediv, torch.div, torch.divide,
                 torch.true_divide, aten.div.Tensor, aten.div.Scalar, torch.erf, aten.erf.default,
                 torch.sqrt, aten.sqrt.default, torch.rsqrt, aten.rsqrt.default,
                 torch.sin, aten.sin.default, torch.cos, aten.cos.default)
             or node.op == 'call_method' and node.target in (
-                'sub', 'relu', 'tanh', 'exp', 'div', 'divide', 'true_divide', 'erf', 'sqrt', 'rsqrt', 'sin', 'cos')):
+                'sub', 'neg', 'negative', 'relu', 'tanh', 'exp', 'div', 'divide', 'true_divide', 'erf', 'sqrt', 'rsqrt', 'sin', 'cos')):
         return 'explicit_fp32'
     return None
 
 
 def propose_fp32_islands(gm, example_inputs=None, *, apply=False):
-    """Propose eliminating FP16 rounding specifically on producer-to-consumer edges.
+    """Propose eliminating internal rounding on producer-to-consumer edges.
 
-    The two arithmetic nodes must be linked through only FP16/FP32 storage
+    The two arithmetic nodes must be linked through only reviewed storage
     conversions, with no intervening effect. Views and opaque operators keep
     their original operands. The resulting graph is a numerical candidate.
     """
@@ -141,8 +153,15 @@ def propose_fp32_islands(gm, example_inputs=None, *, apply=False):
             while casts[source] is not None:
                 path.append(source)
                 source = casts[source]
-            if (math[source] and epochs[source] == epochs[consumer]
-                    and any(dtypes[n] == torch.float16 for n in (source, *path))):
+            # A private FP32 -> BF16 -> FP32 round trip needs no BF16
+            # arithmetic contract. Never cross a BF16 compute or public cast.
+            if any(dtypes[n] == torch.bfloat16 for n in path):
+                if (len(path) != 2 or dtypes[source] != torch.float32 or dtypes[consumer] != torch.float32
+                        or any(len(cast.users) != 1 for cast in path)):
+                    continue
+            elif not any(dtypes[n] == torch.float16 for n in (source, *path)):
+                continue
+            if math[source] and epochs[source] == epochs[consumer]:
                 edges[consumer, operand] = (source, path)
                 adjacency.setdefault(consumer, set()).add(source)
                 adjacency.setdefault(source, set()).add(consumer)
@@ -256,7 +275,7 @@ def _kind(node):
         if node.target in _ADD + _MUL + _SIGMOID + _NORM:
             return 'compute'
     elif node.op == 'call_method':
-        if node.target in ('add', 'mul', 'sigmoid'):
+        if node.target in ('add', 'mul', 'multiply', 'sigmoid'):
             return 'compute'
         if node.target in _VIEWS:
             return 'view'

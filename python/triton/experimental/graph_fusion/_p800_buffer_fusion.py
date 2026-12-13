@@ -35,10 +35,22 @@ def _bounds(n, known):
         if all(type(x) is int for x in (size,start,step)) and size>0:
             last = start+(size-1)*step
             return min(last,start),max(last,start)
+    if (n.target in (aten.arange.default, aten.arange.start, aten.arange.start_step)
+            and all(type(v) is int for v in n.args) and not set(n.kwargs) & {'start', 'end', 'step'}):
+        # Shape is already known. Avoid re-computing a possibly large range.
+        shape = _shape(n)
+        if shape and len(shape) == 1 and shape[0] > 0 and _value(n).dtype == torch.int64:
+            start = 0 if n.target == aten.arange.default else n.args[0]
+            step = n.args[2] if len(n.args) == 3 else 1
+            last = start + (shape[0] - 1) * step
+            return min(start, last), max(start, last)
     if a is None:
         return None
-    if n.target in _VIEWS:
+    if n.target in _VIEWS or n.target in (aten.view.default, aten.reshape.default, aten.transpose.int,
+                                        aten.slice.Tensor):
         return a
+    if n.target == aten.neg.default and getattr(_value(n), 'dtype', None) == torch.int64:
+        return -a[1], -a[0]
     if n.target==aten.logical_not.default and a[0]==a[1]:
         return (int(not a[0]),)*2
     if n.target==aten.abs.default and _value(n).dtype==torch.int64:
@@ -81,10 +93,15 @@ def simplify_broadcasts(gm):
             args=torch.fx.map_arg(n.args,lambda x:compact.get(x,x))
             with graph.inserting_before(n):
                 c=graph.call_function(n.target,args,dict(n.kwargs))
+            # A real-mode make_fx trace can attach unrelated FakeTensor
+            # modes to its inputs. Do not dispatch across those modes.
+            if len({getattr(_value(t), 'fake_mode', None) for t in c.all_input_nodes}) > 1:
+                continue
             val=n.target(*torch.fx.map_arg(args,_value),**n.kwargs)
             c.meta={'val':val}
             if tuple(val.shape)==_shape(n):
-                n.replace_all_uses_with(c)
+                if val.stride() == _value(n).stride():
+                    n.replace_all_uses_with(c)
             else:
                 compact[n]=c
                 stats['smaller_domain']+=1

@@ -42,6 +42,49 @@ class SourcePrecisionTests(unittest.TestCase):
         a,z,_=wrapped(*args);self.assertIsNot(old,wrapped.pack.entries[len(args)][2])
         torch.testing.assert_close(z,F.linear(*(v.half() for v in args)).float(),atol=0,rtol=0)
 
+    def test_named_linear_bindings_keep_protected_master_weights(self):
+        for count in (0, 1, 2, 3):
+            args = self.args()
+            gm = graph(args)
+            protected, selected = [n for n in gm.graph.nodes if n.target is F.linear]
+            out = next(n for n in gm.graph.nodes if n.op == 'output')
+            out.args = ((protected, selected),)
+            kw = dict(zip(('input', 'weight', 'bias')[count:], selected.args[count:]))
+            selected.args, selected.kwargs = selected.args[:count], (kw or {'out': None})
+            gm, _, indices, rows = source_mixed_candidate(
+                gm, args, fp16_modules=('vision_model.encoder',), fp32_modules=('vision_model.encoder.layers.11',))
+            self.assertEqual((indices, len(rows)), ((1, 2), 1))
+            high, low = SourceParameterPack(gm.forward, len(args), indices)(*args)
+            torch.testing.assert_close(high, F.linear(*args), rtol=0, atol=0)
+            torch.testing.assert_close(low, F.linear(*(v.half() for v in args)).float(), rtol=0, atol=0)
+
+    def test_parameter_used_as_activation_is_not_cacheable(self):
+        args = self.args()
+        gm = graph(args)
+        exposed, selected = [n for n in gm.graph.nodes if n.target is F.linear]
+        _, w, b = exposed.args
+        exposed.args = (w, w, b)
+        out = next(n for n in gm.graph.nodes if n.op == 'output')
+        out.args = ((exposed, selected),)
+        _, _, indices, rows = source_mixed_candidate(gm, args, fp16_modules=('vision_model.encoder',))
+        self.assertFalse(indices)
+        self.assertFalse(rows)
+
+    def test_named_attention_keeps_mask_and_rejects_dropout(self):
+        for dropout in (0., 0.5):
+            gm = fx.symbolic_trace(lambda q, k, v, m: F.scaled_dot_product_attention(
+                value=v, query=q, key=k, attn_mask=m, dropout_p=dropout))
+            args = [torch.randn(1, 2, 4, 8) for _ in range(3)] + [torch.randn(4, 4)]
+            nodes = list(gm.graph.nodes)
+            for n, x in zip(nodes, args):
+                n.meta['example_value'] = x
+            op = nodes[-2]
+            op.meta.update(example_value=args[0], nn_module_stack={'encoder': ('encoder', torch.nn.Module)})
+            _, _, _, rows = source_mixed_candidate(gm, args, fp16_modules=('encoder',))
+            self.assertEqual(len(rows), int(dropout == 0.))
+            self.assertIs(op.kwargs['attn_mask'], nodes[3])
+            self.assertEqual([n.args[0] for n in op.args], nodes[:3] if not dropout else [])
+
     def test_strict_fake_mode_with_real_frozen_parameters(self):
         from torch._subclasses.fake_tensor import FakeTensorMode
         args=self.args();gm=graph(args)

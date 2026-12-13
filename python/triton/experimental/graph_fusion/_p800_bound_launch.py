@@ -1,10 +1,11 @@
 """Warm launch for dense KL3 kernels with tensor pointers and fixed integer arguments."""
 
 
-def _pack_launch(entry, header, arguments, slots, counts, allocator, layout, stream, device):
+def _pack_launch(entry, header, arguments, slots, counts, allocator, layout, stream, device, *, output_count=1):
     import sys
     import torch
-    if (sys.implementation.name != 'cpython' or sys.version_info[:2] != (3, 10)
+    if (output_count < 0 or (output_count == 0 and allocator is not None)
+            or sys.implementation.name != 'cpython' or sys.version_info[:2] != (3, 10)
             or not torch.__version__.startswith('2.9.')):
         return None
     from ._resource_entry import _frame_extension
@@ -16,8 +17,10 @@ def _pack_launch(entry, header, arguments, slots, counts, allocator, layout, str
     config = (entry, header + arguments, slots, counts, data_ptr, allocator, layout, stream, device)
     native = getattr(module, 'bind_native_dense', None)
     if native is not None and data_ptr is getattr(getattr(torch._C, 'TensorBase', None), 'data_ptr', None):
+        if output_count != 1:
+            return native(config, torch.Tensor, torch.nn.Parameter, output_count)
         return native(config, torch.Tensor, torch.nn.Parameter)
-    return bind_dense(config)
+    return bind_dense(config) if output_count == 1 else None
 
 
 def _current_device(active):

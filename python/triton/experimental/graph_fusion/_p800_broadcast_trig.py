@@ -80,9 +80,9 @@ def _matrix_input_pack(result):
     orientation = None
     while len(current.users) == 1:
         user, = current.users
-        if user.op != 'call_function' or user.args[0] is not current:
+        if user.op not in ('call_function', 'call_method') or not user.args or user.args[0] is not current:
             return None
-        if user.target in (aten.permute.default, aten.transpose.int) and orientation is None:
+        if user.target in (aten.permute.default, aten.transpose.int, 'permute', 'transpose') and orientation is None:
             orientation = user
         elif str(user.target) == 'flagtree_p800.model_contiguous.default' or (
                 user.target == aten.clone.default and user.kwargs.get('memory_format') == torch.contiguous_format):
@@ -96,12 +96,12 @@ def _matrix_input_pack(result):
     current = pack
     while len(current.users) == 1:
         user, = current.users
-        if user.op != 'call_function':
+        if user.op not in ('call_function', 'call_method'):
             return None
-        if user.target in (aten.bmm.default, aten.mm.default, aten.matmul.default):
+        if user.target in (aten.bmm.default, aten.mm.default, aten.matmul.default, 'bmm', 'mm', 'matmul'):
             return pack, orientation
         if user.target not in (aten.view.default, aten._unsafe_view.default, aten.expand.default,
-                               aten.reshape.default) or user.args[0] is not current:
+                               aten.reshape.default, aten.alias.default) or not user.args or user.args[0] is not current:
             return None
         current = user
     return None
@@ -147,7 +147,8 @@ def _common_product_layout(result, replacements):
                     set_layout(part, prior.new_empty(prior.shape))
     source = result
     if orientation is not None:
-        set_layout(orientation, orientation.target(result.meta['val'], *orientation.args[1:], **orientation.kwargs))
+        op = getattr(torch.Tensor, orientation.target) if orientation.op == 'call_method' else orientation.target
+        set_layout(orientation, op(result.meta['val'], *orientation.args[1:], **orientation.kwargs))
         source = orientation
     # A fresh add has no observable alias on this exclusive chain to a matrix
     # read. Elide only a copy whose exact downstream stride is already met.

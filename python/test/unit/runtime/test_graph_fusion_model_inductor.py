@@ -35,7 +35,7 @@ class WholeGraphTests(unittest.TestCase):
                                statically_known_multiple_of=lambda size, block: size % block == 0))
         original = TritonScheduling.kernel_type
         with native_candidate_scope(None, packet_search=True), V.set_graph_handler(graph):
-            for n, expected in [(16384, True), (12288, False), (12289, False)]:
+            for n, expected in [(4096, False), (6272, False), (16384, True), (12288, False), (12289, False)]:
                 k = object.__new__(TritonScheduling.kernel_type)
                 node = NS(read_writes=NS(reads=[NS(name='bias')]))
                 k.features = NS(numel=n, scheduler_nodes=lambda: [node])
@@ -48,38 +48,47 @@ class WholeGraphTests(unittest.TestCase):
                 self.assertEqual(k._has_constant_mask(tree), expected)
         self.assertIs(TritonScheduling.kernel_type, original)
 
-    def test_default_and_explicit_native_delegate_candidate_generation(self):
+    def test_default_fp32_candidates_and_explicit_native_delegation(self):
         from unittest.mock import patch
         from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
         from triton.experimental.graph_fusion import _model_inductor as lowering
 
-        self.assertEqual(lowering.DEFAULT_P800_INDUCTOR_CANDIDATES, ('inductor_native',))
+        expected = {'inductor_native', 'inductor_p800_tuned', 'inductor_p800_consumer_layout',
+                    'inductor_p800_joint_projection', 'inductor_p800_row_producers', 'inductor_p800_subgraph_layout'}
+        self.assertEqual(set(lowering.DEFAULT_P800_INDUCTOR_CANDIDATES), expected)
         graph = fx.symbolic_trace(lambda x: (F.gelu(x),))
         for dtype in (torch.float16, torch.float32):
             mode = FakeTensorMode()
             x = FakeTensor(mode, torch.empty(4, dtype=dtype, device='meta'), torch.device('cuda', 0))
-            for requested in (None, ('inductor_native',)):
-                with self.subTest(dtype=dtype, requested=requested):
-                    audit = []
-                    # No inner compiler, config patch, cold benchmark or resource lowering
-                    # can be injected along the native path.
-                    with patch('torch._inductor.compile_fx.compile_fx', autospec=True) as stock, \
-                            patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800', return_value=True), \
-                            patch('torch._inductor.lowering.make_fallback') as fallback, \
-                            patch.object(lowering, '_SelectGraph') as select:
-                        compiled = lowering.inductor_backend(
-                            tolerance={'rtol': 0., 'atol': 0.}, environment_key='native-default',
-                            candidate_names=requested, audit=audit)(graph, [x])
-                    self.assertIs(compiled, stock.return_value)
-                    stock.assert_called_once()
-                    original, examples = stock.call_args.args
-                    self.assertEqual(original.code, graph.code)
-                    self.assertIs(examples[0], x)
-                    self.assertEqual(stock.call_args.kwargs, {})
-                    fallback.assert_not_called()
-                    select.assert_not_called()
-                    self.assertEqual(audit[-1]['route'], 'inductor_native')
-
+            if dtype == torch.float32:
+                with patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800', return_value=True), \
+                        patch.object(lowering, '_select_p800_graph') as dispatch:
+                    lowering.inductor_backend(tolerance={'rtol': 0., 'atol': 0.}, environment_key='default',
+                                               audit=[])(graph, [x])
+                dispatch.assert_called_once()
+                self.assertEqual(dispatch.call_args.args[2], expected)
+                self.assertTrue(dispatch.call_args.kwargs['protect_rounding'])
+            requested = ('inductor_native',)
+            with self.subTest(dtype=dtype, requested=requested):
+                audit = []
+                # No inner compiler, config patch, cold benchmark or resource lowering
+                # can be injected along the native path.
+                with patch('torch._inductor.compile_fx.compile_fx', autospec=True) as stock, \
+                        patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800', return_value=True), \
+                        patch('torch._inductor.lowering.make_fallback') as fallback, \
+                        patch.object(lowering, '_SelectGraph') as select:
+                    compiled = lowering.inductor_backend(
+                        tolerance={'rtol': 0., 'atol': 0.}, environment_key='native-default',
+                        candidate_names=requested, audit=audit)(graph, [x])
+                self.assertIs(compiled, stock.return_value)
+                stock.assert_called_once()
+                original, examples = stock.call_args.args
+                self.assertEqual(original.code, graph.code)
+                self.assertIs(examples[0], x)
+                self.assertEqual(stock.call_args.kwargs, {})
+                fallback.assert_not_called()
+                select.assert_not_called()
+                self.assertEqual(audit[-1]['route'], 'inductor_native')
     def test_native_inductor_exposes_only_vendor_linear_on_private_graph(self):
         from unittest.mock import patch
         from triton.experimental.graph_fusion import _model_inductor as lowering
@@ -338,7 +347,7 @@ class WholeGraphTests(unittest.TestCase):
         for fn in (lambda a, b: a.clone().add_(b), lambda a, b: a + b):
             self.assertEqual(_calibration_writes(fx.symbolic_trace(fn).graph), ([], []))
 
-    def test_row_boundary_challenges_only_fastest_valid_parent(self):
+    def test_row_proposals_validate_before_timing_and_build_once(self):
         from unittest.mock import patch
         from triton.experimental.graph_fusion._model_inductor import _SelectGraph
 
@@ -346,25 +355,23 @@ class WholeGraphTests(unittest.TestCase):
         built = []
         def identity(value):
             return value
-        def builder(name):
-            def build():
-                built.append(name)
-                return lambda value: value
-            return build
+        def propose(args):
+            built.append(args)
+            return {'layout_row_producers': lambda value: value, 'invalid_row': lambda value: value + 2}
         parents = {'plain': identity, 'layout': lambda value: value, 'invalid': lambda value: value + 1}
         record = dict(rejected=[], candidate_regions={})
-        selector = _SelectGraph(parents.copy(), identity, dict(atol=0, rtol=0), record,
-                                row_builders={name: builder(name) for name in parents})
+        selector = _SelectGraph(parents.copy(), identity, dict(atol=0, rtol=0), record, propose=propose)
         def measure(functions, args, *, count, **settings):
-            self.assertNotIn('invalid', functions)
+            self.assertEqual(set(functions), {'plain', 'layout', 'layout_row_producers'})
             times = {'plain': 4., 'layout': 3., 'layout_row_producers': 2.}
             return {name: [times[name]] * count for name in functions}
         with torch.no_grad(), patch('triton.experimental.graph_fusion._resource_benchmark.paired_end_to_end', measure):
             torch.testing.assert_close(selector(x), x)
             torch.testing.assert_close(selector(x), x)
-        self.assertEqual(built, ['layout'])
+        self.assertEqual(len(built), 1)
+        self.assertIs(built[0][0], x)
         self.assertEqual(record['route'], 'layout_row_producers')
-        self.assertEqual(record['row_boundary_search']['shortlisted'], ['layout'])
+        self.assertEqual({v['route'] for v in record['rejected']}, {'invalid', 'invalid_row'})
 
     def test_nearby_layout_can_win_after_moving_residual(self):
         from unittest.mock import patch
@@ -373,38 +380,41 @@ class WholeGraphTests(unittest.TestCase):
         x = torch.tensor([1.0])
         def identity(value):
             return value
-        for row_latency, expected in ((99., ['first', 'second']), (109., ['first'])):
+        # Both row proposals compete even when the first makes its parent slower.
+        for row_latency, expected in ((90., 'first_row_producers'), (109., 'second_row_producers')):
             with self.subTest(row_latency=row_latency):
                 record = dict(rejected=[], candidate_regions={})
                 parents = {'first': identity, 'second': lambda value: value, 'distant': lambda value: value}
                 selector = _SelectGraph(parents, identity, dict(atol=0, rtol=0), record,
-                                        row_builders={name: lambda: (lambda value: value) for name in parents})
+                                        propose=lambda args: {name + '_row_producers': (lambda value: value)
+                                                              for name in ('first', 'second')})
                 def measure(functions, args, **settings):
                     times = {'first': 100., 'second': 101., 'distant': 130.,
                              'first_row_producers': row_latency, 'second_row_producers': 93.}
                     return {name: [times[name]] for name in functions}
                 with torch.no_grad(), patch('triton.experimental.graph_fusion._resource_benchmark.paired_end_to_end', measure):
                     torch.testing.assert_close(selector(x), x)
-                self.assertEqual(record['row_boundary_search']['shortlisted'], expected)
-                self.assertEqual(record['route'], 'second_row_producers' if row_latency == 99. else 'first')
+                self.assertEqual(set(record['median_us']), {'first', 'second', 'distant',
+                                                           'first_row_producers', 'second_row_producers'})
+                self.assertEqual(record['route'], expected)
 
     def test_row_boundaries_recover_when_base_layouts_fail(self):
         from unittest.mock import patch
         from triton.experimental.graph_fusion._model_inductor import _SelectGraph
 
         x = torch.tensor([2.0])
-        record = dict(rejected=[], candidate_regions={})
+        record = dict(rejected=[], candidate_regions={}, resource_cost_search={})
         def fail():
             raise RuntimeError('unavailable')
         selector = _SelectGraph({'first': lambda value: value + 1}, lambda value: value,
                                 dict(atol=0, rtol=0), record,
-                                row_builders={'first': fail, 'second': lambda: (lambda value: value)})
+                                deferred={'first_row_producers': fail, 'second_row_producers': lambda: (lambda value: value)})
         def measure(functions, args, **settings):
             return {name: [1.] for name in functions}
         with torch.no_grad(), patch('triton.experimental.graph_fusion._resource_benchmark.paired_end_to_end', measure):
             torch.testing.assert_close(selector(x), x)
         self.assertEqual(record['route'], 'second_row_producers')
-        self.assertEqual(record['row_boundary_search']['screened_us'], {})
+        self.assertTrue(record['resource_cost_search']['fallback'])
         self.assertIn('first_row_producers', [r['route'] for r in record['rejected']])
 
     def test_outer_selector_compiles_only_requested_graph(self):
@@ -652,10 +662,9 @@ class WholeGraphTests(unittest.TestCase):
         self.assertTrue(audit[0]['requires_original_fp32_model_validation'])
 
     def test_explicit_cluster_search_prunes_only_standalone_2k_schedules(self):
-        import os
-        from unittest.mock import patch
+        from triton.experimental.graph_fusion._p800_subgraph_schedule import schedule_scope
         for mode in ('auto', 'global'):
-            with self.subTest(mode=mode), patch.dict(os.environ, FLAGTREE_P800_TILE_FUSION=mode):
+            with self.subTest(mode=mode), schedule_scope(mode):
                 self._check_pruned_schedules(mode)
 
     def _check_pruned_schedules(self, mode):
@@ -686,12 +695,13 @@ class WholeGraphTests(unittest.TestCase):
              patch('triton.experimental.graph_fusion._p800_row_fusion.toolchain_available', return_value=True), \
              patch('triton.experimental.graph_fusion._p800_model_layernorm._on_p800', return_value=True), \
              patch('triton.experimental.graph_fusion._p800_model_layernorm.toolchain_available', return_value=True), \
+             patch('triton.experimental.graph_fusion._p800_broadcast_tiles.toolchain_available', return_value=True), \
              patch('triton.experimental.graph_fusion._p800_model_gemm.packed_weight_candidate', side_effect=packed), \
              patch('triton.experimental.graph_fusion._model_inductor._SelectGraph',
                    side_effect=lambda candidates, *args, **kwargs: candidates):
             candidates = inductor_backend(tolerance=dict(atol=.0003, rtol=.0003),
                                           environment_key='prune-2k', audit=audit, resource_policy='cluster')(graph, (x,))
-            requested = 'inductor_p800_lm_sdk_norm_packed_gemm2048'
+            requested = ('inductor_p800_lm_sdk_norm' if mode == 'auto' else 'inductor_p800_lm') + '_packed_gemm2048'
             limited_audit = []
             limited = inductor_backend(tolerance={'atol': .0003, 'rtol': .0003}, environment_key='test-subset',
                                        audit=limited_audit, candidate_names=[requested])(graph, (x,))
@@ -760,6 +770,33 @@ def generated(in_ptr0,out_ptr0,xnumel,XBLOCK):
             self.assertIs(tuner._precompile_config(),binary)
             self.assertEqual(seen,[dict(resource_kind='sdnn',buffer_size_limit=512)])
             self.assertIs(triton.compile,compile)
+
+    def test_legacy_kl3_resource_still_requires_binary_evidence(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import triton
+        from triton.experimental.graph_fusion._p800_model_schedule import p800_cluster_config, p800_sdnn_config
+
+        fn = object()
+        binary = SimpleNamespace()
+        def decorate(function):
+            return SimpleNamespace(_precompile_config=lambda: triton.compile(SimpleNamespace(fn=function)))
+        with patch('triton.compile', return_value=binary), patch(
+                'torch._inductor.runtime.triton_heuristics.fixed_config', return_value=decorate):
+            for sdnn, config in ((False, p800_cluster_config), (True, p800_sdnn_config)):
+                tuner = config(config={'XBLOCK': 1024}, triton_meta={})(fn)
+                kind, other = ('sdnn', 'cluster') if sdnn else ('cluster', 'sdnn')
+                fields = dict(buffer_size_limit=512, arch=3, is_sdnn=sdnn)
+                for options in ({}, {'resource_kind': 'auto', 'effective_resource_kind': kind}):
+                    binary.metadata = SimpleNamespace(**dict(fields, **options))
+                    self.assertIs(tuner._precompile_config(), binary)
+                for options in ({'is_sdnn': not sdnn}, {'is_sdnn': int(sdnn)}, {'is_sdnn': None},
+                                {'arch': 2}, {'resource_kind': 'auto'}, {'resource_kind': kind},
+                                {'effective_resource_kind': None}, {'effective_resource_kind': other},
+                                {'resource_kind': other, 'effective_resource_kind': kind}):
+                    binary.metadata = SimpleNamespace(**dict(fields, **options))
+                    with self.subTest(kind=kind, options=options), self.assertRaisesRegex(RuntimeError, 'resource'):
+                        tuner._precompile_config()
 
     def test_original_dtype_candidates_use_scoped_schedule_only_on_p800(self):
         from unittest.mock import patch
@@ -1498,3 +1535,79 @@ def generated(in_ptr0,out_ptr0,xnumel,XBLOCK):
 
 
 if __name__=='__main__':unittest.main()
+
+
+def test_dropout_replay_requires_a_deterministic_nonmutating_call():
+    from triton.experimental.graph_fusion._model_inductor import _fp16_replay_safe
+
+    def safe(target, *args, **kwargs):
+        graph = fx.Graph()
+        x = graph.placeholder('x')
+        graph.output(graph.call_function(target, (x, *args), kwargs))
+        return _fp16_replay_safe(graph)
+
+    dropout = torch.ops.aten.dropout.default
+    for op in (dropout, torch.dropout, F.dropout):
+        assert safe(op, 0., True)
+        assert safe(op, 1., True)
+        assert safe(op, .3, False)
+        assert not safe(op, .3, True)
+    assert safe(dropout, p=.5, train=False)
+    assert safe(F.dropout, p=0.)
+    assert not safe(F.dropout, p=0., inplace=True)
+    assert not safe(F.dropout, .2, True, False, p=0.)
+    assert not safe(dropout, p=-1., train=True)
+    assert not safe(torch.ops.aten.native_dropout.default, 0., True)
+    assert not _fp16_replay_safe(fx.symbolic_trace(lambda x: F.dropout(x, 0.) + torch.rand_like(x)).graph)
+
+
+def test_grouped_linear_binds_named_weights_and_crosses_only_pure_calls():
+    from triton.experimental.graph_fusion._p800_model_gemm import grouped_projection_candidate, GroupedProjectionPack
+
+    def fn(x, q, k, v, a, b, c):
+        query = F.linear(input=x, weight=q, bias=a)
+        side = F.relu(torch.add(input=x, other=1.), False)
+        key = F.linear(x, weight=k, bias=b)
+        value = F.linear(input=x, weight=v, bias=c)
+
+        def heads(y):
+            return y.view(2, 7, 2, 6).transpose(1, 2)
+
+        return heads(query) + heads(key), heads(value) * .5, side
+
+    args = (torch.randn(2, 7, 16), *(torch.nn.Parameter(torch.randn(*s), requires_grad=False)
+            for s in [(12, 16)] * 3 + [(12,)] * 3))
+    gm = trace(fn, args)
+    body, _, groups, _ = grouped_projection_candidate(gm, args)
+    assert groups == [(1, 2, 3), (4, 5, 6)]
+    packed = GroupedProjectionPack(body.forward, groups)
+    for i in (1, 5):
+        args[i].add_(.125)
+        torch.testing.assert_close(packed(*args), fn(*args))
+    relu = next(n for n in gm.graph.nodes if n.target is F.relu)
+    relu.args = (relu.args[0], True)
+    assert grouped_projection_candidate(gm, args) is None
+    relu.args = (relu.args[0], False)
+    add = relu.args[0]
+    add.kwargs = dict(add.kwargs, out=add.kwargs['input'])
+    assert grouped_projection_candidate(gm, args) is None
+
+
+def test_grouped_projection_rechecks_public_strides_before_selection():
+    from triton.experimental.graph_fusion._model_inductor import _SelectGraph
+
+    def original(x):
+        return x.t().contiguous()
+
+    def packed(x):
+        return x.clone().t()
+
+    record = dict(validation_reference='eager', rejected=[],
+                  candidate_regions={'original': [], 'packed': [dict(kind='fp32_grouped_projections')]})
+    fn = _SelectGraph(dict(original=original, packed=packed), original, dict(atol=.0003, rtol=.0003),
+                      record, preferred_valid='packed')
+    with torch.no_grad():
+        x = torch.randn(3, 4)
+        torch.testing.assert_close(fn(x), original(x), check_stride=True)
+    assert record['route'] == 'original'
+    assert 'stride' in record['rejected'][0]['error']

@@ -6,19 +6,29 @@ from torch import fx
 
 
 def _cast(node):
+    if node.op == 'call_function' and node.target is torch.ops.aten._to_copy.out:
+        # Only a private, freshly allocated destination followed by widening.
+        # A public out=, an alias or a second observer must keep its identity.
+        out = node.kwargs.get('out')
+        return (isinstance(out, fx.Node) and out.op == 'call_function'
+                and out.target in (torch.empty_like, torch.zeros_like, torch.ops.aten.empty_like.default,
+                                   torch.ops.aten.zeros_like.default)
+                and 'out' not in out.kwargs and set(out.users) == {node}
+                and all(u.op == 'call_method' and u.target == 'float' and u.args == (node,) and not u.kwargs
+                        for u in node.users))
     if 'out' in node.kwargs or getattr(getattr(node.target, '_schema', None), 'is_mutable', False):
         return False
     if node.op == 'call_method':
-        return node.target in ('to', 'type', 'type_as', 'half', 'bfloat16')
+        return node.target in ('to', 'type', 'type_as', 'half', 'bfloat16', 'new_tensor')
     if node.op != 'call_function':
         return False
-    if node.target in (torch.Tensor.to, torch.Tensor.type, torch.Tensor.type_as,
-                       torch.Tensor.half, torch.Tensor.bfloat16):
+    if node.target in (torch.as_tensor, torch.asarray, torch.tensor, torch.Tensor.to, torch.Tensor.type, torch.Tensor.type_as,
+                       torch.Tensor.half, torch.Tensor.bfloat16, torch._cast_Half):
         return True
     name = getattr(getattr(node.target, '_schema', None), 'name', None)
     if name is None and isinstance(node.target, torch._ops.OpOverloadPacket):
         name = node.target._qualified_op_name
-    return name in ('aten::to', 'aten::_to_copy', 'aten::type_as', 'prims::convert_element_type')
+    return name in ('aten::_cast_Half', 'aten::to', 'aten::_to_copy', 'aten::type_as', 'prims::convert_element_type')
 
 
 def explicit_narrowings(gm):
@@ -33,7 +43,12 @@ def explicit_narrowings(gm):
         for node in module.graph.nodes:
             if not node.users or not _cast(node):
                 continue
-            source = value(node.args[0] if node.args else node.kwargs.get('self', node.kwargs.get('input')))
+            if node.target == 'new_tensor':
+                source = value(node.args[1] if len(node.args) > 1 else node.kwargs.get('data'))
+            elif node.target in (torch.as_tensor, torch.asarray, torch.tensor):
+                source = value(node.args[0] if node.args else node.kwargs.get('data', node.kwargs.get('obj')))
+            else:
+                source = value(node.args[0] if node.args else node.kwargs.get('self', node.kwargs.get('input')))
             result = value(node)
             if (not isinstance(source, torch.Tensor) or not isinstance(result, torch.Tensor)
                     or result.dtype not in (torch.float16, torch.bfloat16) or source.dtype == result.dtype

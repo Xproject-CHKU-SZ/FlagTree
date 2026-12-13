@@ -60,6 +60,9 @@ class _Kernel(TritonTemplateKernel):
         elif mode < 4:
             target = 'kl3_point_' + suffix
             args = f'tl.program_id(0), tl.full((), M * N, tl.int32), {n}, {tile}, tl.full((), KIND, tl.int32)'
+        elif mode == 9 and suffix == 'float':
+            target = 'kl3_shard_sum_float'
+            args = f'first, count, {n}'
         elif cross:
             target = 'kl3_sum_cross'
             args = 'first, count'
@@ -87,11 +90,11 @@ _template = _Template('flagtree_vector_rows', _grid, """
 import triton.experimental.tle as tle
 from triton.experimental.graph_fusion._p800_vector_rows import (kl3_point_bf, kl3_point_half, kl3_point_float,
     kl3_sum_bf, kl3_sum_half, kl3_sum_float, kl3_sum_cross, kl3_soft_bf, kl3_soft_half,
-    kl3_silu_balanced, kl3_silu_pipeline)
+    kl3_silu_balanced, kl3_silu_pipeline, kl3_shard_sum_float)
 {{def_kernel("A", "B")}}
-{% if KIND == 4 or KIND == 5 %}
+{% if KIND == 4 or KIND == 5 or KIND == 9 %}
     pid = tl.program_id(0)
-{% if CROSS %}
+{% if CROSS or KIND == 9 %}
     first = pid * (M // 12) + tl.minimum(pid, M % 12)
     count = M // 12 + (pid < M % 12).to(tl.int32)
 {% else %}
@@ -182,6 +185,10 @@ def _rewrite_matmul(graph):
 def _operation(node):
     target = node.target
     args, kw = node.args, node.kwargs
+    if not args and node.op == 'call_function' and target in (torch.sum, torch.softmax, F.softmax, F.silu, F.gelu):
+        kw = dict(kw)
+        if 'input' in kw:
+            args = (kw.pop('input'),)
     if not args or node.op not in ('call_method', 'call_function'):
         return None
     if target in ('sum', torch.sum, torch.ops.aten.sum.dim_IntList, 'softmax', torch.softmax,
@@ -214,7 +221,7 @@ def rewrite(graph):
         if op is None:
             continue
         kind, keep = op
-        binary = node.args[0]
+        binary = node.args[0] if node.args else node.kwargs['input']
         if not isinstance(binary, torch.fx.Node) or binary.next is not node or len(binary.users) != 1:
             continue
         if kind == 'mul_sum':
@@ -238,6 +245,8 @@ def rewrite(graph):
             vals.reverse()
             operands.reverse()
         a, b = vals
+        if a.dtype not in (torch.float32, torch.float16, torch.bfloat16):
+            continue
         if a.ndim != 2 or b.shape != (a.shape[1],) or a.device != b.device or a.dtype != b.dtype:
             continue
         if any(x.requires_grad for x in vals):

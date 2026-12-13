@@ -35,9 +35,11 @@ def _desc(tensor):
         return tuple(tensor.shape), tuple(tensor.stride()), tensor.dtype, tensor.device, tensor.requires_grad
 
 
-def _trace(body, args, index, dense):
+def _trace(body, args, index, dense, repeats):
     tensors = [torch.empty_strided(a[0], a[1], dtype=a[2], device=a[3], requires_grad=a[4])
                if isinstance(a, tuple) else a for a in args]
+    for dst, src in repeats:
+        tensors[dst] = tensors[src]
     if dense:
         tensors[index] = torch.empty_like(tensors[index], memory_format=torch.contiguous_format,
                                           requires_grad=tensors[index].requires_grad)
@@ -83,7 +85,11 @@ def _trace(body, args, index, dense):
                 prefix.add(node)
             continue
         if from_source and not dense:
-            if (copies or node.target != aten.clone.default or len(parent.users) != 1
+            # A transparent consumer can materialize the same source more
+            # than once. All branches must start with a dense copy, including
+            # users that also read this tensor in a non-leading argument.
+            if (node.target != aten.clone.default
+                    or any(u.target != aten.clone.default for u in parent.users)
                     or node.kwargs.get('memory_format') not in (None, torch.contiguous_format)
                     or not node.meta['val'].is_contiguous() or layout[0] != layouts[parent][0]):
                 return None
@@ -97,15 +103,15 @@ def _trace(body, args, index, dense):
 
 
 @lru_cache(maxsize=256)
-def _demands_dense(body, args, index):
+def _demands_dense(body, args, index, repeats):
     from torch._subclasses.fake_tensor import FakeTensorMode, unset_fake_temporarily
     from torch.fx.experimental.proxy_tensor import disable_proxy_modes_tracing
     try:
         with unset_fake_temporarily(), disable_proxy_modes_tracing(), FakeTensorMode():
-            before = _trace(body, args, index, False)
-            if before is None or before[1] != 1:
+            before = _trace(body, args, index, False, repeats)
+            if before is None or before[1] == 0:
                 return False
-            after = _trace(body, args, index, True)
+            after = _trace(body, args, index, True, repeats)
             return after is not None and after[1] == 0 and before[0] == after[0]
     except (RuntimeError, TypeError, ValueError):
         return False
@@ -123,36 +129,63 @@ def _consumer_demands(user, source):
             return False
         body = user.target
 
-    tensors = []
+    tensors = {}
+    repeats = []
     args = []
     for arg in user.args:
         if isinstance(arg, torch.fx.Node):
+            # Preserve identical side operands in both traces and the cache
+            # key. Distinct nodes sharing storage still need an alias proof.
+            if arg in tensors:
+                pos, _ = tensors[arg]
+                repeats.append((len(args), pos))
+                args.append(args[pos])
+                continue
             value = _value(arg)
             desc = _desc(value)
-            if desc is None or any(torch._C._is_alias_of(value, t) for t in tensors):
+            if desc is None or any(torch._C._is_alias_of(value, t) for _, t in tensors.values()):
                 return False
-            tensors.append(value)
+            tensors[arg] = (len(args), value)
             args.append(desc)
         elif type(arg) in (str, int, bool, float, type(None)):
             args.append(arg)
         else:
             return False
-    return _demands_dense(body, tuple(args), next(i for i, arg in enumerate(user.args) if arg is source))
+    return _demands_dense(body, tuple(args), tensors[source][0], tuple(repeats))
+
+
+def _view_axes(node, rank, *, transpose):
+    # The source stays positional so all downstream user and snapshot checks
+    # still refer to argument zero. Bind only the dimension arguments.
+    if not node.args:
+        return None
+    args = node.args[1:]
+    if transpose:
+        names = ('dim0', 'dim1')
+        if len(args) > 2 or set(node.kwargs) != set(names[len(args):]):
+            return None
+        dims = (*args, *(node.kwargs[k] for k in names[len(args):]))
+        if not all(type(a) is int and -rank <= a < rank for a in dims):
+            return None
+        first, second = dims
+        axes = list(range(rank))
+        axes[first], axes[second] = axes[second], axes[first]
+        return tuple(axes)
+    if node.kwargs:
+        if args or set(node.kwargs) != {'dims'}:
+            return None
+        args = (node.kwargs['dims'],)
+    axes = args[0] if len(args) == 1 and isinstance(args[0], (tuple, list)) else args
+    if len(axes) == rank and all(type(a) is int and -rank <= a < rank for a in axes):
+        order = tuple(a % rank for a in axes)
+        if len(set(order)) == rank:
+            return order
+    return None
 
 
 def _permutation(node, rank):
-    if node.kwargs or len(node.args) < 2:
-        return None
-    if node.target == aten.permute.default:
-        axes = node.args[1]
-        if isinstance(axes, (tuple, list)) and len(axes) == rank and all(type(a) is int and -rank <= a < rank for a in axes):
-            return tuple(a % rank for a in axes)
-    if node.target == aten.transpose.int and rank and len(node.args) == 3:
-        first, second = node.args[1:]
-        if all(type(a) is int and -rank <= a < rank for a in (first, second)):
-            axes = list(range(rank))
-            axes[first], axes[second] = axes[second], axes[first]
-            return tuple(axes)
+    if node.target in (aten.permute.default, aten.transpose.int):
+        return _view_axes(node, rank, transpose=node.target == aten.transpose.int)
     return None
 
 
@@ -191,6 +224,21 @@ def _layout_demand(root):
     return (wanted, views, snapshots) if wanted is not None else None
 
 
+def _private_dense_copy(node, value):
+    # A writable_strides producer is fresh. Its only use can be an explicit
+    # contiguous copy from reshape/contiguous; no native decomposition needed.
+    if value.is_contiguous() or value.requires_grad or len(node.users) != 1:
+        return None
+    copy = next(iter(node.users))
+    if (copy.op != 'call_function' or copy.target != aten.clone.default or copy.args != (node,)
+            or copy.kwargs != {'memory_format': torch.contiguous_format} or not copy.users):
+        return None
+    from torch._prims_common import make_contiguous_strides_for
+    dense = make_contiguous_strides_for(value.shape)
+    if _desc(_value(copy)) == (tuple(value.shape), tuple(dense), value.dtype, value.device, False):
+        return copy
+
+
 def propagate_dense_writes(gm):
     from torch.fx.passes.shape_prop import _extract_tensor_metadata
     changed = 0
@@ -201,7 +249,8 @@ def propagate_dense_writes(gm):
         val = _value(node)
         if _desc(val) is None:
             continue
-        demand = _layout_demand(node)
+        copy = _private_dense_copy(node, val)
+        demand = (_value(copy).stride(), [], []) if copy is not None else _layout_demand(node)
         if demand is None:
             continue
         stride, views, snapshots = demand
@@ -228,5 +277,8 @@ def propagate_dense_writes(gm):
                     source.meta[key] = value
             if 'tensor_meta' in source.meta:
                 source.meta['tensor_meta'] = _extract_tensor_metadata(value)
+        if copy is not None:
+            copy.replace_all_uses_with(node)
+            gm.graph.erase_node(copy)
         changed += 1
     return changed

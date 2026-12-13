@@ -17,6 +17,7 @@ from ._p800_guard_combinations import has_cuda_autocast
 from ._p800_inductor_gelu import _on_p800
 from ._p800_layernorm import toolchain_available
 from ._model_inductor import _value, _is_call
+from ._resource_fx import _gelu_arguments
 
 
 MODEL_WIDTHS = range(64, 769, 64)
@@ -226,7 +227,7 @@ def _lower_vendor_norm(x, shape, w, b, eps):
 
 
 def vendor_norm_sites(gm, *, fp16_only=False):
-    if fp16_only and has_cuda_autocast(gm.graph):
+    if fp16_only and has_cuda_autocast(gm.graph, ignore_disabled=True):
         return
     targets = (F.layer_norm, torch.ops.aten.layer_norm, torch.ops.aten.layer_norm.default)
     for node in gm.graph.nodes:
@@ -286,24 +287,6 @@ def _lower_gelu(x, approximate):
         # a separate Python custom-op dispatch is not needed on each forward.
         return fallback_handler(torch.ops.aten.gelu.default, add_to_fallback_set=False)(x, approximate=approximate)
     return fallback_handler(torch.ops.flagtree_p800.vendor_gelu.default, add_to_fallback_set=False)(x, approximate)
-
-
-def _gelu_arguments(node):
-    if not _is_call(node, (F.gelu, torch.ops.aten.gelu, torch.ops.aten.gelu.default)):
-        return None
-    # Both aten::gelu and F.gelu take a single tensor and a keyword-only
-    # approximation. The overload packet can also represent the out overload.
-    name = 'input' if node.target is F.gelu else 'self'
-    if len(node.args) == 1 and not (node.kwargs.keys() - {'approximate'}):
-        x = node.args[0]
-    elif not node.args and name in node.kwargs and not (node.kwargs.keys() - {name, 'approximate'}):
-        x = node.kwargs[name]
-    else:
-        return None
-    mode = node.kwargs.get('approximate', 'none')
-    if not isinstance(x, torch.fx.Node) or not isinstance(mode, str) or mode not in ('none', 'tanh'):
-        return None
-    return x, mode
 
 
 def vendor_gelu_sites(gm, *, fp16_exact=False):

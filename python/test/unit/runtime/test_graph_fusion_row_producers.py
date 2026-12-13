@@ -146,3 +146,46 @@ def test_inexact_layout_at_lowering_stays_on_original_route():
          patch.object(rows,'_template',side_effect=AssertionError('would copy external fixed layout')):
         assert rows._lower(x,0.125,mask,'current') is original
     baseline.assert_called_once_with(x,0.125,mask,multiply=True)
+
+
+@pytest.mark.parametrize('mode', ['named_dim', 'named_revision'])
+def test_short_softmax_keyword_arguments(mode):
+    def forward(x, mask):
+        op = torch.ops.flagtree_p800.model_short_softmax.default
+        add = x * 0.25 + mask
+        return op(add, dim=-1) if mode == 'named_dim' else op(add, -1, revision='test')
+
+    gm = observed(forward, [(4, 65), (65,)])
+    with patch.object(rows, '_on_p800', return_value=True):
+        sites = rows.find_sites(gm.graph)
+    assert len(sites) == 1
+    rows.rewrite(gm, sites)
+    node, = [n for n in gm.graph.nodes if n.op == 'call_function']
+    assert node.target == torch.ops.flagtree_p800.scaled_add_row_softmax.default and not node.kwargs
+
+
+@pytest.mark.parametrize('chain', [
+    lambda x, b: torch.add(input=torch.mul(input=x, other=-0.375), other=b, alpha=1),
+    lambda x, b: torch.ops.aten.add.Tensor(self=torch.ops.aten.mul.Scalar(self=x, other=-0.375), other=b),
+    lambda x, b: x.multiply(-0.375).add(b),
+    lambda x, b: torch.multiply(-0.375, x) + b,
+])
+def test_row_inputs_bind_before_private_chain_checks(chain):
+    shapes = [(2, 4, 3, 19), (2, 1, 3, 19)]
+    gm = observed(lambda x, b: soft(chain(x, b)), shapes)
+    with patch.object(rows, '_on_p800', return_value=True):
+        sites = rows.find_sites(gm.graph)
+    assert len(sites) == 1
+    rows.rewrite(gm, sites)
+    x, b = (torch.randn(s) for s in shapes)
+    assert torch.equal(gm(x, b), soft(chain(x, b)))
+
+
+def test_empty_batches_never_reach_the_raw_row_launcher():
+    shape, bias = (2, 0, 19), (1, 19)
+    assert rows._geometry(shape, bias)
+    assert not rows._geometry((1, 19), (0, 19))
+    assert not rows._geometry((2, 0), (0,))
+    assert not rows._geometry((0, 257), (257,))
+    with pytest.raises(ValueError, match="Invalid row geometry"):
+        rows.raw_handle(shape, bias, 0.25)

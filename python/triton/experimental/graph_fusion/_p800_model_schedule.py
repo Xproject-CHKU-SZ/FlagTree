@@ -287,7 +287,7 @@ def expose_embedding_mask_floor(gm):
     """Keep the verified FP32 masked-mean denominator inside the row reduction."""
     import operator
     from ._model_inductor import _value
-    from ._operator_precision import _minmax_call
+    from ._operator_precision import _lower_direct, _minmax_call, _native_schema
 
     records = []
     for node in gm.graph.nodes:
@@ -298,7 +298,9 @@ def expose_embedding_mask_floor(gm):
         if type(lower) is not float or lower != 1e-9 or upper is not None or len(node.users) != 1:
             continue
         divide, = node.users
-        if (divide.op != 'call_function' or divide.target != operator.truediv or len(divide.args) != 2
+        division = (divide.op, divide.target)
+        if (division not in (('call_function', operator.truediv), ('call_method', 'div')) or len(divide.args) != 2
+                or divide.kwargs
                 or divide.args[1] is not node or summed.op != 'call_method' or summed.target != 'sum'
                 or summed.args[1:] != (1,) or summed.kwargs):
             continue
@@ -309,7 +311,29 @@ def expose_embedding_mask_floor(gm):
             continue
         mask = _value(cast.args[0])
         if (not isinstance(mask, torch.Tensor) or mask.dtype != torch.int64 or mask.device.type != 'cuda'
-                or any(type(n) is not int for n in mask.shape) or tuple(mask.shape) != (10, 54, 384)):
+                or mask.ndim != 3 or any(type(n) is not int for n in mask.shape)):
+            continue
+        if mask.shape[1] > 64 and mask.stride(2) == 0:
+            # KL3 UnrollControl cannot narrow a hoisted non-splat in the
+            # long, strided pair. Keep the two original dim-1 sums opaque.
+            numerator = divide.args[0]
+            if (not isinstance(numerator, torch.fx.Node) or numerator.op != 'call_function'
+                    or numerator.target is not torch.sum or numerator.args[1:] != (1,) or numerator.kwargs):
+                continue
+            product = numerator.args[0]
+            if (not isinstance(product, torch.fx.Node) or product.kwargs or cast not in product.args
+                    or (product.op, product.target) not in (('call_function', operator.mul), ('call_method', 'mul'))
+                    or getattr(_value(product), 'dtype', None) != torch.float32):
+                continue
+            native = torch.ops.aten.sum.dim_IntList
+            opaque = _native_schema(native)
+            _lower_direct(opaque, native)
+            for reduction in (numerator, summed):
+                reduction.op, reduction.target = 'call_function', opaque
+                reduction.args = (reduction.args[0], [1], False)
+            records.append(dict(kind='fp32_masked_mean_native_sums', node=node.name))
+            continue
+        if division != ('call_function', operator.truediv) or tuple(mask.shape) != (10, 54, 384):
             continue
         # A sum of 54 int64 values converted to FP32 has magnitude < 54*2**63.
         # Even nonbinary masks are finite. The one-sided scalar floor is exactly
@@ -331,6 +355,16 @@ def _embedding_reduction_xblock(source):
     if 'xnumel = 550' in lines and 'r0_numel = 96' in lines:
         if source.count('tl.sum(') == 1 and 'libdevice.sqrt(' in source and '1e-12' in source and '*i1' in source:
             return 16
+    # A masked, non-power-of-two reduction of FP32 values and the
+    # expanded int64 mask can mix rows at XBLOCK=128 (M158).
+    if (source.count('tl.sum(') == 2 and '*i64' in source and '*fp32' in source
+            and 'xindex % 384' in source and 'xindex // 384' in source):
+        for line in lines:
+            name, _, value = line.partition(' = ')
+            if name == 'r0_numel' and value.isdecimal():
+                width = int(value)
+                if 1 < width <= 32 and width & (width - 1):
+                    return 32
     if 'xnumel = 3840' in lines and 'r0_numel = 54' in lines:
         if source.count('tl.sum(') == 2 and '1e-09' in source and '*i64' in source and '*fp32' in source:
             return 32
@@ -412,8 +446,14 @@ def _p800_resource_config(kind, *args, **kwargs):
                 result = original(*a, **kw)
             binary = getattr(result, 'kernel', result)
             tuner.p800_buffer_choice = _validate_buffer_option(binary, buffer_bytes, forwarded)
-            if (getattr(binary.metadata, 'is_sdnn', None) != (kind == 'sdnn')
-                    or getattr(binary.metadata, 'effective_resource_kind', None) != kind):
+            meta = binary.metadata
+            # Legacy KL3 records the emitted resource only in is_sdnn.
+            # Newer metadata must confirm the effective resource explicitly.
+            legacy = (getattr(meta, 'arch', None) == 3 and not hasattr(meta, 'resource_kind')
+                      and not hasattr(meta, 'effective_resource_kind'))
+            if (getattr(meta, 'is_sdnn', None) is not (kind == 'sdnn')
+                    or getattr(meta, 'resource_kind', kind) not in ('auto', kind)
+                    or (not legacy and getattr(meta, 'effective_resource_kind', None) != kind)):
                 raise RuntimeError('P800 candidate compiled for a different resource')
             return result
         tuner._precompile_config = compile_config

@@ -7,7 +7,6 @@ The NVIDIA SM-count heuristic is scoped to one identified P800 compilation.
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
-from pathlib import Path
 import threading
 
 _DEVICE = ContextVar("flagtree_p800_template_device", default=None)
@@ -74,14 +73,43 @@ def native_template_eligibility(device):
             _DEVICE.reset(token)
 
 
+@contextmanager
+def static_mm_timing():
+    """Limit in-flight events in KL3 GEMM selection under the compilation lock."""
+    import torch
+    from torch._inductor import autotune_process
+
+    original = getattr(autotune_process, "benchmarker", None)
+    if type(original).__name__ != "InductorBenchmarker":
+        yield
+        return
+
+    class Timer:
+        def __getattr__(self, name):
+            return getattr(original, name)
+
+        def benchmark_gpu(self, fn, *args, **kwargs):
+            device = _DEVICE.get()
+            if not args and device is not None and torch.cuda.current_device() == device:
+                kwargs.setdefault("estimation_iters", 2)
+                kwargs.setdefault("memory_warmup_iters", 3)
+                kwargs.setdefault("benchmark_iters", 5)
+            return original.benchmark_gpu(fn, *args, **kwargs)
+
+    timer = Timer()
+    autotune_process.benchmarker = timer
+    try:
+        yield
+    finally:
+        if autotune_process.benchmarker is timer:
+            autotune_process.benchmarker = original
+
+
 def inspect_bound_binary(compiled, kernel_name):
     """Require one real bound XPU binary; never infer its resource from mm."""
-    from torch._inductor.codecache import PyCodeCache
+    from ._resource_codegen import _bound_module
 
-    cache = getattr(PyCodeCache, "cache", {})
-    module = cache.get(compiled.cache_key)
-    if module is None or Path(module.__file__).read_text() != compiled.source_code:
-        raise RuntimeError("P800 generated wrapper identity could not be verified")
+    module = _bound_module(compiled)
     tuner = getattr(module, kernel_name, None)
     if tuner is None or not callable(getattr(tuner, "precompile", None)):
         raise RuntimeError("P800 generated kernel binding could not be verified")

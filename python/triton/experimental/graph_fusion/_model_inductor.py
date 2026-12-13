@@ -541,7 +541,7 @@ class _ParameterPack:
 def _calibration_writes(graph, *, recognize_functional_allocations=False):
     """Find candidate writes that can reach a lifted input or module state."""
     from torch.utils._pytree import tree_leaves
-    from ._inference import _mutation_reason, _tensor_rich_comparison
+    from ._inference import _mutation_reason, _pure_tensor_method
 
     placeholders = {n: i for i, n in enumerate(n for n in graph.nodes if n.op == 'placeholder')}
     destinations = set()
@@ -578,7 +578,7 @@ def _calibration_writes(graph, *, recognize_functional_allocations=False):
                      and node.kwargs.get('out') is None and node.target in
                      (operator.mul, operator.add, operator.sub, operator.truediv, operator.matmul,
                       torch.mul, torch.add, torch.sub, torch.div, torch.matmul, F.linear))
-            if recognize_functional_allocations and _tensor_rich_comparison(node):
+            if recognize_functional_allocations and _pure_tensor_method(node):
                 continue
             if not fresh and (schema is None or any(r.alias_info is not None for r in schema.returns)):
                 destinations.update(node.all_input_nodes)
@@ -607,7 +607,8 @@ def _isolated_calibration_inputs(args, indices):
 
 class _SelectGraph:
     def __init__(self, candidates, reference, tolerance, record, deferred=None, cache_path=None, retry=None,
-                 propose=None, retain_valid=None, preferred_valid=None):
+                 propose=None, retain_valid=None, preferred_valid=None, prepare_comparison=None):
+        self.prepare_comparison = prepare_comparison
         self.preferred_valid = preferred_valid
         self.retain_valid = retain_valid
         self.propose = propose
@@ -642,6 +643,7 @@ class _SelectGraph:
                                comparison='uncast_eager_fp32', storage_reference='original dtype FX')
         try:
             expected = self.reference(*private_args())
+            compare = self.prepare_comparison(args) if self.prepare_comparison is not None else None
         except Exception as exc:
             self.record.update(state='reference_failed', reference_error=str(exc))
             raise
@@ -675,9 +677,14 @@ class _SelectGraph:
                                                subgraph_output_rounding=exits)
                         compare_fp16_subgraph_outputs(result, expected, self.tolerance, output_template=public,
                                                       rounded_exits=exits, widened_stores=widened, records=checks)
+                    elif compare is not None:
+                        compare(result, self.tolerance)
                     else:
                         _compare(result, expected, self.tolerance)
-                    check_storage = self.record.get('subgraph_candidate_family') or storage_reference is not None
+                    regions = self.record.get('candidate_regions', {}).get(name, ())
+                    grouped = any(isinstance(r, dict) and r.get('kind') == 'fp32_grouped_projections'
+                                  for r in regions)
+                    check_storage = grouped or self.record.get('subgraph_candidate_family') or storage_reference is not None
                     if check_storage or name in self.record.get('layout_candidate_audits', {}):
                         from ._p800_consumer_layout import check_output_storage
                         check_output_storage(result, template)
@@ -733,7 +740,8 @@ class _SelectGraph:
         self.deferred = None
         if not valid:
             self.record.update(state='rejected', route=None)
-            raise RuntimeError('No whole-graph candidate passed FP32 validation: ' + str(self.record['rejected']))
+            gate = self.record['validation_reference'] if compare is not None else 'FP32 validation'
+            raise RuntimeError(f"No whole-graph candidate passed {gate}: {self.record['rejected']}")
         if self.preferred_valid is not None:
             # The outer selector times the full adapter. Keep this guard's
             # validated variant, or its validated native implementation.
@@ -778,10 +786,12 @@ class _SelectGraph:
         self.record.pop('preparing', None)
         self.candidates = None
         self.reference = None
+        self.prepare_comparison = None
 
 
 def compile_native_inductor(graph, examples, *, on_p800, config_patches=None, vendor_fp16_linear=False, vendor_fp16_gelu=False,
-                            vendor_fp16_norm=False, vendor_fp16_softmax=False, engine_audit=None, fp16_lm_audit=None):
+                            vendor_fp16_norm=False, vendor_fp16_softmax=False, engine_audit=None, fp16_lm_audit=None,
+                            direct_launch=False):
     """Pass the captured graph to Inductor's own lowering, scheduler and choice generator."""
     from torch._inductor.compile_fx import compile_fx
     # Keep Dynamo metadata and the identity of bound module tensors, including
@@ -843,6 +853,10 @@ def compile_native_inductor(graph, examples, *, on_p800, config_patches=None, ve
     if config_patches:
         options['config_patches'] = config_patches
     with scope, aot_scope, lm_scope:
+        # Explicit native delegation must preserve stock compile_fx options.
+        if on_p800 and direct_launch:
+            from ._p800_wrapper_launch import whole_graph_compiler
+            compile_fx = whole_graph_compiler(compile_fx)
         return compile_fx(captured, examples, **options)
 
 
@@ -981,12 +995,17 @@ def _fp16_lm_regions(graph):
     if has_cuda_autocast(graph.graph) or not _fp16_replay_safe(graph.graph):
         return []
     elementary = (operator.add, operator.mul, operator.sub, operator.truediv, torch.add, torch.mul,
-                  torch.sub, torch.div, torch.sigmoid, torch.relu, torch.tanh, torch.exp, F.gelu, F.silu, F.relu)
+                  torch.sub, torch.div, torch.multiply, torch.subtract, torch.divide, torch.true_divide,
+                  torch.abs, torch.neg, torch.negative, torch.sigmoid, torch.relu, torch.tanh, torch.exp,
+                  F.gelu, F.silu, F.relu)
     for n in graph.graph.nodes:
         if n.op == 'call_function':
             if n.target not in elementary and torch.Tag.pointwise not in getattr(n.target, 'tags', ()):
                 continue
-        elif n.op != 'call_method' or n.target not in ('add', 'mul', 'sub', 'div', 'sigmoid', 'tanh', 'exp', 'relu'):
+        elif n.op != 'call_method' or n.target not in (
+                'add', 'mul', 'sub', 'div', 'sigmoid', 'tanh', 'exp', 'relu', 'multiply', 'subtract', 'divide',
+                'true_divide', 'abs', 'neg', 'negative', '__mul__', '__add__', '__sub__', '__truediv__',
+                '__neg__', '__abs__'):
             continue
         value = _value(n)
         if (isinstance(value, torch.Tensor) and value.device.type == 'cuda' and value.dtype == torch.float16
@@ -1052,7 +1071,7 @@ def _append_fp16_vendor(candidates, graph, examples, record, route):
         regions, options = _fp16_gelu_regions(graph), {'vendor_fp16_gelu': True}
     if regions:
         try:
-            candidates[route] = compile_native_inductor(graph, examples, on_p800=True, **options)
+            candidates[route] = compile_native_inductor(graph, examples, on_p800=True, direct_launch=True, **options)
         except Exception as exc:
             raise_if_device_fault(exc)
             record['rejected'].append(dict(route=route, reason='compile', error=str(exc)))
@@ -1082,7 +1101,7 @@ def _append_fp16_norm_and_schedule(candidates, graph, examples, record, wanted):
                 options['fp16_lm_audit'] = record.setdefault('lm_codegen', {}).setdefault(route, [])
                 regions += lm
             try:
-                candidates[route] = compile_native_inductor(graph, examples, on_p800=True, **options)
+                candidates[route] = compile_native_inductor(graph, examples, on_p800=True, direct_launch=True, **options)
             except Exception as exc:
                 raise_if_device_fault(exc)
                 record['rejected'].append(dict(route=route, reason='compile', error=str(exc)))
@@ -1097,7 +1116,7 @@ def _append_fp16_norm_and_schedule(candidates, graph, examples, record, wanted):
             options['vendor_fp16_softmax'] = True
         try:
             candidates[route] = compile_native_inductor(graph, examples, on_p800=True, vendor_fp16_gelu=bool(gelu),
-                                                         vendor_fp16_norm=bool(norms), **options)
+                                                         vendor_fp16_norm=bool(norms), direct_launch=True, **options)
         except Exception as exc:
             raise_if_device_fault(exc)
             record['rejected'].append(dict(route=route, reason='compile', error=str(exc)))
@@ -1113,7 +1132,8 @@ def _fp16_replay_safe(graph):
 
 
 def _fp16_island_sites(graph, examples, record=None):
-    if not any(getattr(_value(n), 'dtype', None) == torch.float16 for n in graph.graph.nodes):
+    if not any(getattr(_value(n), 'dtype', None) in (torch.float16, torch.bfloat16)
+               for n in graph.graph.nodes):
         return []
     from ._fp32_compute_regions import propose_fp32_islands
 
@@ -1381,8 +1401,12 @@ def guarded_subgraph_backend(*, tolerance, environment_key, audit, fallback=None
                         record['rejected'].append(dict(route=name, reason='layout schedule compile', error=str(exc)))
             return choices
 
+        from ._p800_row_fusion import layernorm_comparison
+        comparison = layernorm_comparison(gm)
+        if comparison is not None:
+            record['validation_reference'] = 'CPU FP64 LayerNorm on the same FP32 residual'
         selector = _SelectGraph({'tuned': baseline}, baseline, tolerance, record, propose=propose,
-                                retain_valid=guard.observe)
+                                retain_valid=guard.observe, prepare_comparison=comparison)
 
         def run(*args):
             override = guard.override()
@@ -1396,7 +1420,7 @@ def guarded_subgraph_backend(*, tolerance, environment_key, audit, fallback=None
                     'original' if name == 'tuned' else name), schedule=family.get('schedule', 'tuned'),
                     row_producers=family.get('row_producers', []))
                 record['layout_changed'] = name != 'tuned'
-                record['validated_against'] = 'same-input tuned segment outputs'
+                record['validated_against'] = record.get('validation_reference', 'same-input tuned segment outputs')
             return out
         return run
     return backend
@@ -1455,7 +1479,8 @@ def _select_p800_graph(gm, examples, requested, tolerance, environment_key, audi
     candidates = {}
     if 'inductor_native' in requested:
         try:
-            candidates['inductor_native'] = compile_native_inductor(gm, examples, on_p800=on_p800)
+            candidates['inductor_native'] = compile_native_inductor(
+                gm, examples, on_p800=on_p800, direct_launch=not state and requested != {'inductor_native'})
             record['candidate_regions']['inductor_native'] = []
         except Exception as exc:
             raise_if_device_fault(exc)
@@ -1559,6 +1584,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         from ._p800_inductor_gelu import _on_p800
         on_p800 = any(isinstance(x, torch.Tensor) and x.device.type == 'cuda' and _on_p800(x.device)
                        for x in example_inputs)
+        if on_p800:
+            from ._p800_wrapper_launch import whole_graph_compiler
+            compile_fx = whole_graph_compiler(compile_fx)
         direct = set(DEFAULT_P800_INDUCTOR_CANDIDATES)
         fp32_inputs = [x for x in example_inputs if isinstance(x, torch.Tensor) and x.is_floating_point()]
         default_direct = (on_p800 and requested is None and precision_policy == 'fp32_reference'
@@ -2173,7 +2201,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         if propose_islands:
             if wanted is None or 'inductor_native' in wanted:
                 try:
-                    candidates['inductor_native'] = compile_native_inductor(gm, example_inputs, on_p800=True)
+                    candidates['inductor_native'] = compile_native_inductor(gm, example_inputs, on_p800=True, direct_launch=True)
                     record['candidate_regions']['inductor_native'] = []
                 except Exception as exc:
                     raise_if_device_fault(exc)
@@ -2193,7 +2221,7 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             if (wanted is None and 'inductor_native' not in candidates
                     and candidates.keys() & {FP16_LINEAR_ROUTE, FP16_NORM_ROUTE, FP16_ENGINE_ROUTE, *FP16_SCHEDULE_ROUTES}):
                 try:
-                    candidates['inductor_native'] = compile_native_inductor(gm, example_inputs, on_p800=True)
+                    candidates['inductor_native'] = compile_native_inductor(gm, example_inputs, on_p800=True, direct_launch=True)
                     record['candidate_regions']['inductor_native'] = []
                 except Exception as exc:
                     raise_if_device_fault(exc)

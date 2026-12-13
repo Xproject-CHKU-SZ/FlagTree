@@ -37,6 +37,25 @@ class ConsumerLayoutTest(unittest.TestCase):
             self.assertEqual(len(sites), 1)
             self.assertEqual(next(iter(sites.values())).orders, ((0, 2, 1, 3),))
 
+    def test_named_matmul_retains_operand_order(self):
+        for fn in (lambda x, y: torch.matmul(other=y, input=x),
+                   lambda x, y: torch.matmul(x, other=y),
+                   lambda x, y: torch.ops.aten.matmul.default(self=x, other=y),
+                   lambda x, y: x.matmul(other=y)):
+            gm = self.graph(lambda x, y: fn(x, y).transpose(1, 2).contiguous())
+            sites = layout.discover(gm.graph)
+            self.assertEqual(len(sites), 1)
+            layout.apply(gm, {k: (s, s.orders[0]) for k, s in sites.items()})
+            result = next(n for n in gm.graph.nodes if n.target == product)
+            self.assertEqual(tuple(n.name for n in result.args[:2]), ('x', 'y'))
+
+    def test_matmul_with_output_or_ambiguous_binding_is_not_pure(self):
+        gm = self.graph(lambda x, y: torch.matmul(x, y).transpose(1, 2).contiguous())
+        mm = next(n for n in gm.graph.nodes if n.target is torch.matmul)
+        for kwargs in ({'out': mm.args[0]}, {'other': mm.args[1]}, {'unknown': True}):
+            mm.kwargs = kwargs
+            self.assertFalse(layout.discover(gm.graph))
+
     def test_original_layout_and_shared_values(self):
         def branched(x, y):
             z = x @ y

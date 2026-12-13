@@ -60,7 +60,7 @@ def _row_index(shape, output):
 def _geometry(shape, bias):
     if not shape or not bias or len(bias) > len(shape):
         return False
-    if any(type(x) is not int or x < 1 for x in (*shape, *bias)):
+    if any(type(x) is not int or x < 0 for x in (*shape, *bias)):
         return False
     # Keep the row resident for the maximum, exponential sum and normalization.
     # Both DMA operands must contain a complete contiguous last dimension.
@@ -68,29 +68,58 @@ def _geometry(shape, bias):
             and all(i == j or i == 1 for i, j in zip(reversed(bias), reversed(shape))))
 
 
-def _parts(node):
-    from ._model_inductor import _is_call
-    if node.op != "call_function" or node.kwargs:
+def _operands(node, *, add):
+    from ._patterns import _bind
+    if not isinstance(node, torch.fx.Node) or len(node.args) > 2:
         return None
-    if node.target == torch.ops.flagtree_p800.model_attention_probs.default:
-        if len(node.args) == 6:
+    if node.op == 'call_method':
+        if node.target not in (('add',) if add else ('mul', 'multiply')) or not node.args:
+            return None
+    elif node.op == 'call_function':
+        if node.target is (operator.add if add else operator.mul):
+            return node.args if len(node.args) == 2 and not node.kwargs else None
+        if node.target not in ((torch.add, torch.ops.aten.add.Tensor) if add else (
+                torch.mul, torch.multiply, torch.ops.aten.mul.Tensor, torch.ops.aten.mul.Scalar)):
+            return None
+    else:
+        return None
+    first = 'self' if isinstance(node.target, torch._ops.OpOverload) else 'input'
+    names = (first, 'other', 'alpha') if add else (first, 'other')
+    args = _bind(node, names, {'alpha': 1})
+    if args is None or type(args['alpha']) not in (float, int) or args['alpha'] != 1:
+        return None
+    return args[first], args['other']
+
+
+def _parts(node):
+    if node.op != "call_function":
+        return None
+    probs = getattr(torch.ops.flagtree_p800, 'model_attention_probs', None)
+    softmax = getattr(torch.ops.flagtree_p800, 'model_short_softmax', None)
+    if probs is not None and node.target == probs.default:
+        if not node.kwargs and len(node.args) == 6:
             scores, scale, mask, bias, _, multiply = node.args
             if multiply is True and bias is None:
                 return scores, scale, mask, ()
-    elif node.target == torch.ops.flagtree_p800.model_short_softmax.default:
-        add, dim, *_ = node.args
+    elif softmax is not None and node.target == softmax.default:
+        if not 1 <= len(node.args) <= 3 or set(node.kwargs) - {'dim', 'revision'}:
+            return None
+        if (len(node.args) >= 2 and 'dim' in node.kwargs) or (len(node.args) == 3 and 'revision' in node.kwargs):
+            return None
+        add = node.args[0]
+        dim = node.args[1] if len(node.args) >= 2 else node.kwargs.get('dim')
         from ._model_inductor import _value
         value = _value(add) if isinstance(add, torch.fx.Node) else None
         if not isinstance(value, torch.Tensor) or dim not in (-1, value.ndim - 1):
             return None
-        if not (_is_call(add, (operator.add, torch.add, torch.ops.aten.add.Tensor))
-                and not add.kwargs and len(add.args) == 2 and len(add.users) == 1 and add.next is node):
+        terms = _operands(add, add=True)
+        if not terms or len(add.users) != 1 or add.next is not node:
             return None
-        mul, mask = add.args
-        if not (_is_call(mul, (operator.mul, torch.mul, torch.ops.aten.mul.Tensor, torch.ops.aten.mul.Scalar))
-                and not mul.kwargs and len(mul.args) == 2 and len(mul.users) == 1 and mul.next is add):
+        mul, mask = terms
+        factors = _operands(mul, add=False)
+        if not factors or len(mul.users) != 1 or mul.next is not add:
             return None
-        scores, scale = mul.args
+        scores, scale = factors
         if type(scores) in (int, float):
             scores, scale = scale, scores
         return scores, scale, mask, (add, mul)
@@ -123,6 +152,7 @@ def rewrite(gm, sites):
     for node, (scores, scale, mask, erased) in sites:
         node.target = torch.ops.flagtree_p800.scaled_add_row_softmax.default
         node.args = (scores, float(scale), mask, revision())
+        node.kwargs = {}
         for dead in erased:
             gm.graph.erase_node(dead)
     if sites:
@@ -148,7 +178,7 @@ def _symbol(shape, bias, scale):
 def raw_handle(shape, bias, scale):
     """Specialize the historical row-producer loop on a static legal tile."""
     import triton.experimental.tle as tle
-    if not _geometry(shape, bias) or not math.isfinite(scale):
+    if not _geometry(shape, bias) or 0 in shape or not math.isfinite(scale):
         raise ValueError("Invalid row geometry or multiplier")
     name = _symbol(shape, bias, scale)
     cols, rows = shape[-1], math.prod(shape[:-1])
@@ -203,6 +233,11 @@ def _lower(scores, scale, mask, version):
     shape, bias = (tuple(map(int, size)) for size in sizes)
     if not _geometry(shape, bias):
         return _lower_probs(scores, scale, mask, multiply=True)
+    if 0 in shape:
+        # Broadcasting has already proved the result shape. Empty batches
+        # require a fresh dense result, never a zero-program launch.
+        from torch._inductor.lowering import empty
+        return empty(shape, dtype=scores.get_dtype(), device=scores.get_device())
     inputs = []
     for tensor in (scores, mask):
         layout = ir.ExternKernel.realize_input(tensor).get_layout()

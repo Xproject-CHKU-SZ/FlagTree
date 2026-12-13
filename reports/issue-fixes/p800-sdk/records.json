@@ -424,5 +424,42 @@
     ],
     "notes": [],
     "fix_paths": []
+  },
+  {
+    "id": "SDK10",
+    "date": "2026-12-13",
+    "group": "XPU 工具包与预编译链路",
+    "historical_status": "",
+    "notes": [
+      "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 51 项补充负对照。普通 bool 输入即可在设备 eager 复现。已排除 F06 改写和非常规布尔字节的影响。"
+    ],
+    "refs": [
+      {
+        "label": "25 项累计修复与运行库指纹",
+        "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+      },
+      {
+        "label": "14 项续验与边界",
+        "path": "work/2026-12-12/f06-limit-audit/device14/README.md"
+      },
+      {
+        "label": "12 组正反广播",
+        "path": "work/2026-12-12/f06-limit-audit/device14/releasecheck/plus_xorunit.json"
+      },
+      {
+        "label": "最小复现脚本",
+        "path": "work/2026-12-12/f06-limit-audit/device14/xorunit.py"
+      }
+    ],
+    "fix_paths": [],
+    "title": "P800 原生 logical_xor 在左侧为标量或单元素向量时拒绝广播",
+    "component": "XPyTorch XMLIR eager logical_xor",
+    "status": "已定位到原生调用，等待厂商修复",
+    "baseline": "布尔向量长度 7，配对标量、长度 1 或长度 7 的真值和假值，交换两侧，CPU 同配置为参照。",
+    "evidence": "12 组中左侧为标量或长度 1 时共 4 组在 CUDANativeFunctions.cpp:9722 返回 INVALID PARAMETER 1，其余 8 组与 CPU 一致。",
+    "solution": "保留方向和形状对照，未改写厂商原生算子。",
+    "related": [
+      "M58"
+    ]
   }
 ]

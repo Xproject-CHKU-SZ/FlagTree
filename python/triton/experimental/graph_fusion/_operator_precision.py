@@ -163,10 +163,13 @@ def _linear_fake(x, w, b):
 
 def _linear_operands(node):
     names = ('input', 'weight', 'bias')
-    if (len(node.args) > len(names) or set(node.kwargs) - set(names)
-            or set(node.kwargs).intersection(names[:len(node.args)])):
+    kwargs = node.kwargs
+    if node.target is F.linear and 'out' in kwargs and kwargs['out'] is None:
+        kwargs = {k: v for k, v in kwargs.items() if k != 'out'}
+    if (len(node.args) > len(names) or set(kwargs) - set(names)
+            or set(kwargs).intersection(names[:len(node.args)])):
         return None
-    bound = dict(zip(names, node.args), **node.kwargs)
+    bound = dict(zip(names, node.args), **kwargs)
     if 'input' in bound and 'weight' in bound:
         return bound['input'], bound['weight'], bound.get('bias')
 

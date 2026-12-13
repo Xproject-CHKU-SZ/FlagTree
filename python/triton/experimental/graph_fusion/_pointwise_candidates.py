@@ -19,6 +19,7 @@ def preserve_pointwise(gm, policy, *, dry_run=False):
     if policy == 'generated':
         return []
     from ._operator_precision import _native_schema, _lower_direct, _value
+    from ._patterns import _bind
     from torch._inductor.lowering import make_fallback
     records = []
     applied = set()
@@ -33,16 +34,27 @@ def preserve_pointwise(gm, policy, *, dry_run=False):
         native = None
         args = node.args
         kwargs = dict(node.kwargs)
-        mul = (node.target in (operator.mul, torch.mul, torch.ops.aten.mul.Tensor,
-                              torch.ops.aten.mul.Scalar) or
-               node.op == 'call_method' and node.target == 'mul')
+        mul = (node.target in (operator.mul, torch.mul, torch.multiply, torch.ops.aten.mul.Tensor,
+                              torch.ops.aten.mul.Scalar, torch.ops.aten.multiply.Tensor,
+                              torch.ops.aten.multiply.Scalar) or
+               node.op == 'call_method' and node.target in ('mul', 'multiply'))
         add = (node.target in (operator.add, torch.add, torch.ops.aten.add.Tensor,
                               torch.ops.aten.add.Scalar) or
                node.op == 'call_method' and node.target == 'add')
-        if (mul or add and choice == 'native') and len(args) == 2:
-            if set(kwargs) - ({'alpha'} if add else set()):
+        if mul or add and choice == 'native':
+            if len(args) > 2 or (node.target in (operator.add, operator.mul) and kwargs):
                 continue
-            a, b = args
+            first = 'input' if node.target in (torch.add, torch.mul, torch.multiply) else 'self'
+            if node.op == 'call_method' and not args:
+                continue
+            defaults = {'out': None} if first == 'input' else {}
+            if add:
+                defaults['alpha'] = 1
+            bound = _bind(node, (first, 'other', *defaults), defaults)
+            if bound is None:
+                continue
+            a, b = bound[first], bound['other']
+            kwargs = {'alpha': bound['alpha']} if 'alpha' in kwargs else {}
             if not isinstance(_value(a), torch.Tensor):
                 # Only multiplication may reorder a scalar and a tensor.
                 if not mul or not isinstance(_value(b), torch.Tensor):

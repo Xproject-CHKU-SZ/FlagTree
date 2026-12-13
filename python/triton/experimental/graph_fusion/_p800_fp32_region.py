@@ -11,6 +11,7 @@ from torch.fx import GraphModule, Node
 _LOW = (torch.float16, torch.bfloat16)
 _MATMUL = (operator.matmul, torch.matmul, torch.mm, torch.ops.aten.matmul.default, torch.ops.aten.mm.default,
            'matmul', 'mm')
+_ADD = (operator.add, torch.add, torch.ops.aten.add.Tensor, torch.ops.aten.add.Scalar, 'add')
 _ARITHMETIC = {
     operator.add, operator.mul, operator.matmul, operator.truediv,
     torch.add, torch.mul, torch.div, torch.matmul, torch.mm, torch.sum, torch.amax, torch.exp,
@@ -19,7 +20,7 @@ _ARITHMETIC = {
     torch.ops.aten.mul.Scalar, torch.ops.aten.div.Tensor, torch.ops.aten.div.Scalar,
     torch.ops.aten.matmul.default, torch.ops.aten.mm.default, torch.ops.aten.sum.default,
     torch.ops.aten.sum.dim_IntList, torch.ops.aten.amax.default, torch.ops.aten.exp.default,
-    torch.ops.aten.relu.default, torch.ops.aten.softmax.int, torch.ops.aten.gelu.default,
+    torch.ops.aten.relu.default, torch.ops.aten.softmax.int, torch.ops.aten.gelu, torch.ops.aten.gelu.default,
     torch.ops.aten.silu.default, torch.ops.aten.layer_norm.default,
 }
 _METHODS = {'add', 'mul', 'matmul', 'mm', 'div', 'truediv', 'sum', 'amax', 'exp', 'relu', 'softmax', 'clone'}
@@ -105,13 +106,24 @@ def _bf16_product_sum(node):
     return None
 
 
+def _epilogue_input(node):
+    if node.target in (F.gelu, torch.ops.aten.gelu, torch.ops.aten.gelu.default):
+        from ._resource_fx import _gelu_arguments
+        operands = _gelu_arguments(node)
+        return operands[0] if operands and operands[1] == 'tanh' else None
+    if node.target in (torch.ops.aten.relu.default, torch.ops.aten.silu.default):
+        return node.args[0] if node.args else node.kwargs.get('self')
+    from ._p800_flat import _activation_operand
+    return _activation_operand(node)
+
+
 def _mm_epilogue(node):
     # A mixed-input SDNN MatMul with an inlined nonlinear epilogue can
     # fault during coordinate descent, before numerical admission can run.
-    if not node.args or not isinstance(node.args[0], Node):
+    bias = _epilogue_input(node)
+    if not isinstance(bias, Node):
         return None
-    bias = node.args[0]
-    if bias.target not in (operator.add, torch.add, torch.ops.aten.add.Tensor, 'add'):
+    if bias.target not in _ADD:
         return None
     if not any(n.target in _MATMUL for n in bias.all_input_nodes):
         return None
@@ -119,7 +131,7 @@ def _mm_epilogue(node):
         return 'relu'
     if node.target in (F.silu, torch.ops.aten.silu.default):
         return 'silu'
-    if node.target in (F.gelu, torch.ops.aten.gelu.default) and node.kwargs.get('approximate') == 'tanh':
+    if node.target in (F.gelu, torch.ops.aten.gelu, torch.ops.aten.gelu.default):
         return 'gelu_tanh'
     return None
 
@@ -177,13 +189,13 @@ def _meta_cast(node, source, dtype):
 
 
 def _is_native_chain(a, b):
-    add = (operator.add, torch.add, torch.ops.aten.add.Tensor, 'add')
-    return ((a.target in _MATMUL and b.target in add)
+    return ((a.target in _MATMUL and b.target in _ADD)
             or (a.target in (operator.mul, torch.mul, torch.ops.aten.mul.Tensor, 'mul')
                 and b.target in ('sum', torch.sum, torch.ops.aten.sum.dim_IntList, torch.ops.aten.sum.default))
-            or (a.target in add and b.target in (F.gelu, F.silu, F.layer_norm, F.softmax, F.relu, torch.relu,
+            or (a.target in _ADD and b.target in (F.gelu, F.silu, F.layer_norm, F.softmax, F.relu, torch.relu,
                 torch.softmax, 'softmax', 'relu', torch.ops.aten.softmax.int, torch.ops.aten.relu.default,
-                torch.ops.aten.gelu.default, torch.ops.aten.silu.default, torch.ops.aten.layer_norm.default)))
+                torch.ops.aten.gelu, torch.ops.aten.gelu.default, torch.ops.aten.silu.default,
+                torch.ops.aten.layer_norm.default)))
 
 
 def rewrite(graph, *, native=False, shared=False):
@@ -255,8 +267,8 @@ def rewrite(graph, *, native=False, shared=False):
             node.op, node.target = 'call_function', torch.ops.flagtree_p800.fp32_product.default
             node.args, node.kwargs = args, {}
         elif not shared and epilogues[node]:
+            node.args, node.kwargs = (_epilogue_input(node), epilogues[node]), {}
             node.op, node.target = 'call_function', torch.ops.flagtree_p800.fp32_epilogue.default
-            node.args, node.kwargs = (node.args[0], epilogues[node]), {}
         elif not shared and sums[node] is not None:
             dim, keepdim = sums[node]
             node.op, node.target = 'call_function', torch.ops.flagtree_p800.fp32_row_sum.default
@@ -327,8 +339,16 @@ def normalized(gm, inputs):
     target = baidu_target()
     if not target or target['arch'] != 3 or target['warp_size'] != 1:
         return gm
-    from ._resource_fx import _analyze_graph
-    _analyze_graph(gm)
+    from ._resource_fx import _add_gelu_mode, _analyze_graph
+    info = _analyze_graph(gm)
+    # A public BF16 add is also the rounded operand of GELU. A single
+    # FP32 region cannot represent both exits with that shared rounding.
+    ops = info.compute_nodes
+    if (_add_gelu_mode(ops) is not None and any(u.op == 'output' for u in ops[0].users)
+            and not torch.is_autocast_enabled('cuda')):
+        from ._p800_add_gelu import eligible
+        if eligible(gm, inputs, ops[0]):
+            return gm
     clone = GraphModule(gm, copy.deepcopy(gm.graph))
     from torch._subclasses.fake_tensor import FakeTensor
     if any(not isinstance(_value(n), FakeTensor) for n in clone.graph.nodes

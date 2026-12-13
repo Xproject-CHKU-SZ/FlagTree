@@ -214,7 +214,10 @@
         "2026-11-21一次CLIP EOS整数掩码冷校准停在InductorBenchmarker同步，既有时间戳保护已安装，二进制与历史成功轮相同，未证明负计时或新代码缺陷。仅结束精确核验的本任务进程后原生检查通过；关闭逐点多配置校准并保留归约候选、整图/整模型主机同步选路，最终四项通过。底层等待根因仍未闭环。",
         "2026-11-23 v52b完整K专项两次停在Inductor事件计时的synchronize。第二次冷记录确定等待候选为5770×1024×1024、64×128、stages1的FP32矩阵加bias，已完成3546次候选计时调用；不能把等待点直接当作计算根因。该原xpubin在另一台空闲健康卡上输出逐位正确，1/8/32/100次批量及20轮原计时器全部通过；既有6个矩阵/融合核30轮计时也通过。仅对核验BENCH_OUT/命令的自有PID615316、622806依次TERM及KILL，随后两台原生健康通过，未改主机或重置卡。v52b实验后处理扩展未准入，最终v52c撤下；不称此撤回已根修同步等待。失败轮次无性能结论。",
         "2026-11-23 v53 后处理候选覆盖复核：第一台首轮模型在未融合5770×4096×1024、128×128、stages2矩阵校准同步等待，已完成1415次候选计时调用。核验PID642674、BENCH_OUT和命令后仅结束本任务进程；原生健康复查通过。原二进制SHA256 8efcfb02f57d1b94e59e837c86e5094f0acbf10f38e7d462718853b834381c4e 在同一卡新进程逐位正确，1/8/32/100批次和20轮原计时器全部通过。第二台同版本冷启动完成CLIP全部精度与性能验证。首轮无性能准入；连续校准等待根因仍未闭环，不能直接归为后处理或LLVM计算错误。最初微测因诊断脚本Dynamo reset使旧候选重编译，对照无效；已去掉reset并断言热调用不重编译，失败比较排除。",
-        "GTE-small-zh 的 1800 秒复测包含 Inductor GEMM 候选自动调优及设备状态 702。已按选择器顺序和中间产物定位到 gemm_tuned 路线，现有记录尚不能将首发错误归到本条的 shape-padding GPU 图校准。排查证据随该次运行保留。"
+        "GTE-small-zh 的 1800 秒复测包含 Inductor GEMM 候选自动调优及设备状态 702。已按选择器顺序和中间产物定位到 gemm_tuned 路线，现有记录尚不能将首发错误归到本条的 shape-padding GPU 图校准。排查证据随该次运行保留。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。本次矩阵模板冷编译出现两次计时同步超时，另有默认计时的成功对照。仅在 KL3 静态零预算分支内将原生计时默认估算、预热、正式批次改为 2、3、5，保留选择范围和显式参数，退出恢复。11 个形状完成。不能由等待位置推断底层硬件或异步故障已修复。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。用户确认前次矩阵冷编译中的偶发同步超时为芯片硬件问题。在本次限制复核中单列，不作为候选不合法或限制必须保留的依据。未修改同步逻辑。本说明仅指这组偶发超时，保留既有故障的独立记录。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。M155 早期布局试验跑到第 22 例时触发一次超时。保留原始不完整回执，同一源码和输入重跑 25/25 完成。按用户说明将偶发同步超时归入芯片事件，不作为限制合法性依据，未调整计时或同步实现。"
       ],
       "refs": [
         {
@@ -400,9 +403,58 @@
         {
           "label": "GTE-small-zh 1800 秒复测的选路、矩阵机器码和设备错误记录",
           "path": "review-local/f06-all-models-20261119/results/ddb7bac534a4584f48f3-float32-1795633672199962603/failure-investigation.json"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "M153 和剩余 27 项实测",
+          "path": "work/2026-12-12/f06-limit-audit/device27/README.md"
+        },
+        {
+          "label": "初次等待",
+          "path": "work/2026-12-12/f06-limit-audit/device27/prune/plus_trymm.json"
+        },
+        {
+          "label": "默认批次超时",
+          "path": "work/2026-12-12/f06-limit-audit/device27/direct/plus_direct.json"
+        },
+        {
+          "label": "默认成功对照",
+          "path": "work/2026-12-12/f06-limit-audit/device27/stock/plus_stock.json"
+        },
+        {
+          "label": "缩短批次",
+          "path": "work/2026-12-12/f06-limit-audit/device27/speed/plus_timed.json"
+        },
+        {
+          "label": "剩余 25 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device25/README.md"
+        },
+        {
+          "label": "计时与选择回执",
+          "path": "work/2026-12-12/f06-limit-audit/device25/final/plus_mmcheck.json"
+        },
+        {
+          "label": "剩余 19 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+        },
+        {
+          "label": "未完成的首次回执",
+          "path": "work/2026-12-12/f06-limit-audit/device19/capture1/plus_m155.json"
+        },
+        {
+          "label": "同版重跑",
+          "path": "work/2026-12-12/f06-limit-audit/device19/retry/plus_m155.json"
         }
       ],
-      "date": "2026-11-23"
+      "date": "2026-12-13",
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_matmul.py",
+        "python/triton/experimental/graph_fusion/_inference.py",
+        "python/test/unit/runtime/test_graph_fusion_p800.py"
+      ]
     },
     {
       "id": "D01",
@@ -2579,7 +2631,11 @@
         "M01 的 9 个原始指针错误中，8 个已用原输入和配置上 P800 复测，均确认命中功能式注意力投影改写。LAION ConvNeXt 和 FG-CLIP2-base 的全部输出通过，5 个 SigLIP 或 SigLIP2 用例取得输出后仍有数值超差，另 1 个达到原时限。MedSigLIP 的原模型尚待可用设备。LAION 的回执含带掩码 M51 布局修复。",
         "2026-12-01：MedSigLIP-448 FP32 原用例补测已结束。原检查点、输入及路线在可用 P800 上执行。捕获到功能式注意力投影改写 1 次，原 data_ptr 报错消失，8 个输出合计 12,580,040 项中有 4 个张量通过；文本与视觉的末层及池化张量均有超差，模型保留失败。原 34 个图捕获失败用例均有设备补测回执。",
         "2026-12-01，FP16 非固定选路的分图后端没有应用功能式 MHA 投影边界，原 matcher 也只接受 FP32。归档中 11 个 FP16 子图整体拒绝记录明确含同一 MHA data_ptr 异常，另有选择了其他路线或在后续补测暴露此候选错误的用例。复用原厂 Linear 入口和 fake shape，P800 实测自注意力、交叉注意力、掩码、权重返回三种宽度共九组，原生与修正的输出、类型、步幅逐项一致，全部通过 functionalize；CPU、BF16、训练、非零 dropout 四项对照未改写。整模按原路线回执单列。",
-        "2026-12-09，PIXIE 的原生候选能处理厂商 `linear` 的 overload packet 与默认 overload，固定调优候选却在解开它们之前就推导 FX 元数据。原输入的第一层 QKV 在 `FakeTensorProp` 中进入 `hydra_linear`，随后在符号张量上调用 `numel()` 退出；这一层还未产生调优机器码。原 wheel 两个独占计时窗口均回落到约 817 ms 的原生候选。[首个失败的 FX 节点和 Python 栈](../work/2026-12-09/issue-coverage/layout/capture-probe/1796803480960900274/results.json) · [通用选路与复测](issue-fixes/P800-BGE-M3-通用候选与周期访存覆盖-20261209.md)"
+        "2026-12-09，PIXIE 的原生候选能处理厂商 `linear` 的 overload packet 与默认 overload，固定调优候选却在解开它们之前就推导 FX 元数据。原输入的第一层 QKV 在 `FakeTensorProp` 中进入 `hydra_linear`，随后在符号张量上调用 `numel()` 退出；这一层还未产生调优机器码。原 wheel 两个独占计时窗口均回落到约 817 ms 的原生候选。[首个失败的 FX 节点和 Python 栈](../work/2026-12-09/issue-coverage/layout/capture-probe/1796803480960900274/results.json) · [通用选路与复测](issue-fixes/P800-BGE-M3-通用候选与周期访存覆盖-20261209.md)",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 35 项。XPyTorch 的 F.linear 允许显式 out=None，既有编码器投影只接受三个默认参数。按函数身份和无写入语义放开后，带偏置 16 行和无偏置 65 行的两个投影各 4 次与 eager 逐位一致。ATen 重载、实写张量和重复实参仍拒绝。使用构造的模块来源标记，未跑完整编码器。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 53 项。源端降精度按签名识别冻结参数的全部用户，复用 Linear 参数绑定，显式 out=None 与省略等价。保留真实输出、参数用作激活及公开权重保护。位置、混合、全具名、空 out 4 种写法各 3 次，含输入及权重更新。受保护输出与原生 FP32、试验输出与原生半精度逐位一致，FP32 与 CPU FP64 校验均无超差。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 29、30 项。冻结的三路投影按 Linear 签名绑定实参，并识别无真实 out 的加乘和非原地 ReLU。8 种新增图各 3 次，每次核对 3 个公开输出，包含更换输入和修改权重。真实写入与原地操作保持屏障。另见 M152 的输出步长反例。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 36 项的混合偏置取决于 Linear 入口。SigLIP 编码器三种已核准的 FP32 权重形状允许同设备、连续、长度匹配的 FP16 或 BF16 偏置，限定 P800 函数式 Linear 及厂商等价入口。混合类型的 aten.linear 仍拒绝。用实际传入的偏置复算，新增 12 组共 36 次与原生逐位相同，保留精度边界及直接厂商下沉两条路径均已核对。只验证带来源信息的 FX 子图。"
       ],
       "refs": [
         {
@@ -2953,8 +3009,86 @@
         {
           "label": "MHA 报错的实际候选",
           "path": "work/2026-12-01/fp16-failures/m01-cohort.json"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "57 项判定与实现边界",
+          "path": "work/2026-12-12/f06-limit-audit/device57/README.md"
+        },
+        {
+          "label": "按原始位置逐项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device57/verdict.csv"
+        },
+        {
+          "label": "旧投影入口",
+          "path": "work/2026-12-12/f06-limit-audit/device57/keyword0/plus_linear.json"
+        },
+        {
+          "label": "投影、布局及类型转换设备回执",
+          "path": "work/2026-12-12/f06-limit-audit/device57/replay/plus_more.json"
+        },
+        {
+          "label": "14 项续验与边界",
+          "path": "work/2026-12-12/f06-limit-audit/device14/README.md"
+        },
+        {
+          "label": "修订前",
+          "path": "work/2026-12-12/f06-limit-audit/device14/near0/plus_protected.json"
+        },
+        {
+          "label": "线性层复测",
+          "path": "work/2026-12-12/f06-limit-audit/device14/recheck/plus_linonly.json"
+        },
+        {
+          "label": "35 项与 57 项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device35/README.md"
+        },
+        {
+          "label": "选择器原版",
+          "path": "work/2026-12-12/f06-limit-audit/device35/layout-check/plus_gcheck.json"
+        },
+        {
+          "label": "选择器复验",
+          "path": "work/2026-12-12/f06-limit-audit/device35/last/plus_gcheck.json"
+        },
+        {
+          "label": "剩余 25 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device25/README.md"
+        },
+        {
+          "label": "入口差异诊断",
+          "path": "work/2026-12-12/f06-limit-audit/device25/typesctl/plus_validtypes.json"
+        },
+        {
+          "label": "投影改前",
+          "path": "work/2026-12-12/f06-limit-audit/device25/proj0/plus_linproj.json"
+        },
+        {
+          "label": "投影合并版",
+          "path": "work/2026-12-12/f06-limit-audit/device25/final/plus_linproj.json"
+        },
+        {
+          "label": "直接厂商下沉",
+          "path": "work/2026-12-12/f06-limit-audit/device25/confirm/plus_linreg.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device25/combined/changes.diff"
         }
-      ]
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_projection_precision.py",
+        "python/triton/experimental/graph_fusion/_source_precision.py",
+        "python/triton/experimental/graph_fusion/_operator_precision.py",
+        "python/test/unit/runtime/test_graph_fusion_source_precision.py",
+        "python/triton/experimental/graph_fusion/_p800_model_gemm.py",
+        "python/test/unit/runtime/test_graph_fusion_model_inductor.py",
+        "python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py"
+      ],
+      "date": "2026-12-13"
     },
     {
       "id": "N01",
@@ -3164,7 +3298,9 @@
         "2026-11-24 v63尾行与调用余差复核：v62所谓1024列双输出剩余约18us来自诊断JIT计时，不是纯设备或正式包装差距。同一v62二进制，JIT67.617us、直接C发射51.859us、eager49.202us；不能将缓存命中误写成没有调用成本。新增LLVM结构证明：无效行无live-out、未知副作用或collective时，跳过归约和affine；参数集体操作仍在行循环外，保留latch排空。双输出核4056→1848B，冷store.h256→0，word读/写7/2→4/1，Spill/Reload5/6→3/3；有效行RN转换、归约次序及2入2出DMA不变。v63直接49.045us、同轮eager49.545us；与旧版是不同进程，不据此宣称精确2.814us因果收益。融合直接计时预分配输出，不能替代正式端到端。正式模板入口合并已由缓存签名证明的重复检查，保留动态shape/stride/dtype/device、梯度/推理/特殊上下文、偏移/对齐和别名检查，不缓存张量值或输出。同一生成二进制同输入6轮交替：旧守卫79.088→新74.230us（调用34.398→29.454us），裸生成包装62.333us，原生区域55.608us；正式融合仍有额外包装成本，不能拿裸核追平掩盖该差距。设备时钟诊断：输入DMA含等待1363ticks；计算+转换+LM/SM+内部同步4865ticks；末段LM排空105ticks；双输出DMA含等待451ticks。最终ASM证明横向归约/sqrt/div跨过内部打点，撤销细分点纯算术/纯等待解释；没有时钟频率标定，不换算us，插桩本身带来开销。38项LLVM/驱动、196项包CPU、11项选路合同及10组边界+3次参数更新均通过。CLIP336的72区（70双输出）、三候选及最终各8/8输出6533320元素逐位等于FP16 eager，原始未舍入FP32参考、每输出RMSE/max_abs/max_normalized_abs不增加、零裕量均保留。校准LN102.161131ms、LN+Q102.477419ms、Q100.483267ms，实际仍local_quickgelu_lm512。独立3+10 eager101.911681/F06101.245689ms=1.006578倍；六轮配对99.808921/100.050646ms=0.997584倍，仅2/6胜出，仍无稳定整模型加速。四个正式LN核命中尾行跳过，1024双输出与局部验证SHA完全相同；最终发射978→906，219次厂商矩阵二进制和配置不变。追加同核包装分解：wrapper62.044、cached tuner56.302、selected launcher54.703、direct driver49.084us；独立CPU分配1.408、双输出view1.197、设备/流上下文1.506、布局守卫1.178us，不可直接累加为关键路径。N10合同限2/3输入2D FP32 SDNN单输出，不适用当前4输入3D FP16 Cluster双输出；诊断预绑定未装入正式路径，通用实现仍需保留stream/hook/instrumentation/ABI守卫。未新增跨行ping-pong；必要同步仍在。个人Docker物理4卡，11次占用采样无外来PID，不是强制独占。仅3类受影响CLIP336完整路线，非117/749全量；未重建最新官方库。计数器初版关闭会清空统计，已改先读再关闭，旧零计数不作证据；Docker缺少xprofiler，使用隔离时钟插桩，未装主机软件。",
         "2026-11-24 v63融合优势/成本对照：未改生产算法，在同一P800个人Docker/物理4卡跑6类真实区域及完整CLIP336交替对照。原始FP32参考、每输出三项误差不劣于FP16 eager的门槛保持；所有完整路线与消融8类6533320元素逐位相同。视觉QuickGELU5770x4096正式入口426.841→415.773us，6/6轮更快；文本QuickGELU770x3072为72.427→75.292us，0/6更快。1024列单/双输出Add+LN为54.404/56.500→76.139/76.679us；768列单/双为39.811/39.311→41.348/42.123us。相同实码预分配直接发射分别49.595/50.746/17.988/18.444us，四类均6/6低于原生区域；直接入口缺少分配和守卫，不是可上线的精度/并发合同。1024双输出生成包装额外12.513us、外层守卫13.420us，消耗约5.754us的裸发射对照余量；768双输出两层分别11.122/12.558us，消耗20.867us余量。所有局部delta不能乘调用数推断整模型。逐核launch+wait（三次、含驱动同步）同样缩短：1024双56.517→50.817us，768双29.117→18.317us，视觉Q434.568→396.865us，文本Q78.827→59.140us；不是纯算术计时。收益来自更少发射与中间GM边界搬运；双输出残差仍须写回，不能算作已省。QuickGELU逻辑边界读写下界7N→2N，不是实测HBM流量。当前保留算术边界必要的FP16舍入/转换，未把全部转换消除算成收益。整模型6轮各3预热+10次：eager99.722377ms，Q99.350426ms=1.003744倍，仅2/6胜出；LN100.135512ms，LN+Q100.324037ms，均0.99倍附近。仍无稳定完整模型优势。无融合捕获图100.009769ms，978次有序二进制/配置与eager完全相同，未获得稳定调用收益。三候选校准在既有1%门槛内，保留local_quickgelu_lm512；eager及捕获无融合均不参与候选。当前Q路线发射978→906，LN+Q为834；所有路线219次厂商矩阵二进制/入口/资源配置相同，本轮无矩阵算法收益。Q路线driver launch CPU时间2.391→2.263ms，减少约0.128ms；不能当设备时间。当前选中路线一起替换24个视觉Q和12个文本Q，后者是已测负收益点；尚未验证按区域筛选的新完整路线。同一LN+Q分区图：完整守卫101.388304、原生区域101.748392、诊断直连生成wrapper101.277528ms；后两者只2/6轮快于守卫版，不能用这个波动均值宣称稳定整图收益，未安装守卫绕过。TTXIR vsigmoidf继续展开128个标量exp2f/exp.f.rn，最终静态spill/reload约276–277/532–533；厂商sigmoid尚有15条未解码指令，未断言厂商exp具体指令或唯一根因。U19仍未根修。20次占用采样无外来PID，非硬件强制独占；仅当前CLIP336，不是117/749全量。",
         "2026-11-24 v63双输出LN同输入因果复核：原4号卡已被占用，未干预；同机物理6号卡健康检查通过，在既有个人Docker用冻结v63做6轮交替各30次。固定CLIP336真实A/B=(10,577,1024)、W/b=(1024)，单/双输出直接发射47.691/48.952us，双输出额外1.261us，6/6轮为正。单输出5908480、双输出11816960元素均逐位等于同输入FP16 eager。eager双输出49.127us；完全相同融合二进制e7494f8e：C固定指针49.007、C活动Tensor50.703、已选Python launcher54.844、缓存tuner55.897、生成wrapper59.769、参数守卫+wrapper诊断组合72.080us。最后一项不含完整nn.Module外壳，不是新整模型测速。同二进制两层差值为生成包装10.763us、额外参数守卫12.311us；预分配控制不能作为正式快路径，不能缓存跨调用Tensor地址或删必要守卫。launcher反汇编证实每次仍调用launch_metadata；wrapper仍做布局断言、设备/stream、输出分配及视图。完整_matches_args独立CPU微测9.018us，子项不能相加推算模型收益。最终1848B双输出只有一次归约/仿射：两2048B输入DMA合并等待，LM复用残差，末尾两2048B输出DMA。不存在第二遍GM重读/A+B或仿射残差重复LM写回。静态Spill/Reload=3/3；LN无exp.f.rn，不能误套U19。元数据ordered_resident_rows=1、pipelined_loops=0：跨阶段复用已生效、跨行双缓冲仍未生成。每64列归约12条upcast、8条downcast；归约lane排列和连续残差缓存分别打包，存在重复转换/排列成本，尚未单项量化。每行grid除法、row%BROWS、仿射内core<=63检查仍有可消除空间，未断言是主要耗时。双输出保留残差写回，边界逻辑流量5N→4N而非3N，少20%，不是实测HBM流量。eager和融合实际均12Cluster×64Core，无本例少用SDNN/Cluster证据。强制逐核launch+wait：eager50.374us、融合47.493us，含驱动同步，非纯计算；不能跨卡与旧数据相减。只查测试前后占用，无强制独占/连续占用采样。本次只诊断、未改生产代码或精度政策、未重跑完整CLIP或117/749；完整模型门槛沿用原始FP32参考、逐输出三指标不劣于FP16 eager。优先统一热调用合同，其次补跨行预取流水、单项验证打包与地址优化。",
-        "2026-11-24 v64双输出LN热入口/转换修复：以原生TensorGuards批量核验命中布局，仍保留模式、offset/对齐/别名/负共轭标志；不缓存输入内容或地址。同二进制局部入口70.560→58.431us。最终同核LN+Q整模型102.763872→102.066551ms、5/6轮改善，仍不能据此宣称超过eager。"
+        "2026-11-24 v64双输出LN热入口/转换修复：以原生TensorGuards批量核验命中布局，仍保留模式、offset/对齐/别名/负共轭标志；不缓存输入内容或地址。同二进制局部入口70.560→58.431us。最终同核LN+Q整模型102.763872→102.066551ms、5/6轮改善，仍不能据此宣称超过eager。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 47 项旧快速入口仅能按形参顺序传递。保留原指令、临时槽和守卫判定，在确认全形参一一对应后按 Dynamo 的实际 LOAD_FAST 顺序调用，C 端校验排列的类型、大小、范围和唯一性。P800 的 CPython 3.10、Torch 2.9 真实双参及三参回放由 2/8 到 8/8，24 次输出与原编译图逐位一致，参数数量及形状失配仍拒绝。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项修复和 M156。CPython 3.10 单输出回放扩大到 1 至 4 个完整位置参数，两侧保持同一容量上限。8 个真实 Dynamo 帧由 3 个绑定到 8 个，实参与临时变量仍须不相交，拒绝非双射、形状守卫失败和参数数量错误。"
       ],
       "refs": [
         {
@@ -3490,9 +3626,57 @@
         {
           "label": "v64跨行边界复现",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/layernorm-hotpath-fix-20261124/probe_cache_guards.py"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "剩余 25 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device25/README.md"
+        },
+        {
+          "label": "回放改前",
+          "path": "work/2026-12-12/f06-limit-audit/device25/front0/plus_frame.json"
+        },
+        {
+          "label": "回放改后",
+          "path": "work/2026-12-12/f06-limit-audit/device25/final/plus_frame.json"
+        },
+        {
+          "label": "设备回归",
+          "path": "work/2026-12-12/f06-limit-audit/device25/final/plus_pytest25.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device25/combined/changes.diff"
+        },
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "实测字节码",
+          "path": "work/2026-12-12/f06-limit-audit/device12/scope0/plus_frame12.json"
+        },
+        {
+          "label": "调用次序和返回值",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_frame12.json"
+        },
+        {
+          "label": "公开模块与守卫",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_pyfinal12.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device12/release/changes.diff"
+        },
+        {
+          "label": "完整组合与构建指纹",
+          "path": "work/2026-12-12/f06-limit-audit/device12/runtime-complete.json"
         }
       ],
-      "date": "2026-11-24",
+      "date": "2026-12-13",
       "eager_candidate_diagnosis": {
         "label": "candidate-audit-v53-ead8c3d95e1c2da7bf3a-float16-1795411651061639874-calibrated-full-k-only",
         "state": "completed_diagnosis",
@@ -3596,14 +3780,18 @@
       },
       "fix_paths": [
         "python/triton/experimental/graph_fusion/_whole_model_selection.py",
-        "python/test/unit/runtime/test_graph_fusion_whole_model_selection.py"
+        "python/test/unit/runtime/test_graph_fusion_whole_model_selection.py",
+        "python/triton/experimental/graph_fusion/_resource_entry.py",
+        "python/triton/experimental/graph_fusion/_resource_entry.c",
+        "python/test/unit/runtime/test_graph_fusion_resource_entry.py"
       ]
     },
     {
       "id": "N10",
       "notes": [
         "2026-11-21 MiniLM一元3D FP16 cluster补充验证：同一生成二进制、完整186次相同发射序列下，AOT包装9.696578ms→直接wrapper9.293377ms→预绑定发射9.043327ms，同轮eager9.041996ms。真实模型六次GELU调用提交合计581.44→236.30→106.77µs，原生114.48µs。发射准备是局部回退的确定来源；但预绑定仅4/12轮快于eager，不能称稳定加速，未进正式包。真正稳定整图收益由M65新包三次冷启动复核，保持厂商GELU。",
-        "2026-11-24 v64双输出LN热入口/转换修复：复用既有verified dense packet ABI，新增完整AST合同的4输入、FP16/FP32/BF16 dtype布局解析、Cluster单/双输出视图。真实有序模板仍只对已支持FP16生成，不宣称BF16新计算核。只缓存静态发射参数；保留活动指针、独立输出、当前stream和hook/profile/debug回退。CLIP336每条LN路线72区均准备packet，真实hook与stream检查通过。"
+        "2026-11-24 v64双输出LN热入口/转换修复：复用既有verified dense packet ABI，新增完整AST合同的4输入、FP16/FP32/BF16 dtype布局解析、Cluster单/双输出视图。真实有序模板仍只对已支持FP16生成，不宣称BF16新计算核。只缓存静态发射参数；保留活动指针、独立输出、当前stream和hook/profile/debug回退。CLIP336每条LN路线72区均准备packet，真实hook与stream检查通过。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 38 项沿用静态启动器完整验证。二维单输出在唯一获胜的预编译启动器确定后再绑定，调用入口变化或缺少 F38 导出时保留包装器。新增发射只在已验证的 ABI 上生效。"
       ],
       "refs": [
         {
@@ -3641,9 +3829,34 @@
         {
           "label": "v64跨行边界复现",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/layernorm-hotpath-fix-20261124/probe_cache_guards.py"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "剩余 19 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+        },
+        {
+          "label": "第 38 项绑定",
+          "path": "work/2026-12-12/f06-limit-audit/device19/f38/plus_abirow.json"
+        },
+        {
+          "label": "第 38 项回退",
+          "path": "work/2026-12-12/f06-limit-audit/device19/f38/plus_rowwarm.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device19/release/changes.diff"
         }
       ],
-      "date": "2026-11-24"
+      "date": "2026-12-13",
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_region_launch.py",
+        "python/triton/experimental/graph_fusion/_template_local_fusion.py",
+        "python/test/unit/runtime/test_graph_fusion_local_templates.py"
+      ]
     },
     {
       "id": "U29b",
@@ -3685,7 +3898,8 @@
         "2026-11-23 v51f SDNN权重复用与完整模型复核：模式8完整K矩阵MAC约88.6us，厂商约85.5us，主要差距在重复输入DMA及DS。LLVM新增静态单缓冲权重包复用，连续相同DMA描述符跳过重复装载及L1W重排；保留原xwait/xsignal和矩阵算术，运行时别名或无法证明的写入/布局保持原码。12个SDNN单元、每单元3个样本：输入DMA256.088→163.278us，DS176.769→103.584us，单元跨度272.430→221.601us，减少18.66%；MAC不变。仅跳过DMA的消融跨度272.435us，说明重复DS也是关键。静态描述符推导权重传输368→58次、184→29MiB，A仍约180.31MiB；不是DDR硬件字节计数。引擎重叠，busy时间不能相加，平均单元跨度不能当整卡精确时间。128×128的stages2仍没有UB输入双缓冲，L1D单份512KiB而容量768KiB；64×64双缓冲虽成立但tile增多更慢。64×256、32×256未胜出，32×512最低L1W2MiB超1.25MiB，保持真实资源拒绝。没有强制较慢流水或宣称A双缓冲已修完。自动模板补齐真实静态跨度、选项白名单转发、异步worker导入、可序列化绑定及装饰器缩进。整图ThreadPool还暴露父线程持Dynamo编译锁并等候选线程、候选线程再取同锁的互等；CPU前后复现后改用选项专用锁并校验调用线程/JIT身份，防止参数串入其他编译。本轮另有旧分段K调优停在torch.cuda.synchronize，真实进程栈已保存，尚未执行新完整K优化核；未根修该同步问题。终止核实的自有进程并复查原生健康后，最终采用完整K专项比较，排除既有精度不合格gemm_tuned，正式包候选域未改；不能将此轮报告称为所有候选完整冷搜索通过。包0.3.62+v51e.inductor51f，实际路由captured_local_0_preserve_operator_grouped_generated__lm1024。原始未舍入FP32输入/权重，atol=rtol=.003及末次输出转换，8类6533320元素全部通过，超差0。正式3预热10次均值：FP16 eager112.554550ms，原始FP32参考132.794499ms，F06137.951326ms，分别0.815900倍与0.962619倍。编译候选中3个命中权重复用；是否执行以实际路由机器码为准。154项CPU、11项选路契约、8项LLVM、30项别名/权重更新检查通过。58次模型占用采样未见其他PID，共享模式。单核收益不等于整模型收益，FP16 eager仍仅作速度控制。随后6轮交替均值FP16 eager99.519900ms、FP32参考124.523473ms、F06121.758993ms，分别0.817352倍/1.022705倍。两段绝对时间漂移，全部保留，不宣称稳定超过FP32。新完整K组合路径也选回195次厂商矩阵；与v50a实际690次发射的二进制SHA/入口/资源/次数、8输出SHA一致，不能用跨段耗时差直接认定本轮实现回退。",
         "2026-11-23 v52 完整K双槽复用与算子精度细分：本地LLVM pass补齐A/B独立复用、双L1槽独立描述符和有效位，ScalarEvolution证明输出写区与输入UB不重叠；未知动态地址、别名或写入维持原码。保留原xwait/xsignal、mm/dsmadd，缓存只在单次核发射内有效。加入64×256、stages2及GROUP_M=8/32/64完整K候选，保留旧配置、实际资源校验。未把完整K拆为FP32部分和，未变更累加顺序。12个SDNN单元×3样本：输入DMA163.021→107.530us，DS103.571→54.728us，平均单元跨度221.467→153.569us；MAC88.646→87.760us。厂商矩阵跨度95.664us，仍有搬运/重叠差距。描述符推导A流量180.31→90.16MiB，g64权重29→18MiB；最佳分组没有连续A缓存命中，收益来自减少N分块和权重重用。A有两个L1D槽，UB输入仍单缓冲，未宣称厂商流水全部追平。无profiler直接热调用两轮：旧完整K245.038/244.683us，新177.298/177.760us，厂商矩阵+row bias+residual184.273/187.662us。早期包含PyCodeCache.load的48us调用开销是诊断入口，不能当正式热发射。引擎时间重叠不可相加，描述符字节不是DDR计数。精度从原dtype模型细分至叶算子，保留父层残差输入合同并跳过同dtype转换；Dynamo self/fn根归一化，SDPA Q/K/V联合。原始未舍入master提供数值，FP32参考仅外部校验。297组、192次原生筛选，8次通过；预算耗尽=True，不是全局最优证明。原生边界通过的细分方案编译后仍可在文本完整输出超差，不能以原生筛选替代编译校验。保留更稳妥的较早通过方案及最近失败恢复方案，全部接受同一完整输出精度检查。v52b尝试独立保留add/cast后处理模型候选，但两次连续调优同步停滞而未完成整模型验证；v52c撤下该实验。局部未融合计时剪枝仍是候选覆盖缺口，不能写成已解决；也未将同步等待认定为新LLVM优化或该实验的确定根因。最终包0.3.65+v51e.inductor52c，实际路线captured_local_0_preserve_operator_grouped_generated__lm1024。原始FP32 atol=rtol=.003、最终dtype保留，8类6533320元素完整通过。正式3+10均值FP16 eager99.563551ms、FP32参考124.371076ms、F06120.691347ms；分别0.824944倍/1.030489倍。六轮交替均值eager99.642928ms、FP32参考124.320670ms、F06122.122610ms。实际发射{'vendor_other_cluster': 338, 'generated_cluster': 117, 'vendor_matrix': 195, 'vendor_attention': 36, 'vendor_other_sdnn': 4}；158CPU、11选路契约、12LLVM、112更新/别名检查通过。与v52a已完成轮次对照，最终690次发射的二进制、顺序和资源配置一致；本轮9个候选编译产物命中复用优化，但最终路线没有生成SDNN矩阵核，不能将单核改善计为整模型收益或将跨轮时差归因为机器码回退。原FP16 eager未通过同一完整FP32门槛，只作速度控制；失败候选未准入。已知分段K校准等待未根修，此轮仍为完整K专项；共享模式未观察到外来PID，不冒充强制独占。",
         "2026-11-23 v53 后处理候选覆盖复核：本地P800编译范围修复Inductor后处理选择：未融合时间不能作为融合时间下界，也不能只测未融合最快的一个分块。合法add/cast候选逐个检查，保留真实资源校验及未融合替代路径。两个完整K模型候选各记录48次融合判定、336条候选评估，涉及7个不同融合程序，相同程序复用有效计时；原下界会排除这336条。实际模型平均厂商矩阵101.05–101.06us、已融合bias/残差后处理32.899us，完整K融合最优165.151us，所以48次均合理保留两核。此前177us对185us的微测比较是三核基线，不能据此断言应该替换正式两核。相同FP32输入独立重放：实际两核143.057us设备/170.973us调用同步，完整K170.041/186.124us；12/12配对均为两核更快，输出逐位一致。1025×512×512尾块和最终FP16转换9个分块全部覆盖，正确选中另一融合分块，新旧结果均与最终一次转换参考逐位一致；完整K仍为单次dot，不改累加精度或舍入门槛。完整CLIP336原始未舍入FP32参考atol=rtol=.003、最终dtype保留，8类6533320元素全部通过。正式路由captured_local_0_preserve_operator_grouped_generated__lm1024。3预热/10次均值：FP16 eager100.953412ms、FP32参考125.459003ms、F06121.617675ms；相对二者0.830088倍/1.031585倍。6轮交替：eager100.459063、FP32参考125.302788、F06121.346351ms。新完整K混合精度候选与原合格路线的四轮选路均值仅差0.0063%，不足既有1%准入增益门槛；六轮复测新候选也没有稳定优势。最终690次发射的二进制/顺序/配置与v52c相同，生成SDNN矩阵仍为0；不把跨机器或跨轮的时间波动归因于代码回退。本轮16份编译产物命中复用pass，不代表被最终发射。原FP16 eager仍有6类输出不通过同一FP32门槛，只作速度控制。161项CPU和11项选路契约通过；完整模型冷搜索243.648s。固定已有合格精度方案进行后处理覆盖复核，不是穷尽精度搜索。共享模式69次占用检查未见外来PID。96个实际二进制全部有解码记录，其中67个仍有未知指令字，不声称逐指令完全等价。",
-        "2026-11-23 v53 eager候选来源复核：复核已采集相同编译器的完整K产物：64×256×1024 FP32单dot，A L1D双缓冲，A/B统一缓冲及B L1W仍为单缓冲，B缓冲各1MiB。12单元各3样本：厂商/优化完整K MAC85.533/87.760us，输入DMA70.332/107.530us，单元跨度95.664/153.569us。该分块/布局仍有搬运与流水差距；stage2不表示所有存储层都双缓冲。当前正式选路没有生成SDNN矩阵，不能把这项缺口当成所有端到端回退的唯一原因。尚无逐pass消融锁定一个LLVM根因，本轮仅诊断，不声称新编译修复。"
+        "2026-11-23 v53 eager候选来源复核：复核已采集相同编译器的完整K产物：64×256×1024 FP32单dot，A L1D双缓冲，A/B统一缓冲及B L1W仍为单缓冲，B缓冲各1MiB。12单元各3样本：厂商/优化完整K MAC85.533/87.760us，输入DMA70.332/107.530us，单元跨度95.664/153.569us。该分块/布局仍有搬运与流水差距；stage2不表示所有存储层都双缓冲。当前正式选路没有生成SDNN矩阵，不能把这项缺口当成所有端到端回退的唯一原因。尚无逐pass消融锁定一个LLVM根因，本轮仅诊断，不声称新编译修复。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。M153 补齐另一处遗漏。静态矩阵入口已有 is_big_gpu 兼容，但零 CUDA 共享内存预算仍把 19 项全剪掉。两个形状开关再恢复得到 0→12→0 和 0→17→0。只改 P800 静态零预算分支，保留单核、绑定与架构核验。"
       ],
       "refs": [
         {
@@ -3883,6 +4097,22 @@
         {
           "label": "实际容器运行源码收据",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/eager-candidate-audit-20261123/runtime-sources/receipt.json"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "M153 和剩余 27 项实测",
+          "path": "work/2026-12-12/f06-limit-audit/device27/README.md"
+        },
+        {
+          "label": "资格开关对照",
+          "path": "work/2026-12-12/f06-limit-audit/device27/prune/plus_prune.json"
+        },
+        {
+          "label": "最终公开入口",
+          "path": "work/2026-12-12/f06-limit-audit/device27/final/plus_public.json"
         }
       ],
       "matrix_refinement_validation": {
@@ -3904,7 +4134,9 @@
         "third_party/xpu/backend/compiler.py",
         "third_party/xpu/backend/dma_pipeline.py",
         "third_party/xpu/python/test/unit/backends/test_sdnn_dma_reuse.py",
-        "python/test/unit/runtime/test_graph_fusion_model_inductor.py"
+        "python/test/unit/runtime/test_graph_fusion_model_inductor.py",
+        "python/triton/experimental/graph_fusion/_inference.py",
+        "python/test/unit/runtime/test_graph_fusion_p800.py"
       ],
       "matrix_accumulation_validation": {
         "state": "completed",
@@ -4027,7 +4259,7 @@
           "same_output_hashes_as_qualified": true
         }
       },
-      "date": "2026-11-23",
+      "date": "2026-12-13",
       "sdnn_reuse_validation": {
         "state": "completed",
         "date": "2026-11-23",
@@ -5357,7 +5589,12 @@
         "2026-11-25 残差LayerNorm统计量因果验证：在FP16接口审计的必要FP32对照中，76控制662592输出可按实际机器码重放。无z_add融合核为768元素块、尾32先算、单16路加/FMA、8/1/2/4折叠；普通eager为四核64元素分块、双16路加/FMA、8/4/2/1折叠及核间顺序累加。两者E[x²]−E[x]²方差对归约舍入敏感。只换后处理顺序仍有130210超差元素，只换统计量归零。第四台个人Docker物理5号卡新一轮36控制395712输出、13824保护元素复核：覆盖全部原18项失败，重跑输入、权重、原输出及机器码均与旧证据一致。用原统计量重放后处理逐位一致，替换普通LayerNorm统计量后36项全过3e-4门槛，33176位差仍保留。统计量也逐位吻合固定四核模型。确认本组失败来自统计路径而非FP16转换；可选输出分支完整统计调度仍未证明。逐字节验证两份融合FP32镜像，80/172处配对寄存器文本修正、10/24未知字不外推。42项独立证据守卫通过；本地验证器array.array容器比较与ZIP BytesIO夹具错误已修正，不归厂商故障。仅定位实验，替换统计量增加调用，未测速、未发布为性能修复。实际FP16融合的FP16加/乘/FMA语义保留，正式F06/v64和精度准入不变，FP16门槛未定。",
         "2026-12-11，CLIP-L14 224 FP16 原输入复核。厂商 eager pre_layrnorm 的设备镜像 2198505ddb2e 与 v59 记录相同。对独立 eager FP32，当前厂商 eager 有 285 项、两个 F06 融合前端各 298 项越界。固定各自的实际输入、缩放及偏置，全部 8,421,376 个值均在 CPU FP64 对照容差内。像素舍入是主要上游来源，v59 的既有修复验证同输入 FP16 算子兼容性。",
         "2026-12-11，重核 v59 历史补丁、四份实发生成镜像及原整模回执。修复同时保留 Add 的 FP16 舍入，固定 sum/square 累加与 16-lane 树，遵守禁止隐式 FMA，并对齐当时厂商分支的混合仿射。CLIP336 原 10 对输入的 72 区域及 8 输出逐位匹配 FP16 eager。该轮采用逐输出三指标不劣于 FP16 eager，保存后的 6,533,320 个值仍有 3,020,403 项越过直接 FP32 门槛，整套舍入前输出未记录。有序路线约 440.55 ms，最终选择约 101.44 ms 的 QuickGELU 路线。",
-        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。在 M148 的相同实际残差上单独复核数值稳定性。137×832 高偏置输入中 P800 eager 与已对齐融合结果对 CPU FP64 均有 107,742 个元素超差。隔离的 P800 中心化两遍计算对 CPU FP64 在 20 组中全部通过，但相对 P800 eager 有 10 组超差。未替换默认路径。"
+        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。在 M148 的相同实际残差上单独复核数值稳定性。137×832 高偏置输入中 P800 eager 与已对齐融合结果对 CPU FP64 均有 107,742 个元素超差。隔离的 P800 中心化两遍计算对 CPU FP64 在 20 组中全部通过，但相对 P800 eager 有 10 组超差。未替换默认路径。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。直接调 SDK 取开方前方差。PyTorch 与 SDK 下发相同 KL3 设备代码 bb257ff98971。反汇编、2,192 行 FP32 逐位重放及同核平移对照将主因定位到二阶矩减均值平方的相消。137×832 首行方差为 0.001953125，FP64 为 0.002552190566。独立两遍中心化内核已在两个 PyTorch 入口实发，样本超差 107,742 降至 0。32 组对 FP64 通过，144 组边界及 10 项回退通过。9 组非有限值符合设备语义。仍有 16/32 组对 P800 eager 超差，未改 SDK 或默认路径。",
+        "2026-12-13，F28 厂商复现包在 P800 KL3 物理卡 4 实测。独立进程分别经 C++ 直调 libxpuapi.so 和 XPyTorch 调用 libxdnn_pytorch.so，各 16/16 组张量摘要匹配旧版回执。按同一批输入统计，8 组原始输入对 CPU FP64 算子参考共 576,865 / 1,139,840 项超差，8 组逐行平移对照全部通过。小方差样本 548 行中，SDK 在加 ε 前返回 98 行负方差、164 行零方差。复现包附固定输入、两条入口、离线重放及中心化实现建议。两条入口的厂商正式动态库待交付复验。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。F06 跟进，原厂商回执及 SDK 附件保留。137×832 高偏置输入原路径的 107,742/113,984 项超差归零。分块 Welford 在行首平移后按每路 4 项、16 路合并 M₂，保留真实 FP32 残差，统计只读一次片上行。三形状各 13 类数据共 39 组通过，最大误差 1.56e−5。首值移位后二阶矩差在 1472 列离群与仿射抵消输入有 137 项超差。独立三输出两遍试验按块写回均值与倒标准差，三个输出逐位一致且 17.28→7.94 µs。F06 无这两项写回，热调用主耗时在主机层。SDK、FP16 与整模判据未改。",
+        "2026-12-13，F28 厂商 PR 改用平移后的分块 Welford–Chan 与等计数合并。官方 c85deb785 叠加 25 项本地修复，libtriton.so 84ff9ed867a1，P800 KL3 物理卡 4 的独立三输出原型 welford.xpu 每块 16 路、每路 4 项，按 12 行成组写统计量。原生的二阶矩相减在高偏置和小方差上发生相消。8 组原输入从 576,865 / 1,139,840 项超差降至 0，另 8 组平移及 24 组边界也通过。40 组的 y、均值、方差和倒标准差对 CPU FP64 逐项合格，两种写回逐位一致。F06 两轮 auto/global 共享的 4 份输入、16 次归一化输出摘要全部一致。137×832 原生、逐行写和批量写三输出图回放分别为 7.558、16.159、5.960 μs。137×768 批量写仍比原生慢 7.28%。早期混合列宽超时，正式计时按列宽分进程。厂商正式动态库、任意尾列和整模待验收。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。补齐默认 ε 以外的分块 Welford 与 CPU FP64 校准。单列广播 832 列在 ε 为 1e−6、1e−12、1e−3 的高偏置输入分别超差 13707、13707、13476 项，修订后归零。两种宽度共 6 次完整自动选路、24 组输出通过。SDK 原生高偏置仍超差，保留厂商附件和原回执。"
       ],
       "refs": [
         {
@@ -5667,9 +5904,205 @@
         {
           "label": "对照数据",
           "path": "work/2026-12-12/f06-limit-audit/layernorm-reduction/numerical.json"
+        },
+        {
+          "label": "算子定位与实卡试改报告",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/README.md"
+        },
+        {
+          "label": "137 行方差对照图",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/variance.png"
+        },
+        {
+          "label": "PyTorch 实发指令",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/capture/bb257ff98971.raw.asm"
+        },
+        {
+          "label": "原生调用与平移对照",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/capture/plus_images.json"
+        },
+        {
+          "label": "SDK 方差与倒标准差原始回执",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/sdk/plus_sdk.json"
+        },
+        {
+          "label": "FP32 位级重放和单条 FMA 对照",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/replay.json"
+        },
+        {
+          "label": "替代内核源码",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/stable.xpu"
+        },
+        {
+          "label": "局部算子替换入口",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/operator_impl.py"
+        },
+        {
+          "label": "替代内核实发指令",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/standalone/3a5e23e643fc.raw.asm"
+        },
+        {
+          "label": "32 组算子实测",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/standalone/plus_dispatch.json"
+        },
+        {
+          "label": "边界与计时",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/bounds/plus_bounds.json"
+        },
+        {
+          "label": "非有限值复核",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/special/plus_nonfinite.json"
+        },
+        {
+          "label": "原始回执校验摘要",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/verified.json"
+        },
+        {
+          "label": "P800 FP32 LayerNorm 厂商缺陷报告",
+          "path": "output/pdf/P800-LayerNorm-FP32-20261213.pdf"
+        },
+        {
+          "label": "独立复现包及校验清单",
+          "path": "reports/issue-fixes/p800-sdk/P800-LayerNorm-FP32-20261213.zip"
+        },
+        {
+          "label": "厂商 Issue 文稿",
+          "path": "reports/issue-fixes/p800-sdk/LayerNormFP32/ISSUE.md"
+        },
+        {
+          "label": "设备端分块 Welford 修复 PR 草案",
+          "path": "reports/issue-fixes/p800-sdk/LayerNormFP32/PR.md"
+        },
+        {
+          "label": "复现与回归说明",
+          "path": "reports/issue-fixes/p800-sdk/LayerNormFP32/README.md"
+        },
+        {
+          "label": "独立 XDNN 复现回执",
+          "path": "reports/issue-fixes/p800-sdk/LayerNormFP32/p800-sdk.json"
+        },
+        {
+          "label": "XPyTorch 复现回执",
+          "path": "reports/issue-fixes/p800-sdk/LayerNormFP32/p800-torch.json"
+        },
+        {
+          "label": "CPU FP64 校准、近期文献和 P800 分项实测",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/README.md"
+        },
+        {
+          "label": "F06 耗时分解图",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/latency.png"
+        },
+        {
+          "label": "分块 Welford 与 CPU FP64 完整差分",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/v4/changes.diff"
+        },
+        {
+          "label": "应用前后指纹",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/applied.json"
+        },
+        {
+          "label": "25 份回执交叉校验",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/verified.json"
+        },
+        {
+          "label": "F06 原版同卡基线",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/repeat/plus_integrated.json"
+        },
+        {
+          "label": "两种调度共 32 组首测",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/final/plus_integrated.json"
+        },
+        {
+          "label": "最终源码 32 组复测",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/recheck/plus_integrated.json"
+        },
+        {
+          "label": "Welford 等方法 832 列",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/vectors/plus_small.json"
+        },
+        {
+          "label": "Welford 等方法 1472 列",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/vectors/plus_large.json"
+        },
+        {
+          "label": "首值移位抵消反例",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/more/plus_wide.json"
+        },
+        {
+          "label": "合并三输出写回",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/grouped/plus_grouped.json"
+        },
+        {
+          "label": "逐层耗时",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/final/plus_body.json"
+        },
+        {
+          "label": "日常库高偏置优先",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/recheck/daily_selector.json"
+        },
+        {
+          "label": "日常库普通输入优先",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/recheck/daily_ordinary.json"
+        },
+        {
+          "label": "48 组边界",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/final/plus_sweep.json"
+        },
+        {
+          "label": "16 个实卡用例与 12 个子测试",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/final/plus_pytestall.log.zst"
+        },
+        {
+          "label": "CPU 回归与重试保护",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/regress-workspace.log.zst"
+        },
+        {
+          "label": "分块 Welford 独立 KL3 实现",
+          "path": "reports/issue-fixes/p800-sdk/LayerNormFP32/welford.xpu"
+        },
+        {
+          "label": "三输出与边界验证脚本",
+          "path": "reports/issue-fixes/p800-sdk/LayerNormFP32/check_welford.py"
+        },
+        {
+          "label": "P800 三输出分块 Welford 实测",
+          "path": "reports/issue-fixes/p800-sdk/LayerNormFP32/p800-welford.json"
+        },
+        {
+          "label": "与 F06 两轮输出摘要核对",
+          "path": "reports/issue-fixes/p800-sdk/LayerNormFP32/fusion-check.json"
+        },
+        {
+          "label": "F06 行融合 PR 与复测说明",
+          "path": "work/2026-12-13/layernorm-vendor/F06-PR.md"
+        },
+        {
+          "label": "F06 候选限制、实测边界与复验范围",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/README.md"
+        },
+        {
+          "label": "18 条路径前后同输入计时",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/ln.csv"
+        },
+        {
+          "label": "实际发射与 CPU FP64",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/reg5p/plus_fx.json"
+        },
+        {
+          "label": "输入、源码与设备结果核对",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/verified.json"
+        },
+        {
+          "label": "完整选路与原生逐组对照",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/selection.csv"
+        },
+        {
+          "label": "ε 边界抽测",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/epsilon/plus_eps.json"
         }
       ],
-      "date": "2026-12-12",
+      "date": "2026-12-13",
       "fix_paths": [
         "third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp",
         "python/triton/experimental/graph_fusion/_template_local_fusion.py",
@@ -5677,7 +6110,12 @@
         "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp",
         "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
         "third_party/xpu/lib/Analysis/VectorizabilityAnalysis.cpp",
-        "python/triton/experimental/graph_fusion/_p800_ordered_layernorm.py"
+        "python/triton/experimental/graph_fusion/_p800_ordered_layernorm.py",
+        "python/triton/experimental/graph_fusion/_p800_layernorm.xpu",
+        "python/triton/experimental/graph_fusion/_p800_tile_codegen.py",
+        "python/triton/experimental/graph_fusion/_p800_row_fusion.py",
+        "python/triton/experimental/graph_fusion/_model_inductor.py",
+        "python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py"
       ],
       "layernorm_precision_fix": {
         "state": "precision_repaired_performance_gap_remains",
@@ -5710,7 +6148,10 @@
         "production_fix_released": false,
         "performance_benefit_tested": false,
         "evidence": "review-local/f06-all-models-20261119/vendor-interface-audit-20261124/fp16-norm-causality-validation.json"
-      }
+      },
+      "status": "F06 的 FP32 行融合已本地修复，SDK 原生路径仍可复现",
+      "solution": "F06 对 ε 为正且落在 FP32 正规数范围内的 FP32 行融合使用片上分块 Welford。纯行子图按实际 FP32 残差和仿射参数构建 CPU FP64 参考，验证公开残差位型。",
+      "evidence": "137×832 原高偏置样本 107742 项超差归零。另测 12 种 ε 抽样，以及 18 条子图路径的 108 组输出全部通过。SDK 未替换。"
     },
     {
       "id": "U26d",
@@ -6402,7 +6843,8 @@
         "2026-12-10 官方 main 62a0f6c04、P800 KL3 独立构建复核。显式 SM86 在官方基线编译失败，原生 KL3 得到 561。单独应用补丁后两路均解析为 KL3，结果均为 561。",
         "2026-12-12，main 已同步到 c85deb785。与已有官方 62a0f6c04 构建的 XPU 子树哈希相同。该构建在 P800 的 Inductor 路径仍报找不到 xpu86 clang，应用 U12 后通过 MiniLM FP32 固定输入。未重新构建整个新 HEAD。",
         "2026-12-12 官方 main c85deb785，P800 卡 4，U12 复测。显式 SM86 误选 xpu86，LLVM 19 报错，原生 KL3 得 561。两种入口均解析为 KL3，结果均为 561。在活动设备为 KL3 时将兼容目标映射为实际 XPU。未测试 NVIDIA 设备。当前结果来自官方基线加单项补丁。另在 14 项组合构建运行对应回归，本轮未提交上游。",
-        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。请求兼容目标 8.6 和真实目标 arch 3 均解析到 KL3，33 个有效元素的和为 561。"
+        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。请求兼容目标 8.6 和真实目标 arch 3 均解析到 KL3，33 个有效元素的和为 561。",
+        "2026-12-13，P800 KL3，官方 c85deb785、25 项修复组合与工作区 XPU 实现交叉验证。只在直接 TorchInductor 入口，原版与只加 M156 都把 SM86 当作 KL3 架构，18/18 图编译时失败。相同进程级目标识别修正使 M156 可单独比较，修补前 9/18 图读错，修补后 18/18 图正确。Triton 直接读取原例不依赖这项修正。"
       ],
       "refs": [
         {
@@ -6464,9 +6906,29 @@
         {
           "label": "25 项组合的专项回归",
           "path": "work/2026-12-12/f06-limit-audit/issue25/plus_history.json"
+        },
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "目标解析失败",
+          "path": "work/2026-12-12/f06-limit-audit/device12/standalone/stock_indep.json"
+        },
+        {
+          "label": "作用域内的识别修正",
+          "path": "work/2026-12-12/f06-limit-audit/device12/u12only.py"
+        },
+        {
+          "label": "单独识别目标",
+          "path": "work/2026-12-12/f06-limit-audit/device12/resolved/stock_u12only.json"
+        },
+        {
+          "label": "识别目标并修复读取",
+          "path": "work/2026-12-12/f06-limit-audit/device12/resolved/sole_u12only.json"
         }
       ],
-      "date": "2026-12-12"
+      "date": "2026-12-13"
     },
     {
       "id": "U13",
@@ -8504,12 +8966,14 @@
     },
     {
       "id": "U07",
-      "date": "2026-12-12",
+      "date": "2026-12-13",
       "notes": [
         "2026-12-12 官方 main c85deb785，P800 卡 4，U07 复测。Issue #1651 与 PR #1652 均开放，PR 未合并。查找表缺少 tt.silu，2 项均报 KeyError。2/2 通过，65,536 项中 0 项超差，最大绝对误差 1.54×10⁻⁵。在激活表生成器中注册 SiLU。独立对照使用 CPU FP32 参考，输入范围为 [−3, 3]，绝对误差限为 0.0003。当前结果来自官方基线加单项补丁。",
         "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。矩阵尾处理的 tl.sigmoid(v)、v*tl.sigmoid(v) 和 QuickGELU 在 tt.sigmoid 查表时失败。tt.silu 的已有修复只匹配特定表达式，保留这三种写法的分离执行。",
         "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。两项独立回归通过，主机生成 [-3,3] 的 65536 个值，最大绝对误差 1.5434e−5。较宽窗口另见 U25。",
-        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。同输入对照，SDNN 的 x/(1+exp(-x)) 在 ±8 样本通过，x*tl.sigmoid(x) 仍因缺少 tt.sigmoid 失败。QuickGELU 换成除法形式并限制指数窗口仍在 ±5 出现 157/8200 项超差。cluster 的 7 种写法均在 ±40 样本通过。"
+        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。同输入对照，SDNN 的 x/(1+exp(-x)) 在 ±8 样本通过，x*tl.sigmoid(x) 仍因缺少 tt.sigmoid 失败。QuickGELU 换成除法形式并限制指数窗口仍在 ±5 出现 157/8200 项超差。cluster 的 7 种写法均在 ±40 样本通过。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 33 项沿公开候选触发 SDNN 的 math.exp@3246374912:4 查询。F06 私有查表函数只认裸名。现在仅解析指定数字后缀，完整原始键、类型、窗口、步长仍参与缓存。实测负下界 -15.984375，间隔 0.015625。修复后 SiLU 和 ReLU 各 4 组均通过原舍入校验。SiLU 放大 2 倍时位置 [13,719] 的结果为 17.625，匹配 CPU FP64 结果 17.6874986781 舍入到 BF16。设备 FP32 得 17.6875、转 BF16 得 17.75，保留差异。不调整 U25 的插值范围，也未据此改变 F17 的 cluster exp2 修复。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 27 项发现范围后缀适配未覆盖 tt.sigmoid@0:4。复用原激活表，仅在查询时移除已验证后缀，缓存仍用全键。原 FP16/BF16 tanh GELU 的 6 个失败恢复，连同精确模式共 12 组 36 次通过末次舍入区间检查。试开 FP32 的 3 组均慢于 eager，保留 FP32 限制。"
       ],
       "refs": [
         {
@@ -8551,7 +9015,47 @@
         {
           "label": "密集采样与等价表达式",
           "path": "work/2026-12-12/f06-limit-audit/contrast/plus_diag.json"
+        },
+        {
+          "label": "57 项判定与实现边界",
+          "path": "work/2026-12-12/f06-limit-audit/device57/README.md"
+        },
+        {
+          "label": "按原始位置逐项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device57/verdict.csv"
+        },
+        {
+          "label": "查表失败回执",
+          "path": "work/2026-12-12/f06-limit-audit/device57/replay/plus_publicmm.json"
+        },
+        {
+          "label": "原始键及元素级复验",
+          "path": "work/2026-12-12/f06-limit-audit/device57/rounding/plus_roundedmm.json"
+        },
+        {
+          "label": "剩余 19 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+        },
+        {
+          "label": "范围键缺失",
+          "path": "work/2026-12-12/f06-limit-audit/device19/evidence0/plus_lutreal.json"
+        },
+        {
+          "label": "低精度复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasecheck/plus_validlut.json"
+        },
+        {
+          "label": "FP32 试开计时",
+          "path": "work/2026-12-12/f06-limit-audit/device19/act1/plus_mmtrace.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device19/release/changes.diff"
         }
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_tables.py",
+        "python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py"
       ]
     },
     {
@@ -8845,9 +9349,14 @@
     {
       "id": "F38",
       "notes": [
-        "2026-12-12 F38 U19 显式绑定与普通 JIT 复核。将现有 _p800_bound_launch.bind 显式接至 U19 的 FP32 sigmoid。工作区 loc5 在 P800 上实际进入 13 项预打包的 launch_dense 12/12 次，普通 JIT 0 次。相同新建输出方式下，393 对配对中位数，带守卫入口较 JIT 省 7.359 µs，较同一 C 函数裸调多 1.380 µs。新地址结果正确，钩子、梯度、关闭快捷入口、形状变化、未对齐地址均拒绝。官方加 U19 没有对应胶囊，额外接同一辅助函数走 12 项常规配置。未将整条绑定路径的收益归因于打包单项，未改 F06。"
+        "2026-12-12 F38 U19 显式绑定与普通 JIT 复核。将现有 _p800_bound_launch.bind 显式接至 U19 的 FP32 sigmoid。工作区 loc5 在 P800 上实际进入 13 项预打包的 launch_dense 12/12 次，普通 JIT 0 次。相同新建输出方式下，393 对配对中位数，带守卫入口较 JIT 省 7.359 µs，较同一 C 函数裸调多 1.380 µs。新地址结果正确，钩子、梯度、关闭快捷入口、形状变化、未对齐地址均拒绝。官方加 U19 没有对应胶囊，额外接同一辅助函数走 12 项常规配置。未将整条绑定路径的收益归因于打包单项，未改 F06。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 38 项继续要求四个布局证明。单输出二维稠密 FP16/FP32 包装器可在行调优决出唯一已验证启动器后绑定。官方叠加 25 项修复仍缺 _dense_launch_abi，绑定状态 12 项，按约回退。单独移植本地 F38 的导出后，四个单输出各实发 482 次并与原包装器逐位一致，双输出及包装器替换仍回退。另附与实测函数指纹相同的官方版本差分。",
+        "2026-12-13，F38 多物理输出与跨区域重复预编译。原包装器解析仅识别一处物理分配，启动器仅留五个指针槽。支持相同二维连续布局和类型的多个独立 FP16 或 FP32 输出，逐一验证指针和公开返回排列，保留唯一入口、当前流和原生回退。Torch 2.9 重载包装模块时会重新展开同一行调优器，导致四个已准备入口仅最后一个真正发射。只在已验证的多输出实例、启动器与编译结果均未改变时复用选优结果，四层恢复 4/4 实发。两次独立进程配对各 26 轮。16 个子图主机提交加速比中位数 1.442×，连续执行 1.005×。四层残差测试网络六种配置连续执行中位数 1.380×，32×64 FP16 接近持平。独立新旧进程六组输出逐位相同。该结果不代表其他模型。缺少 F38 驱动导出时保留原生包装器。",
+        "2026-12-13，MiniLM 整模覆盖复核。P800 同卡，官方 c85deb785 加既有修复与工作区驱动。原始 all-MiniLM-L6-v2 的 12 个残差归一化和 1 个池化区域均只有一个对外输出。FP16、FP32 分别完成 NanoMSMARCO 320 批、5,093 条文本、115 种形状，局部 lm512 各编译执行 3,840 次，无回退，两次共 0/7,680 多输出直接启动，无可归因的原模型加速。两种精度 NDCG@10 依次为 0.55398、0.55398，同批 A100 关 FlagGems 为 0.55398。各 1,955,712 个句向量元素对独立 P800 eager FP32 无超差。默认入口 FP32 两次独立编译未逐位一致，各自对同一参考最大绝对误差为 4.47×10⁻⁸，均未进入多输出入口。仅诊断组展平后额外保留残差，实发 12/12，同内核开关逐位相同，连续文本配对加速比分别为 1.032×、1.036×。此收益不可外推给原模型。",
+        "2026-12-13，MiniLM 三维单输出直接启动。原包装器把三维分配仅识别为共享视图的底层存储，期待三个标量，分块搜索也只给二维输入绑定赢家。对四输入、单次 Cluster 发射、单一连续 FP16/FP32 原样返回，保持三维分配，严格核对 B×S 行和 H 列、指针类型与顺序。仅在启动器和编译结果不变时保留已选分块。同卡 P800、c85deb785 加既有修复和工作区驱动。原模型 lm512 两种精度各两轮 NanoMSMARCO，首轮 3,725/3,840，预热后 3,840/3,840。115 次未命中分别对应各形状第一次原生调优。每轮各 1,955,712 个输出元素对独立 P800 eager FP32 零超差，NDCG@10 均为 0.55398。同内核 30 轮单批配对，10 句文本到 CPU 句向量 FP16、FP32 延迟分别降低 3.20%、3.63%，默认整图入口未命中，不计为默认编译提速。当前和缺少 F38 导出的旧驱动分别通过 22/22 回归，旧驱动继续使用原生包装器。FP32 独立编译三批哈希差异可由不同分块组合重现，固定分块的 11 组直接启动与原生包装器逐层逐位相同。历史实际分块未记录。",
+        "2026-12-13，完整 MiniLM 的默认 Inductor 包装器直接启动。此前只接入独立模板。内部编译器在 AOT 缓存命中时不会执行，改为在 compile_fx 返回后确认实际推理图及源码身份。保留内存分配、复用、别名、对齐回写、当前流与原生首发，只在私有作用域替换已验证的静态 Triton 调用。P800 KL3，官方 c85deb785 叠加工作区修复与 F38 驱动。固定 10×54，FP16 和 FP32 每次分别直启 23/23 和 16/16。同一图单次整批文本到 CPU 向量的 100 对延迟降幅中位数依次为 1.43%、0.71%。原始 Dynamo 单图重编译上限为 8，完整 NanoMSMARCO 有 115 种形状。两种精度的热态直启分别为 213/228 次，12/320 批、261/299 次，18/320 批。两种精度各 1,955,712 项对 P800 eager FP32 零超差，NDCG@10 均为 0.55398。全量变长语料未证明稳定端到端提速。"
       ],
-      "date": "2026-12-12",
+      "date": "2026-12-13",
       "refs": [
         {
           "label": "发射与缓存覆盖图",
@@ -8880,11 +9389,224 @@
         {
           "label": "卡 6 官方补丁显式接入",
           "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19cgAlt/data.json"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "剩余 19 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+        },
+        {
+          "label": "未导出 ABI 的绑定现场",
+          "path": "work/2026-12-12/f06-limit-audit/device19/abi38/plus_proof38.json"
+        },
+        {
+          "label": "无导出回退",
+          "path": "work/2026-12-12/f06-limit-audit/device19/f38/plus_rowwarm.json"
+        },
+        {
+          "label": "有导出实发",
+          "path": "work/2026-12-12/f06-limit-audit/device19/f38/plus_abirow.json"
+        },
+        {
+          "label": "独立交错计时",
+          "path": "work/2026-12-12/f06-limit-audit/device19/f38/plus_speedrow.json"
+        },
+        {
+          "label": "官方版本 F38 最小差分",
+          "path": "work/2026-12-12/f06-limit-audit/device19/F38-official.diff"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device19/release/changes.diff"
+        },
+        {
+          "label": "多物理输出 P800 复核报告",
+          "path": "work/2026-12-12/f06-limit-audit/multi-output/README.md"
+        },
+        {
+          "label": "多缓冲区和共享调优器补丁",
+          "path": "work/2026-12-12/f06-limit-audit/multi-output/reuse/changes.diff"
+        },
+        {
+          "label": "多输出精度与配对数据",
+          "path": "work/2026-12-12/f06-limit-audit/multi-output/summary.json"
+        },
+        {
+          "label": "逐分块和双流精度",
+          "path": "work/2026-12-12/f06-limit-audit/multi-output/validation/localdriver_accuracy.json"
+        },
+        {
+          "label": "调优器重建调用栈",
+          "path": "work/2026-12-12/f06-limit-audit/multi-output/rebuild/localdriver_rebuild.json"
+        },
+        {
+          "label": "四层实际启动与计时",
+          "path": "work/2026-12-12/f06-limit-audit/multi-output/final/localdriver_stack2.json"
+        },
+        {
+          "label": "独立进程原版",
+          "path": "work/2026-12-12/f06-limit-audit/multi-output/oldstack/localdriver_plainbefore.json"
+        },
+        {
+          "label": "独立进程修复版",
+          "path": "work/2026-12-12/f06-limit-audit/multi-output/final/localdriver_plainafter.json"
+        },
+        {
+          "label": "缺少导出时的回退",
+          "path": "work/2026-12-12/f06-limit-audit/multi-output/validation/complete_probe.json"
+        },
+        {
+          "label": "MiniLM 多输出整模实测",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-20261213/README.md"
+        },
+        {
+          "label": "MiniLM 覆盖、精度和配对计时",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-20261213/summary.json"
+        },
+        {
+          "label": "MiniLM 原模型配对回执",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-20261213/recheck/localdriver_pairlocal.json"
+        },
+        {
+          "label": "MiniLM FP16 完整检索回执",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-20261213/task/localdriver_score16.json"
+        },
+        {
+          "label": "MiniLM FP32 完整检索回执",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-20261213/task/localdriver_score32.json"
+        },
+        {
+          "label": "MiniLM 双输出正对照",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-20261213/positive/localdriver_positive.json"
+        },
+        {
+          "label": "MiniLM 三维单输出实测",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-3d-20261213/README.md"
+        },
+        {
+          "label": "三维启动差分",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-3d-20261213/release/changes.diff"
+        },
+        {
+          "label": "三维启动复核数据",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-3d-20261213/summary.json"
+        },
+        {
+          "label": "三维 FP16 冷热完整任务",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-3d-20261213/task/localdriver_score16.json"
+        },
+        {
+          "label": "三维 FP32 冷热完整任务",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-3d-20261213/task/localdriver_score32.json"
+        },
+        {
+          "label": "同内核直接启动计时",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-3d-20261213/timing/localdriver_pair.json"
+        },
+        {
+          "label": "旧驱动回退",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-3d-20261213/compat/complete_probe.json"
+        },
+        {
+          "label": "三批 FP32 分块核验",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-3d-20261213/differences/localdriver_replay.json"
+        },
+        {
+          "label": "默认整图实测",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/README.md"
+        },
+        {
+          "label": "整图差分",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/release/changes.diff"
+        },
+        {
+          "label": "整图复核数据",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/summary.json"
+        },
+        {
+          "label": "整图同核交替计时",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/paired/localdriver_bench.json"
+        },
+        {
+          "label": "FP16 完整检索",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/paired/localdriver_full16.json"
+        },
+        {
+          "label": "FP32 完整检索",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/paired/localdriver_full32.json"
+        },
+        {
+          "label": "AOT 缓存命中复验",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/cached/localdriver_repeat.json"
+        },
+        {
+          "label": "旧驱动与作用域回归",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/finalcheck/complete_pyall.json"
         }
       ],
       "related": [
-        "U33"
-      ]
+        "U33",
+        "M158",
+        "M159"
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_region_launch.py",
+        "python/triton/experimental/graph_fusion/_template_local_fusion.py",
+        "python/test/unit/runtime/test_graph_fusion_local_templates.py",
+        "python/test/unit/runtime/test_graph_fusion_resource_entry.py",
+        "python/triton/experimental/graph_fusion/_p800_bound_launch.py",
+        "python/triton/experimental/graph_fusion/_p800_generated.py",
+        "python/triton/experimental/graph_fusion/_resource_entry.c",
+        "python/test/unit/runtime/test_graph_fusion_wrapper_launch.py",
+        "python/triton/experimental/graph_fusion/_model_inductor.py",
+        "python/triton/experimental/graph_fusion/_p800_wrapper_launch.py"
+      ],
+      "status": "P800 已验证整图包装器、三维单输出和二维多输出直接启动，缺少接口时回退",
+      "baseline": "历史 v51e 对照为 e6a8799cc。本轮为 c85deb785 加 25 项修复及 M156，配工作区 XPU 驱动，另测 F38 最小差分和无导出对照。",
+      "solution": "预绑定 KL3 参数布局，逐次分配独立输出并按包装器顺序返回。对共享调优器保留已验证的多输出启动器，编译结果变化时恢复重建。三维单输出使用原三维分配，匹配展平的行数和末维宽度，复用已验证的行调优结果。整图使用 Inductor 已分配的全部物理缓冲区，按实际实参刷新指针并传递当前流。保留原生自动调优、调试和旧驱动路径。",
+      "evidence": "历史 v51e 本地对应断言通过。本次 P800 共 52 个分块组合、208 组对照、10,758,144 个多输出元素与原生包装器逐位一致，设备 eager FP32 和 CPU FP64 均无超差。有无导出的两套设备回归各 19/19。MiniLM 局部模板预热后每种精度 3,840/3,840 次直接启动，完整检索分数通过。默认 MiniLM 固定批次中全部 Triton 发射直接启动，FP16 和 FP32 完整任务均通过。变长输入的覆盖率受默认图缓存预算限制。"
+    },
+    {
+      "id": "F14",
+      "notes": [
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。F06 的固定配置走另一处编译后校验，旧版 KL3 元数据只有 arch=3 和 is_sdnn=False，合法 cluster 加法内核也会被拒绝。仅当两个新版字段均缺失且架构为 KL3 时，接受与请求一致的严格布尔标志。保留实际缓冲、错误资源、自动选择缺有效值和字段冲突检查。832 和 1536 列两种首样本在累计库均选 auto，另在日常库高偏置先校准时同样通过。"
+      ],
+      "refs": [
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "F06 候选限制、实测边界与复验范围",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/README.md"
+        },
+        {
+          "label": "旧字段误拒绝",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/premeta/plus_tracegate.json"
+        },
+        {
+          "label": "兼容后实际元数据",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/postmeta/plus_route.json"
+        },
+        {
+          "label": "新版字段对照",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/postmeta/daily_route.json"
+        },
+        {
+          "label": "调度和资源回归",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/final6/plus_policies.json"
+        }
+      ],
+      "solution": "用实际编译资源校验请求。新格式要求有效资源字段，F06 固定配置对只有布尔 is_sdnn 的旧版 KL3 兼容。",
+      "evidence": "原 v51e 回归保留。P800 在官方加修复库和日常库实测 6 次完整子图选路，24 组输出均通过。",
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_model_schedule.py",
+        "python/test/unit/runtime/test_graph_fusion_model_inductor.py"
+      ],
+      "date": "2026-12-13"
     }
   ],
   "items": [
@@ -16371,7 +17093,7 @@
     },
     {
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-01",
+      "date": "2026-12-13",
       "historical_status": "",
       "id": "M51",
       "title": "厂商高效注意力实际输出布局与Torch Meta不一致，Inductor触发stride断言",
@@ -16381,7 +17103,9 @@
       "evidence": "第二台P800卡3实测50项覆盖8种QKV布局、无掩码/因果/加性掩码、两种dtype和非方形输入；全部fake布局匹配实际输出，编译结果与原生逐位相同，恢复原注册检查通过。FP16的25项CPU-double参考通过；FP32的25项原生参考失败独立保留。Qwen3-Embedding-0.6B两种dtype整模型的stride断言均消失，FP16仍全部候选超差，FP32最终original，49.366→48.044ms不视为融合收益。",
       "baseline": "Torch2.9.0+cu129固定镜像；Meta SHA256 f08ec0133a45d6b7a6b1daea338c4d16774ac3aa2771b4bac2562e12d139c535；F06 wheel0.3.0+v51e.inductor1未改；Qwen固定revision97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3。",
       "fix_paths": [
-        "review-local/f06-all-models-20261119/candidates/sdpa-layout/sdpa_layout_compat.py"
+        "review-local/f06-all-models-20261119/candidates/sdpa-layout/sdpa_layout_compat.py",
+        "python/triton/experimental/graph_fusion/_source_precision.py",
+        "python/test/unit/runtime/test_graph_fusion_source_precision.py"
       ],
       "related": [
         "M06",
@@ -16439,7 +17163,8 @@
         "LAION ConvNeXt 的第三次原配置整模通过。16 个功能式 MHA 节点应用 M01，M51 分别命中打包签名及独立缓冲区签名。图像和文本输出各 0/7,680 项超差，最大绝对误差分别为 1.49012e-7 和 9.67085e-6。热态 eager 108.18 ms、F06 221.95 ms。",
         "FP16 入口此前未安装支持 FP16 的 efficient attention FakeTensor 规则。保留既有目标、布局与推理条件后，Qwen3-Reranker-0.6B、HIT-TMG KaLM 和 Qwen3-Embedding-0.6B 等各命中两次。原步幅断言消失，若后续 FX 子图的数值检查仍失败，整模型继续记为失败。",
         "Jina reranker v3 FP16 在 M136 修订的原分词及设备路径上叠加 M51，FakeTensor 布局修复匹配 2 次。此前 4 条注意力步幅拒绝已清除，这一轮 5 个 FX 候选全部返回并在数值容差处失败。",
-        "SigLIP2 NaFlex FP16 的原归档仅在 FP32 启用 M51。保留已经实测的 M01 池化投影，将已有的连续 Q/K/V 布局规则接入 FP16。Base 上原有 6 条步幅拒绝，SO400M 上有 5 条。两个正式补测各命中 2 次布局修复，全部候选记录中步幅拒绝均为 0。Base 的 7 个末图候选均超出数值容差。SO400M 返回全部 8 个公开输出，归一化后的文本、图像嵌入均通过，两个分数矩阵和两塔各自的隐藏态与池化输出共 6 个超差。视觉末层隐藏态的最大绝对差为 25.331955。"
+        "SigLIP2 NaFlex FP16 的原归档仅在 FP32 启用 M51。保留已经实测的 M01 池化投影，将已有的连续 Q/K/V 布局规则接入 FP16。Base 上原有 6 条步幅拒绝，SO400M 上有 5 条。两个正式补测各命中 2 次布局修复，全部候选记录中步幅拒绝均为 0。Base 的 7 个末图候选均超出数值容差。SO400M 返回全部 8 个公开输出，归一化后的文本、图像嵌入均通过，两个分数矩阵和两塔各自的隐藏态与池化输出共 6 个超差。视觉末层隐藏态的最大绝对差为 25.331955。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 53 项。区分 FlashAttention 与高效注意力。M51 的高效注意力规则沿用原实现，F06 新增具名 Q/K/V 及混合形式。浮点与布尔掩码分别测 3 种参数形式，18 次公开输出均通过，原生浮点掩码不降精度。无掩码的头宽和 scale 覆盖归 M102。"
       ],
       "refs": [
         {
@@ -16697,6 +17422,22 @@
         {
           "label": "SigLIP2 NaFlex SO400M FP16 原配置与八个公开输出",
           "path": "review-local/f06-all-models-20261119/results/50d439da604ebfde91da-float16-1796077809054315965/status.json"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "14 项续验与边界",
+          "path": "work/2026-12-12/f06-limit-audit/device14/README.md"
+        },
+        {
+          "label": "设备选择与布局对照",
+          "path": "work/2026-12-12/f06-limit-audit/device14/extra0/plus_backend.json"
+        },
+        {
+          "label": "组合保护与恢复",
+          "path": "work/2026-12-12/f06-limit-audit/device14/attfinal/plus_verifyatt.json"
         }
       ]
     },
@@ -17445,7 +18186,17 @@
         "python/triton/experimental/graph_fusion/_p800_weighted_rectified_max.py",
         "python/triton/experimental/graph_fusion/_p800_row_producers.py",
         "python/triton/experimental/graph_fusion/_scalar_projection.py",
-        "python/test/unit/runtime/test_graph_fusion_weighted_rectified_max.py"
+        "python/test/unit/runtime/test_graph_fusion_weighted_rectified_max.py",
+        "python/triton/experimental/graph_fusion/_p800_inductor_vector_rows.py",
+        "python/test/unit/runtime/test_graph_fusion_storage_proofs.py",
+        "python/triton/experimental/graph_fusion/_p800_buffer_fusion.py",
+        "python/triton/experimental/graph_fusion/_storage_layout.py",
+        "python/test/unit/runtime/test_graph_fusion_row_producers.py",
+        "python/triton/experimental/graph_fusion/_p800_strided_max.py",
+        "python/test/unit/runtime/test_graph_fusion_strided_max.py",
+        "python/triton/experimental/graph_fusion/_pointwise_candidates.py",
+        "python/test/unit/runtime/test_graph_fusion_model_candidates.py",
+        "python/test/unit/runtime/test_graph_fusion_fp16_island_selection.py"
       ],
       "refs": [
         {
@@ -18603,6 +19354,174 @@
         {
           "label": "base/M58 运行指纹",
           "path": "work/2026-12-12/official-issue-pr/runs/smoke/base/M58/receipt.json"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "57 项判定与实现边界",
+          "path": "work/2026-12-12/f06-limit-audit/device57/README.md"
+        },
+        {
+          "label": "按原始位置逐项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device57/verdict.csv"
+        },
+        {
+          "label": "原生搜索前",
+          "path": "work/2026-12-12/f06-limit-audit/device57/stock/plus_packet.json"
+        },
+        {
+          "label": "原生搜索后",
+          "path": "work/2026-12-12/f06-limit-audit/device57/replay/plus_packet.json"
+        },
+        {
+          "label": "4096 强测",
+          "path": "work/2026-12-12/f06-limit-audit/device57/force-b/plus_f4.json"
+        },
+        {
+          "label": "8192 强测",
+          "path": "work/2026-12-12/f06-limit-audit/device57/force-b/plus_f8.json"
+        },
+        {
+          "label": "默认入口前",
+          "path": "work/2026-12-12/f06-limit-audit/device57/rowsbefore/plus_rows.json"
+        },
+        {
+          "label": "分片模式遗漏",
+          "path": "work/2026-12-12/f06-limit-audit/device57/rowsafter/plus_rows.json"
+        },
+        {
+          "label": "直接编译对照",
+          "path": "work/2026-12-12/f06-limit-audit/device57/lutcheck/plus_entrysum.json"
+        },
+        {
+          "label": "分片边界",
+          "path": "work/2026-12-12/f06-limit-audit/device57/confirm/plus_matrix.json"
+        },
+        {
+          "label": "14 项续验与边界",
+          "path": "work/2026-12-12/f06-limit-audit/device14/README.md"
+        },
+        {
+          "label": "编译前后",
+          "path": "work/2026-12-12/f06-limit-audit/device14/releasecheck/plus_bools.json"
+        },
+        {
+          "label": "布尔来源与反例",
+          "path": "work/2026-12-12/f06-limit-audit/device14/releasecheck/plus_bits.json"
+        },
+        {
+          "label": "35 项与 57 项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device35/README.md"
+        },
+        {
+          "label": "原版范围与步长",
+          "path": "work/2026-12-12/f06-limit-audit/device35/layout0/plus_strides.json"
+        },
+        {
+          "label": "编译结果",
+          "path": "work/2026-12-12/f06-limit-audit/device35/last/plus_bounds.json"
+        },
+        {
+          "label": "整数边界",
+          "path": "work/2026-12-12/f06-limit-audit/device35/last/plus_intervals.json"
+        },
+        {
+          "label": "M153 和剩余 27 项实测",
+          "path": "work/2026-12-12/f06-limit-audit/device27/README.md"
+        },
+        {
+          "label": "布局改前",
+          "path": "work/2026-12-12/f06-limit-audit/device27/layout0/plus_storage.json"
+        },
+        {
+          "label": "布局改后",
+          "path": "work/2026-12-12/f06-limit-audit/device27/final/plus_storage.json"
+        },
+        {
+          "label": "短行改前",
+          "path": "work/2026-12-12/f06-limit-audit/device27/edge0/plus_row.json"
+        },
+        {
+          "label": "短行改后",
+          "path": "work/2026-12-12/f06-limit-audit/device27/final/plus_row.json"
+        },
+        {
+          "label": "逐项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device27/verdict.csv"
+        },
+        {
+          "label": "剩余 25 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device25/README.md"
+        },
+        {
+          "label": "空批次改前",
+          "path": "work/2026-12-12/f06-limit-audit/device25/front0/plus_empty.json"
+        },
+        {
+          "label": "空批次改后",
+          "path": "work/2026-12-12/f06-limit-audit/device25/final/plus_empty.json"
+        },
+        {
+          "label": "大结果值",
+          "path": "work/2026-12-12/f06-limit-audit/device25/final/plus_wide.json"
+        },
+        {
+          "label": "大结果索引与值",
+          "path": "work/2026-12-12/f06-limit-audit/device25/confirm/plus_idx.json"
+        },
+        {
+          "label": "布局改前",
+          "path": "work/2026-12-12/f06-limit-audit/device25/dense0/plus_mixcheck.json"
+        },
+        {
+          "label": "布局改后",
+          "path": "work/2026-12-12/f06-limit-audit/device25/final/plus_mixcheck.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device25/combined/changes.diff"
+        },
+        {
+          "label": "剩余 19 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+        },
+        {
+          "label": "逐点改前",
+          "path": "work/2026-12-12/f06-limit-audit/device19/calc0/plus_points.json"
+        },
+        {
+          "label": "逐点改后",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasecheck/plus_points.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device19/release/changes.diff"
+        },
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "逐点入口",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_site12.json"
+        },
+        {
+          "label": "BF16 分块",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_bfctrl.json"
+        },
+        {
+          "label": "分块计时",
+          "path": "work/2026-12-12/f06-limit-audit/device12/releasegrid/pitch_pairbf12.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device12/release/changes.diff"
+        },
+        {
+          "label": "完整组合与构建指纹",
+          "path": "work/2026-12-12/f06-limit-audit/device12/runtime-complete.json"
         }
       ],
       "related": [
@@ -18696,10 +19615,17 @@
         "2026-12-12，FP16 原精度默认搜索接回 M58，按最终读写类型和静态长度限制大分块，保留原生 Inductor。CLIP-L14 224 原 32 对图文、双塔 SDPA，wheel 3264062b58e0。仅给已有厂商 LayerNorm 路径增加大分块，视觉 QuickGELU 24 次实发由 1024 改为 32768，每核 16 改为 512，整模 278.836 降至 192.664 ms，8 个公开输出逐位不变。 默认选中三者叠加，独立 64 对交错计时 eager FP16 185.118 ms，F06 190.980 ms，0.9693×。Flickr30k 检索 0.9252，A100 关闭 FlagGems 为 0.9252，1% 和 5% 均通过。8 个输出齐全，独立 eager FP32 逐项仅 2 个通过，排除最后写回仍有 6 个超差。首轮 702 的驱动报错任务为 get_cluster_clock，原卡通过复检后从头重跑，首轮不计数。",
         "2026-12-12，Scheduler 接入时补齐 M58 并发恢复。第二线程等待编译锁时提前保存第一线程的三个临时方法，退出后重新装回。将保存与恢复放到同一把锁内，保留原生候选合法性和排序。仅实际读取可参与私有边加分，只沿已选分块的零发射视图传播共享需求。Torch 2.9.1+cpu 旧版 11 过 1 失败，修后同组 12 过，补两个入口后 14 项全过。18 项 FX 对照的索引边界选择一致。仅结构验证，未发射设备内核。",
         "2026-12-12，加权归约行核候选漏掉了全图路线已有的私有尾操作证明，预判又没有复用跨步归约的向量条件。基于 feaf3f96973d 的本地工作区，两版均含 M142。_p800_weighted_rectified_max.py 在正常 AOT 入口复用 _scalar_projection.py 的读索引与恒等证明，_model_inductor.py 记录次数，_p800_row_producers.py 隔离缓存。P800 Torch 2.9.0 和 Triton 3.6.0 两组同卡各四轮，32×40×50000 FP32 合成操作数的归约结果与同输入 eager 逐位相同，少发一个核并省去 12.8 MB 逻辑读写。延长预热组首次 5.771→5.735 s，稳态 0.5149→0.5024 ms，首组稳态基本持平。15 列重复编译 2→1，延长预热组该图首次 1.105→1.024 s。P800 143 项通过，本地 235 项通过、15 项跳过。未复测 PIXIE 整模和正式得分，未修改 FP16 或整模清单。",
-        "2026-12-12 官方 main c85deb785，P800 卡 4，M58 复测。原生编译得到 8,728 字节设备程序。本轮仅编译，未计时。旧环境性能数字未计入。待在当前 main 隔离验证搬运改动后再决定是否提 PR。"
+        "2026-12-12 官方 main c85deb785，P800 卡 4，M58 复测。原生编译得到 8,728 字节设备程序。本轮仅编译，未计时。旧环境性能数字未计入。待在当前 main 隔离验证搬运改动后再决定是否提 PR。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 17、25 项。FP16 广播进入分块搜索的下限改为 4096，尾部掩码仍按 8192 生成。实测 5 个规模新增配置，独立强制 15 组分块共 75 次逐位一致。具名 input 修改后还发现共享入口读取空 args，以及分片模式 9 缺失模板调用。三层补齐后直接 torch.compile 的 6 对位置和具名调用共 48 次输出均在 CPU FP64 对照容差内，逐对相同。原有配置、类型与资源边界保留。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 51 项。缺失的 helper 和发射器仍拒绝。已有发射式对私有比较结果可证明与真、异或假两类布尔恒等式。4 种新增写法各 3 次编译调用逐位一致，90 组算子级改写对比通过。既有 OR 行为保留。非规范原始字节导致的原生与 Inductor 差异另记 M151，反向广播另记 SDK10。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 21 项。将静态 Int64 范围沿 arange、视图、切片、转置与取负传播，7 个原先无法消除的选择表达式各 3 次逐位一致。另测正负步长及超过 2 的 53 次方的整数。值域未知、谓词跨界、溢出及改写会改变步长的情况保留原表达式。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 56 项仅放宽同一非源 FX 节点重复传入，保留追踪身份及缓存区分。两种尺寸通过，不同视图、源重复和布局依赖仍拒绝。第 41 项补齐短行 Softmax 上游乘加绑定，1/20→16/20，48 次计算通过，保留第 40 项正尺寸和原独占条件。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 40 项对合法空批次直接产生新空张量，4 组不再调用 Softmax，原始启动器仍拒绝空任务。第 43 项对连续三维 FP32 沿中轴归约仅解除总输出数的 32 位限制，保留单维上限。真实 262145×2×8192 输入的 amax、argmax、max 四份结果各 2,147,491,840 个元素，全量校验通过。第 55 项只对可指定步幅的新存储和唯一显式连续复制直写，5 组 15 次输出逐位一致。普通不透明读者仍不推断布局，见 M155。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 45 项保留用户明确指定的 generated 路线。逐点原生路线补齐 multiply、具名参数、alpha 和 out=None，支持由 4/15 增至 14/15。新增 10 例的 30 次输出逐位匹配，实际 out 写入拒绝。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项修复与 M156。分块计时用首轮同条件对照，完整重链接再核实候选与正确性。FP16 逐点调用的别名补齐后，从 1/13 到 13/13 进入对应调度。纯 BF16 广播在保留 stock 配置的同时加入 4096 和 8192。4 个正例开启、3 个负例不改。交错计时 96×256 从 32.02 降到 29.34 微秒，33×129 基本持平。未放宽归约和关闭策略，未改变整模评分。"
       ],
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-12",
+      "date": "2026-12-13",
       "historical_status": "",
       "production_schedule_validation": {
         "package": "0.3.36+v51e.inductor37",
@@ -25816,7 +26742,7 @@
       "id": "M64",
       "title": "混合精度融合需按内部算术划区，并将边界转换并入可支持的核",
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-11",
+      "date": "2026-12-13",
       "historical_status": "",
       "component": "F06 reviewed FP32 compute regions",
       "status": "通用路径按内部算术保留原精度候选。对同配置未舍入 eager FP32，FP16 的 atol=rtol=0.003，FP32 的 atol=rtol=0.0003。224 版 CLIP-L14 历史 .col2 整块升精度候选 8/8 通过。本次 .arith4 默认搜索完成，全部公开输出通过的候选为 0。 本次已接回厂商 FP16 Linear，224 版 24 个视觉下投影实发模式 37，厂商路径 2/8 个公开输出通过。",
@@ -25864,7 +26790,16 @@
         "python/triton/experimental/graph_fusion/_p800_arithmetic_runtime.py",
         "python/triton/experimental/graph_fusion/_arithmetic_boundaries.py",
         "python/triton/experimental/graph_fusion/_inference.py",
-        "python/triton/experimental/graph_fusion/_whole_model_selection.py"
+        "python/triton/experimental/graph_fusion/_whole_model_selection.py",
+        "python/triton/experimental/graph_fusion/_p800_guard_combinations.py",
+        "python/triton/experimental/graph_fusion/_p800_fp32_region.py",
+        "python/triton/experimental/graph_fusion/_resource_autotune.py",
+        "python/triton/experimental/graph_fusion/_resource_fx.py",
+        "python/triton/experimental/graph_fusion/_p800_shared_fp32.py",
+        "python/test/unit/runtime/test_graph_fusion_fp16_island_boundaries.py",
+        "python/test/unit/runtime/test_graph_fusion_model_inductor.py",
+        "python/test/unit/runtime/test_graph_fusion_p800.py",
+        "python/test/unit/runtime/test_graph_fusion_fp16_island_selection.py"
       ],
       "related": [
         "M06",
@@ -26070,7 +27005,13 @@
         "2026-12-11，224 版 CLIP-L14 原批 32 对图文、双塔 SDPA、linmode2 在 P800 卡 6 排查舍入次数与位置。仅在 FP32 整图舍入卷积输入像素，8 个公开输出有 2,511,427/10,422,272 项超差，原值连续再舍入一次，8 个输出逐位相同。只在 36 个编码块出口舍入有 397,679 项超差。在 F06 厂商 FP16 Linear 路径上，固定 P800 FP32 patch 卷积和 FP16 输出舍入，保留原像素可使超差数由 3,265,861 降至 1,667,905。对齐两塔首块及其上游的五个 eager 舍入点后，残差后 LayerNorm 对 eager FP16 的视觉 8 项降至 0、文本 863 项降至 2，整模对独立 eager FP32 由 3,330,737 变为 3,372,650。全部变体用于整模张量归因，任务得分沿用原记录。",
         "2026-12-11，在 P800 原卡 6 对 224 版 CLIP-L14 原 32 对图文、双塔 SDPA 按最终 FP16 写回前的值核对。历史 .col2 的 39 区方案全部 10,422,272 个前值的舍入区间都在相应容差内，真实 final_cast 入口的视觉末层隐状态与源 eager FP32 逐位相等。当前 .linmode2 的厂商 Linear 候选有 7 个输出来自 FP32 算术及其视图或索引，其中 5 个在写回前超差，合计 78,845 项，写回后 79,057 项。视觉末层原指令直接做 FP16 加法，另列同操作数 FP32 重放的 3,250,187 项。任务分数沿用既有正式回执。",
         "2026-12-11，历史 .col2 在 152.136.33.169 卡 6、当前 .linmode2 在 81.70.153.29 卡 4 按相同修订、32 对图文及两塔 SDPA 重核，全部公开输出和独立 FP32 参考分别复现已有哈希。当前全部 10,422,272 个公开输出的最终舍入与独立最近偶数参考一致，视觉末层的原生 half 加法沿用同操作数 FP32 重放并单列。真实 FP32 前值的 7 个输出仍有 78,845 项超差，历史 39/44 区域方案 8/8 通过。M67 和 F39 源码与旧 wheel 相同，后续沿上游计算和混合精度边界排查。当前首次诊断因 final_cast 注册模块未导入中断，补齐诊断后独立运行完成。",
-        "2026-12-11，补核历史 CLIP 的版本与准入口径。v54/v59 的 336 版按同原始 FP32 参考上的三指标不劣于 FP16 eager，通过后结果逐位等于 FP16 eager；224 版 .col2 的 39/44 区域方案另有逐元素 FP32 通过回执。当前 wheel 仍含 ordered_moments 及 v59 延续模板，本次被诊断的厂商 FP16 Linear 路径实际首视觉核使用 Welford，未执行该有序模板。旧局部入口的 emulate_precision_casts 和 M67 的显式转换保护覆盖对象分别记录。此次为历史补丁和原回执复核。"
+        "2026-12-11，补核历史 CLIP 的版本与准入口径。v54/v59 的 336 版按同原始 FP32 参考上的三指标不劣于 FP16 eager，通过后结果逐位等于 FP16 eager；224 版 .col2 的 39/44 区域方案另有逐元素 FP32 通过回执。当前 wheel 仍含 ordered_moments 及 v59 延续模板，本次被诊断的厂商 FP16 Linear 路径实际首视觉核使用 Welford，未执行该有序模板。旧局部入口的 emulate_precision_casts 和 M67 的显式转换保护覆盖对象分别记录。此次为历史补丁和原回执复核。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 3、31、46 项。只穿透无复制和布局变化的冗余同型转换。仅在 FP16 厂商 LayerNorm 中允许完整静态禁用的 CUDA autocast。64、832 列各 4 次与 eager 逐位一致，启用 autocast 保持原路径。GELU 的 ATen 重载包和已有重载共用参数校验。公开 BF16 中间加法时保留舍入及返回别名。8 组绑定实现共 32 次数值检查通过，含审查过的单输出舍入和多输出设备对照。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 5、7、26、53 项。乘法别名复用原有 M06 证明。低精度连续切片仅对地址偏移按 16 字节对齐的加偏置 ReLU 开放。11 处乘法候选和 18 组切片分别执行 44、72 次，写回前与同输入设备 FP32 参考逐位一致，公开结果与观测版本逐位一致。具名 Linear 与注意力按参数角色绑定。全 FP32、真实写出、非连续和异型保护不变，仍需整模选优与验收。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 11、12、15 项。在 LayerNorm、Softmax 和半精度算术区里，新增的 24 组候选各跑 3 份输入，设备 FP32 和 CPU FP64 诊断均无超差。算术区逐位验证最终半精度舍入。未放宽精度阈值。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。默认静态 FP16 强开在抵消输入超差 11,296 项，原配置复测相同。矩阵乘积 16.00390625 先舍入至 16 后加 −16 得零，与 eager FP16 一致。FP32 保留到 ReLU 后再转半精度的 21 组均在阈值内。保留静态中间舍入约定和精度门槛，默认精度回到普通 Inductor。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 14 项直接放宽 FP16 限定，只允许两个 FP32 算术节点之间的一次私有 BF16 往返进入 fp32_reference 数值候选。第 4 项为已有 FP32 算术补齐取负。17 组图中提名从 1 组增至 9 组，7 例真实精度后端选中，按相同操作数的 FP32 和 CPU FP64 对照通过。保留实际 BF16 算术、公开舍入、拷贝、视图及原地写限制。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项修复和 M156。区域间精度转换补齐默认标志的位置写法、具名 self 和 preserve_format。12 组由 3 组增至 9 组，新增 6 组均以三份输入核对。copy、异步和整型转换保留。实际整数求和与先按浮点求和再转整型共 32/32 个差异，CPU 验证整数语义正确。"
       ],
       "refs": [
         {
@@ -29168,6 +30109,130 @@
         {
           "label": "历史 CLIP 舍入、计算顺序及验收口径核对",
           "path": "work/2026-12-11/clip-first-fp16/rounding/history-verification.json"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "57 项判定与实现边界",
+          "path": "work/2026-12-12/f06-limit-audit/device57/README.md"
+        },
+        {
+          "label": "按原始位置逐项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device57/verdict.csv"
+        },
+        {
+          "label": "同型转换与显式复制",
+          "path": "work/2026-12-12/f06-limit-audit/device57/replay/plus_more.json"
+        },
+        {
+          "label": "真实 Dynamo 图",
+          "path": "work/2026-12-12/f06-limit-audit/device57/confirm/plus_castcheck.json"
+        },
+        {
+          "label": "旧重载包",
+          "path": "work/2026-12-12/f06-limit-audit/device57/dispatch0/plus_gelupair.json"
+        },
+        {
+          "label": "GELU 输出与精度",
+          "path": "work/2026-12-12/f06-limit-audit/device57/rounding/plus_roundedgelu.json"
+        },
+        {
+          "label": "尾行和返回结构",
+          "path": "work/2026-12-12/f06-limit-audit/device57/rounding/plus_gelutest.json"
+        },
+        {
+          "label": "14 项续验与边界",
+          "path": "work/2026-12-12/f06-limit-audit/device14/README.md"
+        },
+        {
+          "label": "乘法写回前验证",
+          "path": "work/2026-12-12/f06-limit-audit/device14/rounding/plus_beforewrite.json"
+        },
+        {
+          "label": "对齐切片及拒绝组",
+          "path": "work/2026-12-12/f06-limit-audit/device14/recheck/plus_slices.json"
+        },
+        {
+          "label": "切片写回前实测",
+          "path": "work/2026-12-12/f06-limit-audit/device14/widecheck/plus_wideslices.json"
+        },
+        {
+          "label": "源码和回执校验",
+          "path": "work/2026-12-12/f06-limit-audit/device14/evidence.json"
+        },
+        {
+          "label": "35 项与 57 项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device35/README.md"
+        },
+        {
+          "label": "候选和随机序列对照",
+          "path": "work/2026-12-12/f06-limit-audit/device35/end0/plus_replayf.json"
+        },
+        {
+          "label": "复放修订版",
+          "path": "work/2026-12-12/f06-limit-audit/device35/end1/plus_replayf.json"
+        },
+        {
+          "label": "M153 和剩余 27 项实测",
+          "path": "work/2026-12-12/f06-limit-audit/device27/README.md"
+        },
+        {
+          "label": "压力输入",
+          "path": "work/2026-12-12/f06-limit-audit/device27/pressure/plus_stress.json"
+        },
+        {
+          "label": "同配置复测与中间值",
+          "path": "work/2026-12-12/f06-limit-audit/device27/cancel/plus_cancel.json"
+        },
+        {
+          "label": "公开入口",
+          "path": "work/2026-12-12/f06-limit-audit/device27/final/plus_public.json"
+        },
+        {
+          "label": "剩余 19 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+        },
+        {
+          "label": "原始精度候选",
+          "path": "work/2026-12-12/f06-limit-audit/device19/calc0/plus_isles.json"
+        },
+        {
+          "label": "新精度候选",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasegrid/plus_isles.json"
+        },
+        {
+          "label": "后端实际选中",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasecheck/plus_islepublic.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device19/release/changes.diff"
+        },
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "原始入口",
+          "path": "work/2026-12-12/f06-limit-audit/device12/scope0/plus_site12.json"
+        },
+        {
+          "label": "实测区域",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_site12.json"
+        },
+        {
+          "label": "整数对照",
+          "path": "work/2026-12-12/f06-limit-audit/device12/releasegrid/pitch_ctrl.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device12/release/changes.diff"
+        },
+        {
+          "label": "完整组合与构建指纹",
+          "path": "work/2026-12-12/f06-limit-audit/device12/runtime-complete.json"
         }
       ],
       "layer_precision_audit": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/layer-precision-20261121/summary.json",
@@ -442338,7 +443403,7 @@
       "id": "M67",
       "title": "显式FP32→FP16/BF16→FP32的中间舍入在Inductor计算类型提升时丢失",
       "group": "本地 F06 与集成",
-      "date": "2026-12-11",
+      "date": "2026-12-13",
       "historical_status": "新定位；不同于F24的LLVM BF16问题",
       "component": "F06 precision-preserving make_fx → Inductor lowering",
       "status": "本地正式修复并通过P800转换边界与模板复测；CLIP归约差异另列M64",
@@ -442366,7 +443431,9 @@
         "2026-12-10，BGE-M3 FP16 投影加偏置后进入 GELU。每张图从真实矩阵乘结果及其偏置取 131,072 项，保持同一 P800 FP32 GELU 实现，去掉加偏置后的 FP16 舍入，最终 FP16 分别改变 71,667 和 57,369 项。残差的实际向量指令已经在两次 FP32 加法后只做一次 FP16 写回。固定二值掩码准备已验证可省中间窄化，设备正零与 −65504 的位型逐项一致。",
         "2026-12-10，跨引擎投影保留矩阵乘写回 FP16 和偏置加写回 FP16 两个原有舍入点，残差内核仍执行原两次 FP32 加和一次写回舍入。设备边界用例在三种长度中分别含 192、196、513 个可区分额外舍入的值。BGE-M3 FP16 固定输出与前一正式包逐位一致，对独立 P800 eager FP32 最大绝对差 0.000506938。上投影到 GELU、残差到 LayerNorm 两个边界仍有物化，保留原舍入的单核融合收益待实测。",
         "2026-12-11，CLIP-L14 224、linmode2、原 32 对图文、两塔 SDPA。在 P800 上对同一真实像素入口比较显式舍入、仅 FP16 写回舍入、对同一数值连续舍入。三组各自实发同一 c4bfef066b24 镜像，TTIR 仅一条向 FP16 的 truncf，机器码两条 float2hfloat.rn 分别写相邻像素，整模 8 个输出逐位相同。融合残差对厂商 eager FP16 的差异另见 M64 的五个隐式舍入点实测。",
-        "2026-12-11，补核当前 CLIP 原像素转换镜像 c4bfef066b24。4,816,896 个实际像素及同网格铺满的 253,970 个边界值全部符合独立最近偶数参考，含 63,488 个精确中点，128 个保护元素正确。TTIR 一次 FP16 窄化、两条 float2hfloat.rn 各处理一个相邻元素。历史与当前 wheel 的 _explicit_rounding.py 逐字节相同。两个 wheel 的厂商 final_cast 也均通过边界集，实发同一 a56e6754e6fe 镜像。"
+        "2026-12-11，补核当前 CLIP 原像素转换镜像 c4bfef066b24。4,816,896 个实际像素及同网格铺满的 253,970 个边界值全部符合独立最近偶数参考，含 63,488 个精确中点，128 个保护元素正确。TTIR 一次 FP16 窄化、两条 float2hfloat.rn 各处理一个相邻元素。历史与当前 wheel 的 _explicit_rounding.py 逐字节相同。两个 wheel 的厂商 final_cast 也均通过边界集，实发同一 a56e6754e6fe 镜像。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 2 项保留占位符和可变 out 检查，补齐 torch._cast_Half 及 ATen 同名接口。4 种入口在 FX 与编译对照中共 65,536 项差异归零，7/7 正反检查通过。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项修复和 M156。补齐 tensor、as_tensor、asarray 和 new_tensor 的实际数据操作数，允许私有新建目的地的 _to_copy.out 在只跟 float 拓宽时插入舍入保护。9 组写法、每种 3 份输入，6 组共 53,248 个差异归零。接收者与数据源不同时也正确。外部写入、共享目的或直接返回仍保留原语义。"
       ],
       "refs": [
         {
@@ -442432,6 +443499,50 @@
         {
           "label": "CLIP 双版本实际舍入规则及全部输出验证",
           "path": "work/2026-12-11/clip-first-fp16/rounding/method-verification.json"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "剩余 19 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+        },
+        {
+          "label": "旧入口舍入反例",
+          "path": "work/2026-12-12/f06-limit-audit/device19/cast0/plus_rounding.json"
+        },
+        {
+          "label": "恢复舍入",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasecheck/plus_rounding.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device19/release/changes.diff"
+        },
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "改前",
+          "path": "work/2026-12-12/f06-limit-audit/device12/edge/plus_scalar12.json"
+        },
+        {
+          "label": "舍入复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_scalar12.json"
+        },
+        {
+          "label": "共享及外部输出",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_fresh12.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device12/release/changes.diff"
+        },
+        {
+          "label": "完整组合与构建指纹",
+          "path": "work/2026-12-12/f06-limit-audit/device12/runtime-complete.json"
         }
       ]
     },
@@ -447572,11 +448683,14 @@
       "title": "AltCLIP 的 P800 原生 FlashAttention 输出步幅与 Torch Meta 不一致",
       "group": "全清单测试与环境兼容",
       "component": "P800 aten._scaled_dot_product_flash_attention / Torch FakeTensor / Inductor",
-      "date": "2026-11-30",
+      "date": "2026-12-13",
       "status": "P800 上 26 组返回步幅通过，Japanese CLIP 整模型通过，LanguageBind 仍有四个公开输出超差",
       "baseline": "BAAI/AltCLIP FP32，XRE 5.41.0.0，F06 0.3.81+v51e.inductor64。",
       "historical_status": "",
-      "fix_paths": [],
+      "fix_paths": [
+        "review-local/f06-all-models-20261119/sdpa_layout_compat.py",
+        "python/triton/experimental/graph_fusion/_source_precision.py"
+      ],
       "notes": [
         "AltCLIP FP32 的连续 Q/K/V 形状均为 [1,160,257,64]。第 4004 行调用 aten._scaled_dot_product_flash_attention，返回第一个张量后，第 4008 行的校验读到头维及序列维步幅为 64 和 10240，而包装器要求 16448 和 64。安装环境的 FakeTensor 已在无设备初始化时独立重现包装器预期。",
         "M51 处理 aten._scaled_dot_product_efficient_attention；本条调用独立的 FlashAttention 重载。上游专用 Meta 函数与该设备返回值的步幅不一致。",
@@ -447590,7 +448704,8 @@
         "Jina-CLIP v2 两种原精度均已越过文本参考加载。视觉图调用 xformers_flash.flash_fwd，原先的 ATen FakeTensor 注册未覆盖此命名空间。厂商 Fake 使用 empty_like(query)，预测序列和头步幅 [64,83008]；实际原输入上返回 [1024,64]。原配置没有得到合格公开输出。",
         "Jina-CLIP v2 在 FP32 原输入上实测视觉 attention 24 次。设备结果与 logsumexp 均为连续张量，第三项为 None。根据实际设备返回修正 xFormers 自定义算子的 Fake 契约后，原 wheel 整模通过。图像、文本嵌入和两组 logits 共 67,584 项均通过，最大绝对差 1.3232231e-5。eager 1,186.34 ms、F06 9,803.84 ms，性能仍退化。",
         "Jina-CLIP v2 原 FP16 的原生视觉输入为 FP16，首次修正后普通精度生成图预期连续输出。提升为 FP32 的两条候选依然沿用 Q 的步幅。对照相同原输入的 FP32 运行，两种 dtype 均返回连续主输出、FP32 LSE 和空的第三项。已将发布者按 Q 的 dtype 分配主输出这一契约用于同形状的精度提升候选。",
-        "Jina-CLIP v2 FP16 的整模对照再次实测原生视觉 flash_fwd 24 次。普通分支及提升为 FP32 的分支均获得正确的连续输出布局。修复 Welford 和变长文本注意力的候选校验后，四个公开张量实际返回，文本嵌入通过，其余三项的非有限值分布与独立 FP32 不一致。"
+        "Jina-CLIP v2 FP16 的整模对照再次实测原生视觉 flash_fwd 24 次。普通分支及提升为 FP32 的分支均获得正确的连续输出布局。修复 Welford 和变长文本注意力的候选校验后，四个公开张量实际返回，文本嵌入通过，其余三项的非有限值分布与独立 FP32 不一致。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 53 项。模型测试器原来漏掉头宽 32，并且只认 None、0.125、1 三种 scale，未覆盖头宽 32、80 被显式化的默认缩放。补两种默认值表达，仍检查厂商版本与文件指纹、静态布局、梯度、因果、dropout 和调试选项。144 组头宽 32 和 288 组默认缩放输出元数据均一致。与 M51 同时启用时 15 组完整编译共 45 次均通过，并恢复作用域。未全局安装回调。"
       ],
       "related": [
         "M51",
@@ -447658,6 +448773,30 @@
         {
           "label": "六个原配置、独立 FP32 及逐输出整模回执",
           "path": "work/2026-12-01/fp16-failures/allocation-formal-results.json"
+        },
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "14 项续验与边界",
+          "path": "work/2026-12-12/f06-limit-audit/device14/README.md"
+        },
+        {
+          "label": "只加宽度仍有 6 组失败",
+          "path": "work/2026-12-12/f06-limit-audit/device14/sd2/plus_dual.json"
+        },
+        {
+          "label": "头宽 32 布局",
+          "path": "work/2026-12-12/f06-limit-audit/device14/sd2/plus_matrix.json"
+        },
+        {
+          "label": "默认 scale 与三项反例",
+          "path": "work/2026-12-12/f06-limit-audit/device14/attfinal/plus_verifyflash.json"
+        },
+        {
+          "label": "完整编译",
+          "path": "work/2026-12-12/f06-limit-audit/device14/attfinal/plus_verifyatt.json"
         }
       ]
     },
@@ -449722,14 +450861,15 @@
       "title": "未掩码投影与带行间填充的输入被合并为错误的连续 DMA",
       "group": "FlagTree 源码",
       "component": "P800 GM2LM 地址分析及 LLVM 降层",
-      "date": "2026-11-29",
+      "date": "2026-12-13",
       "status": "通用修正已通过两组设备回归、原 RMS/RoPE 的 23,986,176 个中间值，以及 Eximius FP32 整模型的 65,536 个最终值。",
       "baseline": "routes1 批次 Eximius FP32 首个驱动故障镜像 triton_unk__37，XBLOCK=32768，4 warps，1 stage。",
       "historical_status": "入队时为设备访存错误。应用在后一内核 triton_red__38 校准同步时收到异常。",
       "fix_paths": [
         "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
         "third_party/xpu/python/test/unit/language/test_dma_strided_dense_view.py:test_unmasked_projected_row_addresses",
-        "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
+        "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+        "third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py"
       ],
       "solution": "将未掩码、带投影连续提示或未知行距的 GM2LM 连接到已有的实际地址验证路径。连续包只有在各 lane 的 GM 和 LM 地址满足连续条件时合并，否则从各 lane 的实际地址读取。",
       "evidence": "逐一枚举原运行 374,784 个 64-lane 包。角度输入有 32 包越界，带填充的 RMS 平方和有 96 包越界。同 TTIR 的 M128 复编仍生成相同机器码。新编译库在两处 256 B DMA 前分别生成 63 项相邻地址比较，mixedbread 池化镜像仍与其已通过的配置一致。",
@@ -449740,7 +450880,8 @@
         "按修正后的 LLVM IR 逐一核对 6 路输入或输出数据传输，每路 23,986,176 项均符合原计算的全局地址。",
         "原输入复测，第一版修正生成的机器码仍有同名设备任务出现 reason[4]，进程退出码 1。",
         "第二版修正已在 P800 上实际发射原 XBLOCK=32768、4 warps、1 stage 的 RMS/RoPE 内核，实发镜像逐字节匹配独立编译。对原运行数据的 23,986,176 个中间值逐项重算，超差 0；最大绝对误差 5.73e-6 以内。",
-        "原 FP32 检查点、64 条原输入及原图运行参数在 P800 通过整模型输出核验，embedding [64,1024] 的 65,536 个值全部通过，最大绝对差 0.0002017552。4 种矩阵乘形状复用原归档赢家，RMS/RoPE 采用原故障配置。"
+        "原 FP32 检查点、64 条原输入及原图运行参数在 P800 通过整模型输出核验，embedding [64,1024] 的 65,536 个值全部通过，最大绝对差 0.0002017552。4 种矩阵乘形状复用原归档赢家，RMS/RoPE 采用原故障配置。",
+        "2026-12-13，P800 KL3，官方 c85deb785、25 项修复组合与工作区 XPU 实现交叉验证。工作区原 XPU 库通过跨行读取与查表 40/40、原始图 18/18、三种精度 120/120。隔离撤去 M129 的未知行距分支，12 个无掩码用例恢复 6,044 个错值。47 列原始图经精确掩码路径，撤去该分支后仍通过，不能单凭原始图判断 M129 是否有效。"
       ],
       "related": [
         "M118",
@@ -449790,6 +450931,30 @@
         {
           "label": "P800 修正后原配置整模型验收",
           "path": "work/2026-11-29/f06-749-routes1/failure-retests/eximius-projected-local/status.json"
+        },
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "本地回归",
+          "path": "work/2026-12-12/f06-limit-audit/device12/origextra/legacy_pytestpitch.json"
+        },
+        {
+          "label": "撤去单一条件",
+          "path": "work/2026-12-12/f06-limit-audit/device12/M129-negative-control.diff"
+        },
+        {
+          "label": "反向验证",
+          "path": "work/2026-12-12/f06-limit-audit/device12/ablate/minus_verify156.json"
+        },
+        {
+          "label": "原图掩码路径",
+          "path": "work/2026-12-12/f06-limit-audit/device12/readpath/probe_path156.json"
+        },
+        {
+          "label": "编译分支记录",
+          "path": "work/2026-12-12/f06-limit-audit/device12/evidence.json"
         }
       ]
     },
@@ -450760,7 +451925,7 @@
       "solution": "保留专用模板相关的 FX 搜索，普通逐点交由 Inductor。仅在原生主分相同且存在真实独占读边时提高优先级。允许无副作用的线性尾处理和 clamp_min 参与方案回放，维持原有跨流约束。",
       "evidence": "2026-12-12，P800 Torch 2.9.0 与 Triton 3.6.0，源码 bf92cb9200c6、9b73c4be508e。MiniLM 同卡四轮输出逐位一致，最大绝对误差 4.47e-8。新版四个提案去重后两种进入计时，仍选 fused/single。稳态每批 2.0205 ms 到 2.0090 ms，首次调用 16.87 s 到 20.41 s。",
       "group": "本地 F06 与集成",
-      "date": "2026-12-12",
+      "date": "2026-12-13",
       "historical_status": "",
       "related": [
         "M01",
@@ -450772,12 +451937,20 @@
         "2026-12-12，M143 核对 MiniLM 的未知模板事件。原生调度不允许这些配对。只改判定顺序后 1.9449 ms 到 1.9460 ms，另行打开已有标准 GELU 合并后 1.8062 ms。非正式任务评测。",
         "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。注意力入口用 72 张 FX 图核实。只改单处不能恢复 257 至 768 的已测候选。前端可见性与行识别同改，auto/global 均能提案，仍需独立放开代码生成。实际选择的 7 个宽度各测 8 类输入，行概率与后续乘 V 和保护位均通过。",
         "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。对合并补丁、先前限制与专用模板的累计复测已附表。保留原生合法性判定，按幅度、类型、输入预算与内核验证结果决定试放宽。",
-        "2026-12-12，P800 KL3，Torch 2.9.0，Triton 3.6.0，官方 c85deb785 加 25 项修复，日常包 c9b00af6229c 交叉对照。关联 M145。前端、行匹配与代码生成同步放宽 256 列上限，重复掩码按不同 FX 输入核算。普通逐点与原生调度合法性保持不变。前次 128 处关闭后回归失败，余下 514 处已做两轮 CPU 隔离对照，含运行时模拟对象，不能由此认定都无法放宽。"
+        "2026-12-12，P800 KL3，Torch 2.9.0，Triton 3.6.0，官方 c85deb785 加 25 项修复，日常包 c9b00af6229c 交叉对照。关联 M145。前端、行匹配与代码生成同步放宽 256 列上限，重复掩码按不同 FX 输入核算。普通逐点与原生调度合法性保持不变。前次 128 处关闭后回归失败，余下 514 处已做两轮 CPU 隔离对照，含运行时模拟对象，不能由此认定都无法放宽。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。在最终源码重放 643 个直接提前返回点，144 个需要连续放宽或细分返回值的位置追加 460 个双重复验样本。38 个改变返回，41 个模拟异常，8 个仅在 False 与 None 间变化，57 个仍未见差异。该清单不能覆盖所有运行时约束。更新旧候选测试以走默认六类和显式原生路径、propose、deferred 与 schedule_scope，保留不合法路径不计时和失败恢复。CPU 297 项、P800 25 项通过。未改变 MiniLM 既有结论。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 11、12、15 项共用的复放检查漏掉确定性 Dropout。仅绑定 F.dropout、torch.dropout、aten.dropout.default 的合法静态参数，允许关停训练或 p 为 0、1 的非原地调用。P800 上 8 种原本漏识的写法分别通过 3 条路径，共新增 24 组。保持原算子执行，未将 p=1 替换为恒等。活动随机调用、原地写入仍被拒绝。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项修复和 M156。内置 Tensor 的 __neg__、__abs__、__mul__、__add__、__sub__、__truediv__ 曾因名字末尾下划线被当成写操作。核实接收者、操作数、参数数量后 6 种均进入回放与调度。__iadd__ 和 add_ 保留拒绝。"
       ],
       "fix_paths": [
         "python/triton/experimental/graph_fusion/_p800_global_fusion.py",
         "python/triton/experimental/graph_fusion/_engine_runtime.py",
-        "python/test/unit/runtime/test_graph_fusion_scheduler_candidates.py"
+        "python/test/unit/runtime/test_graph_fusion_scheduler_candidates.py",
+        "python/test/unit/runtime/test_graph_fusion_model_inductor.py",
+        "python/triton/experimental/graph_fusion/_p800_guard_combinations.py",
+        "python/triton/experimental/graph_fusion/_inference.py",
+        "python/triton/experimental/graph_fusion/_model_inductor.py",
+        "python/test/unit/runtime/test_graph_fusion_fp16_island_selection.py"
       ],
       "refs": [
         {
@@ -450839,6 +452012,62 @@
         {
           "label": "历史判断分项",
           "path": "work/2026-12-12/f06-limit-audit/continuation/guards.json"
+        },
+        {
+          "label": "F06 候选限制、实测边界与复验范围",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/README.md"
+        },
+        {
+          "label": "最终 643 项逐项证据",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/v6/guards.csv"
+        },
+        {
+          "label": "连续放开 144 项",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/v6/deep.csv"
+        },
+        {
+          "label": "57 项待验证",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/pending.csv"
+        },
+        {
+          "label": "仅更新老化测试",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/v6/tests.diff"
+        },
+        {
+          "label": "工作区全量定向回归",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/workspace-extended.log.zst"
+        },
+        {
+          "label": "35 项与 57 项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device35/README.md"
+        },
+        {
+          "label": "候选和随机序列对照",
+          "path": "work/2026-12-12/f06-limit-audit/device35/end0/plus_replayf.json"
+        },
+        {
+          "label": "复放修订版",
+          "path": "work/2026-12-12/f06-limit-audit/device35/end1/plus_replayf.json"
+        },
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "原生与写入控制",
+          "path": "work/2026-12-12/f06-limit-audit/device12/releasegrid/pitch_ctrl.json"
+        },
+        {
+          "label": "设备实算",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_site12.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device12/release/changes.diff"
+        },
+        {
+          "label": "完整组合与构建指纹",
+          "path": "work/2026-12-12/f06-limit-audit/device12/runtime-complete.json"
         }
       ]
     },
@@ -450851,7 +452080,7 @@
       "solution": "先执行 Scheduler.can_fuse。对原生认可的候选检查数据流，允许静态 FP32 矩阵的单次常数缩放，可带前置行偏置。保留未融合方案与数值验收。",
       "evidence": "2026-12-12，Torch 2.9.0、Triton 3.6.0、P800 KL3，源码 d35ad3b412b6。两种带偏置矩阵的 Scheduler 结果均由两个独立节点变为一个融合节点，四组输入均未超差。MiniLM 上原生拒绝了 192 次模板对与 8 次归约对。49 项目标设备回归通过。",
       "group": "本地 F06 与集成",
-      "date": "2026-12-12",
+      "date": "2026-12-13",
       "historical_status": "",
       "related": [
         "M03",
@@ -450864,7 +452093,8 @@
         "独立前向对照，带行偏置的 512 × 768 × 512 与 770 × 3072 × 768 分别下降 15.70% 和 26.86%。额外的无偏置 512 立方测试两版均未完成。新版在 multi.choice_timings 的未融合矩阵基准同步超时，归因仍待确认。改用 768 列，新版无偏置负系数输出与 eager 一致，旧版在计时同步超时。",
         "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。静态矩阵模板直接发射时，15 组尺寸与 7 组地址或输入类型对照通过，含小于 512 的尺寸。FP32 累加和输出，不代表原生调度必定可融合。256×256 分块下全 K=1024、2048 均超出 L1D，K=1152、1536 分段可通过。非线性表达式分别记录编译失败、特殊值偏差和正负零。",
         "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。补做 22 个全 K 配置。固定 M=512、N=768，K=512 的 7 组全过，1024 通过 5/7，2048 仅 64×64、1 阶段通过，4096 的 64×64 超限。原 K≤1024 作为额外全 K 调优的入口偏严，但不可对所有 tile 放开。",
-        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。同一批矩阵变体在官方版与两种累计版上的编译、数值和零符号分类一致。对已证实的窗口按分块准入，不能用新增候选个数代替整模型收益。"
+        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。同一批矩阵变体在官方版与两种累计版上的编译、数值和零符号分类一致。对已证实的窗口按分块准入，不能用新增候选个数代替整模型收益。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 24 项仍核验矩阵生产者。该后端没有可选的 SDNN 字节边界选项，原先却要求返回对应元数据，合法向量偏置有 0 个可比模板。缺少该选项时按普通模板编译，支持时保留原边界校验。补上 (1,N) 且末轴步幅为 1 的 FP32 偏置。合并版 4 组各实测 9 个分块，3 组选中单核，反向加偏置 1 组实测选择两核，4 组共 12 次与 eager 逐位一致。"
       ],
       "fix_paths": [
         "python/triton/experimental/graph_fusion/_p800_gemm_candidates.py",
@@ -450967,6 +452197,26 @@
         {
           "label": "候选与历史回执表",
           "path": "work/2026-12-12/f06-limit-audit/audit.html"
+        },
+        {
+          "label": "剩余 25 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device25/README.md"
+        },
+        {
+          "label": "无模板可比较",
+          "path": "work/2026-12-12/f06-limit-audit/device25/mat0/plus_matrix.json"
+        },
+        {
+          "label": "恢复基本模板",
+          "path": "work/2026-12-12/f06-limit-audit/device25/mat1/plus_mmcheck.json"
+        },
+        {
+          "label": "合并后实测选择",
+          "path": "work/2026-12-12/f06-limit-audit/device25/final/plus_mmcheck.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device25/combined/changes.diff"
         }
       ]
     },
@@ -451028,7 +452278,7 @@
       "solution": "按不同 FX 输入计费，保留已有整行实现。整行输入超 6,144 字节时每次装入 128 列，1 至 4 输入分别可在 1,536、1,408、1,280、1,152 列内保留整行结果。更宽时复用已有输出，调用流式 Softmax。保留后端栈检查、布局、类型、总元素数、LayerNorm 和原生融合保护。",
       "evidence": "定向 40 张图 × 3 个入口，完整融合 36/120 → 120/120。累计修复版实卡新增常规宽度 2,944 个及流式尾数 1,024 个组合均通过。原栈超限的 11 个独立形状全部恢复。完整注意力子图 486 次输出对照通过。双头 4,097 与 8,193 列的厂商 BMM 受 M75 影响，逐头结果另列。",
       "group": "本地 F06 与集成",
-      "date": "2026-12-12",
+      "date": "2026-12-13",
       "historical_status": "",
       "related": [
         "M142",
@@ -451041,7 +452291,8 @@
         "python/triton/experimental/graph_fusion/_p800_tile_codegen.py",
         "python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py",
         "python/triton/experimental/graph_fusion/_p800_global_fusion.py",
-        "python/triton/experimental/graph_fusion/_p800_graph_fusion.py"
+        "python/triton/experimental/graph_fusion/_p800_graph_fusion.py",
+        "python/triton/experimental/graph_fusion/_p800_row_producers.py"
       ],
       "notes": [
         "2026-12-12，P800 KL3，Torch 2.9.0，Triton 3.6.0，官方 c85deb785 加 25 项修复，日常包 c9b00af6229c 交叉对照。重复掩码在 513、768 列修复前漏掉 4 个候选，现已核对表达式中有两个加法且只有两路输入。169 个 CPU 回归和 4 个设备回归通过。独立内核探测了 38 个点。超出本轮准入的 31 个点中 21 个通过，其中真正超过 6,144 字节的 25 个点中 15 个通过。本轮只开放已逐列核对的范围，未修改整模统计。 独立进程再将预算暂时调整到 6,336 字节，保留设备编译和发射检查。两输入 769 列、三输入 513 列的原路径、auto、global 各九种输入全部通过，新增 54 次对照单列。两种形状均可进入真实的融合内核。四输入 447、448 列有相同的对齐字节数但编译结果不同，不能统一上调输入预算。",
@@ -451049,7 +452300,9 @@
         "2026-12-12，P800 KL3，Torch 2.9.0，官方 c85deb785 叠加 25 项修复。原四输入 447/448 列对齐输入同为 7,168 字节，ELF 总栈却为 8,064/8,000 字节。分段后分别为 4,288/4,224 字节。auto、graph、global 与代码生成已对齐。单输入独立内核测到 65,537 列，四输入测到 8,193 列。8 项同址测试、120 项额外公开输出、180 项本地和 7 项设备回归通过。累计版双头 10 组注意力子图耗时降幅中位数为 auto 29.48% 和 global 29.72%。不改变整模得分。未改安装包。",
         "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。补齐连续 FP32 单列偏置的 Softmax 候选。原前端和行代码生成器都要求末维相等。现按广播投影每行读取一个值，在覆盖 t0 前保存，保持逐项运算和非有限值语义。修改前 7 个定向反例失败，现 24 个独立内核和 384 个连续宽度均通过，累计版与日常版注意力共 162 项、首操作数单列双输出 64 项通过。工作区 184 项与 275 个子用例通过，另 9 个设备用例通过。未放开非连续掩码和 LayerNorm，未作整模结论。",
         "2026-12-12，官方 c85deb785 叠加 25 项修复与本地 M75 测试适配。4097 和 8193 列的单列广播注意力在原调度、auto、global 下共 6 组通过。24 项输出对照包括原生 eager、逐头参考、CPU FP64 和非有限值掩码。两个调度入口均核对了单列输入及融合内核的实际发射。需单独启用 M75 适配，未解禁原版 xBLAS 的失败路径。",
-        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。扩展已有单列和多维广播覆盖。对显式 expand、expand_as、aten.expand 和 torch.broadcast_to，仅读取加法所需的底层连续输入，其他用户保留原视图和步幅。与 M146 联测，7 组同卡子图的相对耗时降幅中位数 auto 26.12%、global 26.30%。不接受任意非连续布局或隐式零步幅假设。"
+        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。扩展已有单列和多维广播覆盖。对显式 expand、expand_as、aten.expand 和 torch.broadcast_to，仅读取加法所需的底层连续输入，其他用户保留原视图和步幅。与 M146 联测，7 组同卡子图的相对耗时降幅中位数 auto 26.12%、global 26.30%。不接受任意非连续布局或隐式零步幅假设。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。补齐注意力前端最多两项的误拒绝。原生 probabilities 接口保留两项。auto/global 纯加法在输入去重后不超过四个、计缩放最多八步时可提出三至七项加法。8 条计划实际完整发射从 0 增至 8，另 4 条原生不变。96 组通过，65 列略慢，未承诺普遍提速。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 41 项。短行 Softmax 按签名绑定命名 dim 或 revision，改写后清除旧关键字。65、128、256 列共 6 组进入已有行融合，24 次结果与实际输入 eager 对照最大绝对差 1.49e-8。保留独占、相邻及广播限制。"
       ],
       "refs": [
         {
@@ -451219,6 +452472,34 @@
         {
           "label": "新版本子图",
           "path": "work/2026-12-12/f06-limit-audit/attention-scales/active/plus_matrix.json"
+        },
+        {
+          "label": "F06 候选限制、实测边界与复验范围",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/README.md"
+        },
+        {
+          "label": "三至七个加项同卡对照",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/attention.csv"
+        },
+        {
+          "label": "完整注意力与别名检查",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/reg5p/plus_score.json"
+        },
+        {
+          "label": "57 项判定与实现边界",
+          "path": "work/2026-12-12/f06-limit-audit/device57/README.md"
+        },
+        {
+          "label": "按原始位置逐项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device57/verdict.csv"
+        },
+        {
+          "label": "改写前",
+          "path": "work/2026-12-12/f06-limit-audit/device57/rowsbefore/plus_rows.json"
+        },
+        {
+          "label": "具名参数设备对照",
+          "path": "work/2026-12-12/f06-limit-audit/device57/confirm/plus_recheck.json"
         }
       ]
     },
@@ -451535,11 +452816,12 @@
     },
     {
       "id": "M146",
-      "date": "2026-12-12",
+      "date": "2026-12-13",
       "group": "本地 F06 与集成",
       "historical_status": "",
       "notes": [
-        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。7 组各 3 种调度，新旧版各 189 项同输入 P800 eager 输出及 21 项 CPU FP64 抽检通过，日常包另 81 项输出通过。工作区 193 项和 275 个子用例通过，11 个设备用例实卡补齐。未测试整模成绩。"
+        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。7 组各 3 种调度，新旧版各 189 项同输入 P800 eager 输出及 21 项 CPU FP64 抽检通过，日常包另 81 项输出通过。工作区 193 项和 275 个子用例通过，11 个设备用例实卡补齐。未测试整模成绩。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。含除法的三项、七项注意力同批复测。保留 aten.div.Scalar 的顺序和精度，每次加法都保留，重复掩码只装载一次，公开展开视图别名、步长和输入位型通过检查。纯加法之外不扩展原生接口。"
       ],
       "refs": [
         {
@@ -451573,6 +452855,18 @@
         {
           "label": "工作区回归",
           "path": "work/2026-12-12/f06-limit-audit/attention-scales/workspace.log"
+        },
+        {
+          "label": "F06 候选限制、实测边界与复验范围",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/README.md"
+        },
+        {
+          "label": "三至七个加项同卡对照",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/attention.csv"
+        },
+        {
+          "label": "完整注意力与别名检查",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/reg5p/plus_score.json"
         }
       ],
       "fix_paths": [
@@ -451592,12 +452886,14 @@
     },
     {
       "id": "M147",
-      "date": "2026-12-12",
+      "date": "2026-12-13",
       "group": "本地 F06 与集成",
       "historical_status": "",
       "notes": [
         "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。新旧各 216 项输出检查通过，日常包另 90 项通过。7 图热耗时降幅中位数 auto 34.31%、global 35.55%，未测整模。工作区 196 项和 275 个子用例通过，13 个设备用例实卡补齐。832、896、960、1024 列的高偏置及小方差输入与设备 eager 均有超差，保留 768 上限。已开放范围内，P800 eager 及融合对 CPU FP64 仍有相同的高偏置与小方差偏差。",
-        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。继续定位原 768 上限的限制，详见 M148。单整行后接 1 至 3 个单列输入可至 1472 列，只有一个整行缓冲时可至 1536 列。两个整行仍止于 768。离线 858 种形状和顺序从 252 增到 297，旧 252 项均保留。"
+        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。继续定位原 768 上限的限制，详见 M148。单整行后接 1 至 3 个单列输入可至 1472 列，只有一个整行缓冲时可至 1536 列。两个整行仍止于 768。离线 858 种形状和顺序从 252 增到 297，旧 252 项均保留。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。按列广播值先暂存在结果行再装入寄存器，额外整行依次分段导入。最宽行分段写入已有 R 或 Y，由同一核在同步后回读，避免 16 列过细分块。1472 列四输入 auto 热调用从旧版 111.19 µs 到首版 144.60 µs，再到最终 69.69 µs。局部数据区仍限 6144 B，后端栈检查未绕开。保留 64 列对齐、最大 1536 列和四输入限制。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 39 项。生产者指令映射补齐 torch.multiply、subtract、negative、absolute，四个别名和一个 ATen 对照均进入实际行内核。以实际生产者值转 CPU FP64 后归一化，20 次最大绝对差 9.54e-7。保留非默认缩放限制。"
       ],
       "refs": [
         {
@@ -451655,6 +452951,54 @@
         {
           "label": "放宽后枚举",
           "path": "work/2026-12-12/f06-limit-audit/layernorm-reduction/budget-final.json"
+        },
+        {
+          "label": "F06 候选限制、实测边界与复验范围",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/README.md"
+        },
+        {
+          "label": "18 条路径前后同输入计时",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/ln.csv"
+        },
+        {
+          "label": "实际发射与 CPU FP64",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/reg5p/plus_fx.json"
+        },
+        {
+          "label": "输入、源码与设备结果核对",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/verified.json"
+        },
+        {
+          "label": "完整选路与原生逐组对照",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/selection.csv"
+        },
+        {
+          "label": "624 组结构枚举",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/v6/geometry.json"
+        },
+        {
+          "label": "单、双输出周转与哨兵",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/spill/plus_streamcases.json"
+        },
+        {
+          "label": "宽行完整路径",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/spill/plus_streamfx.json"
+        },
+        {
+          "label": "57 项判定与实现边界",
+          "path": "work/2026-12-12/f06-limit-audit/device57/README.md"
+        },
+        {
+          "label": "按原始位置逐项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device57/verdict.csv"
+        },
+        {
+          "label": "别名识别前",
+          "path": "work/2026-12-12/f06-limit-audit/device57/rowsbefore/plus_rows.json"
+        },
+        {
+          "label": "实际行内核与误差",
+          "path": "work/2026-12-12/f06-limit-audit/device57/confirm/plus_recheck.json"
         }
       ],
       "fix_paths": [
@@ -451664,10 +453008,10 @@
       ],
       "title": "F06 的 FP32 LayerNorm 提前排除了单列广播并按整行计费",
       "component": "P800 行融合与代码生成",
-      "status": "本地已修复单列广播。M148 对齐宽行归约后，按 6144 字节预算放宽行宽。",
+      "status": "已本地放宽单列广播与多输入宽行，保留局部存储预算和后端检查",
       "baseline": "行索引拒绝末维为 1 的输入，候选还按整行估算每个输入，导致预算可容纳的逐点计算和归一化提前拆开。",
-      "solution": "复用单列广播装载。首缓冲保留完整输出行，后续单列各预留 16 个 FP32，前端和代码生成统一校验 6,144 字节预算。",
-      "evidence": "离线 475 组中完整候选由 26 增至 240，无丢失。P800 内核 92 组与 eager FP32 的最大绝对误差为 0。7 个子图的 auto、global 实际发射由 0/14 增至 14/14。",
+      "solution": "将广播值提前装入寄存器。按行宽与整行输入数选择直接装载、128 列分段或借用本行输出周转。",
+      "evidence": "1 至 4 输入、24 个对齐行宽共 624 种结构。旧版可直接生成 297 组，修订后两种调度各完整生成 624 组。P800 实际发射由 6/18 增至 18/18，另测宽行 8 条路径通过。",
       "related": [
         "M145",
         "M132"
@@ -452426,12 +453770,15 @@
     },
     {
       "id": "M148",
-      "date": "2026-12-12",
+      "date": "2026-12-13",
       "group": "本地 F06 与集成",
       "historical_status": "",
       "notes": [
         "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。同卡 8 个子图 auto、global 热耗时降幅中位数 35.50%、37.43%。新旧版未跑整模。工作区 204 项与 275 个子用例通过，另 15 个设备用例通过。任意输入次序仍须满足缓冲预算，固定双 768 缓冲模板范围不变。归一化输出逐位一致，额外取负残差的 NaN 位差另查。",
-        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。补齐取负残差的逐位处理。仅在 LayerNorm 行内核中通过 SDK 向量整数异或翻转 FP32 符号。最终的 8 张图在 auto、global 下共 168 个归一化与残差输出逐位一致，同一基线下热耗时降幅中位数 37.08%、39.29%。工作区 204 项与 275 个子用例、P800 16 个独立用例通过。原生 Inductor 单独取负位差仍在。"
+        "2026-12-12，P800 KL3，官方 c85deb785 叠加 25 项本地修复。补齐取负残差的逐位处理。仅在 LayerNorm 行内核中通过 SDK 向量整数异或翻转 FP32 符号。最终的 8 张图在 auto、global 下共 168 个归一化与残差输出逐位一致，同一基线下热耗时降幅中位数 37.08%、39.29%。工作区 204 项与 275 个子用例、P800 16 个独立用例通过。原生 Inductor 单独取负位差仍在。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。与 F28 交叉复核。只在独立快照内把 finish_model_row 的 FP32 双仿射统计改成两遍中心化。auto、global 共 8 组形状与调度、32 组输入，原版逐位匹配 eager，试改版残差逐位不变且对 FP64 全部通过，16 组与 eager 超差。首轮 global_356_832 超时，变更顺序与原顺序两次同卡复测均 8/8 通过且输出哈希相同。原顺序逐组热耗时比中位数 1.055。保留 M148 默认路径、栈检查与精度门槛。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。F28 修订覆盖默认 ε=1e−5 的 FP32 tile_row，短矩阵按 12 个集群分配，权重和偏置异步搬入共享存储。纯逐元素加 LayerNorm 子图首次校准以 CPU FP64 为准，不下转 FP32。其他输出结构沿用旧判据。两轮 32/32 组输出哈希一致，最大误差 1.872e−6，48/48 组边界通过，实卡 16 项及 12 个子测试、工作区 CPU 206 项及 275 个子测试通过。137×832 原版与新图回放 8.54→7.65 µs，优化片上两遍为 7.52 µs。普通调用约 62–66 µs。完整选优在日常库 c9b00af6229c 上通过两种首样本顺序，官方加修复库的基线编译仍有资源种类校验失败。保留原始 M148 分段反查及全部历史回执。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。归约选择与纯行比较器保持一致，支持正的 FP32 正规范围 ε。58 个合法配置共 348 组、6776064 个元素通过。18 条同输入路径 47/108 组超差降至 0，热调用中位 104.83→67.77 µs，计时仅为子图。原生 SDK 算法和厂商附件未改，极端 ε 只做抽样。"
       ],
       "refs": [
         {
@@ -452497,20 +453844,105 @@
         {
           "label": "最终工作区回归",
           "path": "work/2026-12-12/f06-limit-audit/layernorm-reduction/workspace-signed.log"
+        },
+        {
+          "label": "F28 反汇编与融合试改报告",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/README.md"
+        },
+        {
+          "label": "独立试改差分",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/centered-f06.diff"
+        },
+        {
+          "label": "M148 原版复测",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/f06/plus_fused.json"
+        },
+        {
+          "label": "融合试改首次超时记录",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/f06-trial/plus_fused.json"
+        },
+        {
+          "label": "先测 356×832",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/retry/plus_paired.json"
+        },
+        {
+          "label": "原顺序与原次数复测",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/retry-order/plus_fused.json"
+        },
+        {
+          "label": "输入与结果交叉校验",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/verified.json"
+        },
+        {
+          "label": "CPU FP64 校准、近期文献和 P800 分项实测",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/README.md"
+        },
+        {
+          "label": "分块 Welford 与 CPU FP64 完整差分",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/v4/changes.diff"
+        },
+        {
+          "label": "25 份回执交叉校验",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/verified.json"
+        },
+        {
+          "label": "最终源码 32 组复测",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/recheck/plus_integrated.json"
+        },
+        {
+          "label": "日常库高偏置优先",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/recheck/daily_selector.json"
+        },
+        {
+          "label": "日常库普通输入优先",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/recheck/daily_ordinary.json"
+        },
+        {
+          "label": "48 组边界",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/final/plus_sweep.json"
+        },
+        {
+          "label": "16 个实卡用例与 12 个子测试",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/final/plus_pytestall.log.zst"
+        },
+        {
+          "label": "CPU 回归与重试保护",
+          "path": "work/2026-12-12/f06-limit-audit/layernorm-native/cpu64/regress-workspace.log.zst"
+        },
+        {
+          "label": "F06 候选限制、实测边界与复验范围",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/README.md"
+        },
+        {
+          "label": "18 条路径前后同输入计时",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/ln.csv"
+        },
+        {
+          "label": "实际发射与 CPU FP64",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/reg5p/plus_fx.json"
+        },
+        {
+          "label": "输入、源码与设备结果核对",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/verified.json"
+        },
+        {
+          "label": "完整选路与原生逐组对照",
+          "path": "work/2026-12-12/f06-limit-audit/next-guards/selection.csv"
         }
       ],
       "fix_paths": [
         "python/triton/experimental/graph_fusion/_p800_layernorm.xpu",
         "python/triton/experimental/graph_fusion/_p800_tile_codegen.py",
         "python/triton/experimental/graph_fusion/_p800_row_fusion.py",
-        "python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py"
+        "python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py",
+        "python/triton/experimental/graph_fusion/_model_inductor.py"
       ],
       "title": "P800 FP32 宽行 LayerNorm 的分段与缩放次序偏离设备原生结果",
       "component": "F06 P800 行归约与代码生成",
-      "status": "本地修复，动态行缓冲覆盖至 1536 列，保留 6144 字节和栈检查",
+      "status": "F06 的 FP32 行融合已支持正的 FP32 正规范围 ε，保留分段回退与资源约束",
       "baseline": "原上限为 768 列。单独放宽后，137×832 高偏置输入有 86,674 个元素超差。原内核固定按 768 列分段并直接除以列数，设备宽行随总行数改变分段，且乘 FP32 倒数。",
-      "solution": "不超过 768 列保留整行和直接除法。宽行以 min(384, 304 + 列数 // 16) 为切换点。总行数更少时按 64 列块均分四段，余块从前分配。达到切换点后首段 768 列。按序合并后同乘 FP32 倒数。仅放开预算允许的行融合。",
-      "evidence": "两台机器各 25,220 项原生调度对照一致，实卡读回首个偏差在统计量。独立核 164 组输出与残差逐位一致，8 个子图实际发射从 0/16 到 16/16，前后各 252 项输出检查通过。",
+      "solution": "分块 Welford 使用实际 FP32 残差。适用范围内的纯行子图以未舍入 CPU FP64 校准，范围外保留原校验与分段路径。",
+      "evidence": "原 32 组、48 组回执保留。新抽测 58 个配置共 348 组通过，108 组对照最大绝对误差 4.31e−6 以内，另有 48 组宽行子图通过。",
       "related": [
         "M147",
         "F28",
@@ -452680,6 +454112,834 @@
         {
           "label": "工作区舍入边界",
           "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/tiny.json"
+        }
+      ]
+    },
+    {
+      "id": "M149",
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "notes": [
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 18、19、20、22、57 项。逐层验证了方法调用、私有别名和显式维度。已回归原生独占、扇出和重复维度保护。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 9、54 项。矩阵布局补齐 matmul 的具名、混合、ATen 及方法形式，4 组均能生成并实测组合计划。小图 16 次与原生逐位一致，但候选比原实现慢，择优保留原实现。透明消费者允许多份私有密集复制，条件是所有分支都要求密集、第二次追踪零复制且符号和输出布局证明相同。两份和三份复制各测四个尺寸，同进程交替计时分别达到单次同步 1.15～1.19 倍、20 次循环 1.19～1.23 倍，仅限所测子图。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 34 项。原生矩阵核可识别具名、方法形式和仅被加法读取一次的私有密集复制。共享、未认领计算和非单位 alpha 继续拒绝。2048×64×2048 的分组核新增 6 组，单核中位耗时 24.19～24.27 微秒。64×64×1024 通用核约 1281 微秒，慢于 eager，仍由计时决定。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项修复和 M156。布局合约对 clone 和 permute 使用实际 schema 参数绑定。三种具名写法从抛异常变成执行专用矩阵输出，三份实算输入与 eager、CPU FP64 一致。共享视图、保留格式、非法轴顺序和关闭策略都不动。"
+      ],
+      "refs": [
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "57 项判定与实现边界",
+          "path": "work/2026-12-12/f06-limit-audit/device57/README.md"
+        },
+        {
+          "label": "按原始位置逐项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device57/verdict.csv"
+        },
+        {
+          "label": "原有乘积顺序",
+          "path": "work/2026-12-12/f06-limit-audit/device57/keyword0/plus_metatrig.json"
+        },
+        {
+          "label": "布局改写前",
+          "path": "work/2026-12-12/f06-limit-audit/device57/layout0/plus_layout.json"
+        },
+        {
+          "label": "布局改写后",
+          "path": "work/2026-12-12/f06-limit-audit/device57/replay/plus_more.json"
+        },
+        {
+          "label": "14 项续验与边界",
+          "path": "work/2026-12-12/f06-limit-audit/device14/README.md"
+        },
+        {
+          "label": "布局候选与择优",
+          "path": "work/2026-12-12/f06-limit-audit/device14/recheck/plus_matops.json"
+        },
+        {
+          "label": "多分支复制与反例",
+          "path": "work/2026-12-12/f06-limit-audit/device14/recheck/plus_multiclean.json"
+        },
+        {
+          "label": "同进程同步交替计时",
+          "path": "work/2026-12-12/f06-limit-audit/device14/paired/plus_paired.json"
+        },
+        {
+          "label": "同进程循环交替计时",
+          "path": "work/2026-12-12/f06-limit-audit/device14/batched/plus_looped.json"
+        },
+        {
+          "label": "35 项与 57 项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device35/README.md"
+        },
+        {
+          "label": "通用规格原版",
+          "path": "work/2026-12-12/f06-limit-audit/device35/end0/plus_matf.json"
+        },
+        {
+          "label": "通用规格对照",
+          "path": "work/2026-12-12/f06-limit-audit/device35/end1/plus_matf.json"
+        },
+        {
+          "label": "分组核原版",
+          "path": "work/2026-12-12/f06-limit-audit/device35/end0/plus_ngf.json"
+        },
+        {
+          "label": "分组核复验",
+          "path": "work/2026-12-12/f06-limit-audit/device35/end1/plus_ngf.json"
+        },
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "异常与对照",
+          "path": "work/2026-12-12/f06-limit-audit/device12/bind0/plus_binding12.json"
+        },
+        {
+          "label": "布局改写实算",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_binding12.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device12/release/changes.diff"
+        },
+        {
+          "label": "完整组合与构建指纹",
+          "path": "work/2026-12-12/f06-limit-audit/device12/runtime-complete.json"
+        }
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_broadcast_trig.py",
+        "python/triton/experimental/graph_fusion/_p800_consumer_layout.py",
+        "python/triton/experimental/graph_fusion/_storage_layout.py",
+        "python/test/unit/runtime/test_graph_fusion_consumer_layout.py",
+        "python/test/unit/runtime/test_graph_fusion_storage_proofs.py",
+        "python/triton/experimental/graph_fusion/_p800_native_mm.py",
+        "python/triton/experimental/graph_fusion/_resource_autotune.py",
+        "python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py",
+        "python/triton/experimental/graph_fusion/_p800_storage_contract.py",
+        "python/test/unit/runtime/test_graph_fusion_local_templates.py"
+      ],
+      "title": "F06 对私有矩阵输入和具名置换漏提布局候选",
+      "component": "P800 布局传播与矩阵输入",
+      "status": "已在本地补齐并在 P800 验证，保留共享与步幅证明",
+      "baseline": "只接受函数形式的矩阵链，私有 alias 或具名维度让合法候选消失。",
+      "solution": "对位置源统一解析置换轴。仅在独占链追踪方法调用和别名，仍需消费者读法和精确步幅证明。",
+      "evidence": "3 个旋转位置编码图、3 个矩阵输出布局、1 个签名写入图各 4 次与设备 eager 逐位一致。转置所需复制保留，另外两条链各少一个显式复制。",
+      "related": [
+        "M79",
+        "M142"
+      ]
+    },
+    {
+      "id": "M150",
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "notes": [
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 33、34 项。激活命名输入绑定到实际的加法节点，继续拒绝错误生产者和未覆盖的计算。验证中同时复现并消除了小型 BF16 已有实现仍查询可选工具链造成的候选丢失。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 44 项。只在局部模板且加法结果无其他用户时，把私有原地 ReLU 转为同一原生 ReLU 边界。5 种写法各 3 份常规输入通过，另核对 NaN、无穷与零符号。涉及共享、逃逸、真实 out 或写输入的 5 组反例仍拒绝。静态入口仍采用原检查，另见 M153。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 23 项补齐既有算术识别未覆盖的 aten.add.Scalar。将第 32 项已有 GELU 绑定器复用到矩阵后处理，补齐 ReLU 和 SiLU 的具名张量。实测 5/18→15/18，45 次检查同时核对舍入前后，仍排除非单位 alpha、乘法缩放和精确 GELU。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 32 项的合法模式校验仍应保留。flat 和矩阵入口统一绑定函数与 ATen GELU 的参数，合法匹配由 8/16 提高到 16/16，6 个非法输入误接收由 5 降至 0。合法图各测三份输入。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项修复和 M156。单核平坦加法与激活的参数绑定补齐方法调用、命名加法和 ATen 命名激活，9 组从 2 组到 8 组命中，均用三份输入对照。alpha=2 保留拒绝。仅绕过 split 条件会把单核误记成两核，继续保留。"
+      ],
+      "refs": [
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "57 项判定与实现边界",
+          "path": "work/2026-12-12/f06-limit-audit/device57/README.md"
+        },
+        {
+          "label": "按原始位置逐项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device57/verdict.csv"
+        },
+        {
+          "label": "旧命名输入",
+          "path": "work/2026-12-12/f06-limit-audit/device57/keyword0/plus_kwmm.json"
+        },
+        {
+          "label": "厂商矩阵与激活",
+          "path": "work/2026-12-12/f06-limit-audit/device57/lutcheck/plus_kwmm.json"
+        },
+        {
+          "label": "公共候选精度",
+          "path": "work/2026-12-12/f06-limit-audit/device57/rounding/plus_roundedmm.json"
+        },
+        {
+          "label": "缺失可选工具链时",
+          "path": "work/2026-12-12/f06-limit-audit/device57/diag-base.log.zst"
+        },
+        {
+          "label": "独立候选恢复",
+          "path": "work/2026-12-12/f06-limit-audit/device57/diag-v4.log.zst"
+        },
+        {
+          "label": "35 项与 57 项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device35/README.md"
+        },
+        {
+          "label": "局部模板对照",
+          "path": "work/2026-12-12/f06-limit-audit/device35/direct0/plus_lpriv.json"
+        },
+        {
+          "label": "局部模板复测",
+          "path": "work/2026-12-12/f06-limit-audit/device35/last/plus_lpriv.json"
+        },
+        {
+          "label": "特殊值对照",
+          "path": "work/2026-12-12/f06-limit-audit/device35/end1/plus_privspecial.json"
+        },
+        {
+          "label": "M153 和剩余 27 项实测",
+          "path": "work/2026-12-12/f06-limit-audit/device27/README.md"
+        },
+        {
+          "label": "改前识别",
+          "path": "work/2026-12-12/f06-limit-audit/device27/scal0/plus_escalar.json"
+        },
+        {
+          "label": "改后实算",
+          "path": "work/2026-12-12/f06-limit-audit/device27/final/plus_escalar.json"
+        },
+        {
+          "label": "剩余 19 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+        },
+        {
+          "label": "旧行为",
+          "path": "work/2026-12-12/f06-limit-audit/device19/act0/plus_gelucases.json"
+        },
+        {
+          "label": "GELU 验收",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasecheck/plus_gelucases.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device19/release/changes.diff"
+        },
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "改前",
+          "path": "work/2026-12-12/f06-limit-audit/device12/bind0/plus_binding12.json"
+        },
+        {
+          "label": "单核及缩放控制",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_binding12.json"
+        },
+        {
+          "label": "强行拆分",
+          "path": "work/2026-12-12/f06-limit-audit/device12/recheck/pitch_inline.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device12/release/changes.diff"
+        },
+        {
+          "label": "完整组合与构建指纹",
+          "path": "work/2026-12-12/f06-limit-audit/device12/runtime-complete.json"
+        }
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_native_mm.py",
+        "python/triton/experimental/graph_fusion/_p800_flat.py",
+        "python/triton/experimental/graph_fusion/_patterns.py",
+        "python/triton/experimental/graph_fusion/_template_local_fusion.py",
+        "python/test/unit/runtime/test_graph_fusion_local_templates.py",
+        "python/triton/experimental/graph_fusion/_p800_fp32_region.py",
+        "python/triton/experimental/graph_fusion/_p800_shared_fp32.py",
+        "python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py"
+      ],
+      "title": "F06 矩阵激活用命名参数时读取空位置列表",
+      "component": "P800 矩阵后处理候选",
+      "status": "已修复命名操作数识别，逐候选保留精度校验",
+      "baseline": "矩阵匹配与逐点实现直接读取 args[0]。激活仅传 input 时出现 IndexError。",
+      "solution": "统一读取实际激活输入，核实直接数据依赖。小 BF16 路径已有实现时不重复请求其他工具链。",
+      "evidence": "64×64 乘 64×1024 的 BF16 SiLU、ReLU 采用厂商矩阵路径各 4 次与 eager 逐位相同。额外节点与错误输入均拒绝。独立 FP32 内部计算路线的查表问题见 U07。",
+      "related": [
+        "U07",
+        "M64"
+      ]
+    },
+    {
+      "id": "M151",
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "notes": [
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 51 项旁路对照。更新前后与未改写的 Inductor 在所有能执行的 9 组上结果逐位相同。8 组与 eager 字节不同，其中 bitwise_and 的 2 组布尔真值也不同。新加的恒等化简只接受比较产生的标准布尔位，不将旧 OR 归为原因。"
+      ],
+      "refs": [
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "14 项续验与边界",
+          "path": "work/2026-12-12/f06-limit-audit/device14/README.md"
+        },
+        {
+          "label": "旧版直接对比",
+          "path": "work/2026-12-12/f06-limit-audit/device14/boolab0/plus_boolab.json"
+        },
+        {
+          "label": "现版直接对比",
+          "path": "work/2026-12-12/f06-limit-audit/device14/releasecheck/plus_boolab.json"
+        },
+        {
+          "label": "复现脚本",
+          "path": "work/2026-12-12/f06-limit-audit/device14/boolab.py"
+        }
+      ],
+      "fix_paths": [],
+      "title": "P800 的布尔存储含非标准字节时，原生与 Inductor 位运算结果不同",
+      "component": "布尔位运算与 Inductor 读写",
+      "status": "已复现，未改写的 Inductor 也存在差异，待定位",
+      "baseline": "把 [0,1,2,3,128,254,255] 的 uint8 存储视为 bool，复制后与全真常量执行 bitwise_and。",
+      "evidence": "P800 eager 返回 [0,1,0,1,0,0,1]，无 F06 改写的编译图和新旧 F06 都返回 [0,1,1,1,1,1,1]。",
+      "solution": "保留原始字节与布尔真值两项对照，继续区分厂商原生读法和编译读写语义，未对任意布尔存储放行新的 AND/XOR 消除。",
+      "related": [
+        "M58"
+      ]
+    },
+    {
+      "id": "M152",
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "notes": [
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。同图强制优先级对照，默认输入、替换激活与更新权重共 9 个输出证明未打包与打包的编译步长相同。修复选择器后，显式连续输出共 9 种正例全部通过，步长不一致的对照回到原图。"
+      ],
+      "refs": [
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "35 项与 57 项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device35/README.md"
+        },
+        {
+          "label": "选择器原版",
+          "path": "work/2026-12-12/f06-limit-audit/device35/layout-check/plus_gcheck.json"
+        },
+        {
+          "label": "选择器复验",
+          "path": "work/2026-12-12/f06-limit-audit/device35/last/plus_gcheck.json"
+        }
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_model_inductor.py",
+        "python/test/unit/runtime/test_graph_fusion_model_inductor.py"
+      ],
+      "title": "F06 分组投影选择器允许公开输出步长偏离设备 eager",
+      "component": "P800 分组投影与公开输出存储校验",
+      "status": "已修复 F06 自动选择，原生编译输出布局差异保留跟踪",
+      "baseline": "输入为 2×7×32 的三路冻结 FP32 投影，每个结果拆成 2 个头并转置。返回两路相加、第三路乘 0.5 和独立逐点结果。",
+      "evidence": "前两个输出在 P800 eager 上步长为 (224,112,16,1)，原生编译和打包编译都是 (224,16,32,1)。旧选择器在数值一致时接受打包方案，新版记录拒绝并回退原图。",
+      "solution": "对带 fp32_grouped_projections 记录的自动选择候选复用公开输出步长、偏移、别名和输入存储校验。保留物理布局一致的实现。",
+      "related": [
+        "M01",
+        "M149"
+      ]
+    },
+    {
+      "id": "M153",
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "notes": [
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 44 项的静态路线作为未解决问题独立记录。未将这些诊断计入成功内核。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。原 4 组普通 ReLU 公开入口复测均通过，其中 3 组 FP32 使用静态单核，默认 FP16 返回普通 Inductor。第 44 项局部模板的原地写入边界仍独立保留。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。本轮把前次偶发同步超时按用户确认的芯片问题单列。静态原生 ReLU 系数修复及 FP16 精度判断沿用上次复测。此次第 24 项只涉及普通 Inductor 模板，不能据此放开 FP16 静态精度限制。"
+      ],
+      "refs": [
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "35 项与 57 项核对",
+          "path": "work/2026-12-12/f06-limit-audit/device35/README.md"
+        },
+        {
+          "label": "普通对照与资源记录",
+          "path": "work/2026-12-12/f06-limit-audit/device35/rebase/plus_matstat.json"
+        },
+        {
+          "label": "仅放宽识别的试验",
+          "path": "work/2026-12-12/f06-limit-audit/device35/paths1/plus_private.json"
+        },
+        {
+          "label": "可运行的局部模板",
+          "path": "work/2026-12-12/f06-limit-audit/device35/last/plus_lpriv.json"
+        },
+        {
+          "label": "M153 和剩余 27 项实测",
+          "path": "work/2026-12-12/f06-limit-audit/device27/README.md"
+        },
+        {
+          "label": "原始路由",
+          "path": "work/2026-12-12/f06-limit-audit/device27/trace/plus_trace.json"
+        },
+        {
+          "label": "逐层剪枝",
+          "path": "work/2026-12-12/f06-limit-audit/device27/prune/plus_prune.json"
+        },
+        {
+          "label": "旧模块查询",
+          "path": "work/2026-12-12/f06-limit-audit/device27/one/plus_single.json"
+        },
+        {
+          "label": "复用唯一绑定证明",
+          "path": "work/2026-12-12/f06-limit-audit/device27/two/plus_single.json"
+        },
+        {
+          "label": "最终公开入口",
+          "path": "work/2026-12-12/f06-limit-audit/device27/final/plus_public.json"
+        },
+        {
+          "label": "FP16 抵消复测",
+          "path": "work/2026-12-12/f06-limit-audit/device27/cancel/plus_cancel.json"
+        },
+        {
+          "label": "最终差分",
+          "path": "work/2026-12-12/f06-limit-audit/device27/release/changes.diff"
+        },
+        {
+          "label": "剩余 25 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device25/README.md"
+        },
+        {
+          "label": "累计 57 项范围",
+          "path": "work/2026-12-12/f06-limit-audit/device25/all57.csv"
+        }
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_inference.py",
+        "python/triton/experimental/graph_fusion/_p800_matmul.py",
+        "python/triton/experimental/graph_fusion/_p800_native_activation.py",
+        "python/test/unit/runtime/test_graph_fusion_p800.py",
+        "python/test/unit/runtime/test_graph_fusion_p800_activation.py"
+      ],
+      "title": "P800 静态矩阵偏置加 ReLU 计划缺少可验证的原生实现",
+      "component": "F06 静态推理与 Inductor 矩阵模板",
+      "status": "已定位并修复 FP32 静态路由，默认 FP16 保留精度限制并实测普通 Inductor 路径",
+      "baseline": "使用普通非原地 torch.relu(a @ w + bias)，在原版 compile_static 上测试 4 个 M、K、N 与数据类型组合。",
+      "evidence": "两组候选由 0 恢复到 12 和 17。8 个 FP32 形状均核验单个 SDNN 二进制，3 个默认 FP16 形状实测外部 mm 与生成的 FP32 后处理。77 组共 1,540,693 个元素通过。默认 FP16 强开会在抵消输入上提前舍入，详见 M64。计时同步仍有偶发等待，详见 M08。",
+      "solution": "静态入口遗漏 F16 的 CUDA 共享内存资格修正，且只查旧 PyCodeCache.cache。仅在已识别的 KL3 报告零预算时绕开该项估算并缩短计时批次，复用实际模块和源码校验。普通 FP32 ReLU 的 M 上限扩到 128，完整 K 的 ReLU 恢复见 M154。默认 FP16 违反静态精度条件时明确返回 UnsupportedStaticInference，公开入口继续走 torch.compile。",
+      "related": [
+        "M150"
+      ]
+    },
+    {
+      "id": "M154",
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "notes": [
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。逐项复核原始 12 个失败分块，完整 K 分块不存在可复用的单位系数。保持匹配零阈值和非有限值的原有约束。"
+      ],
+      "refs": [
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "M153 和剩余 27 项实测",
+          "path": "work/2026-12-12/f06-limit-audit/device27/README.md"
+        },
+        {
+          "label": "逐分块改前",
+          "path": "work/2026-12-12/f06-limit-audit/device27/tiles/plus_tiles.json"
+        },
+        {
+          "label": "逐分块改后",
+          "path": "work/2026-12-12/f06-limit-audit/device27/final/plus_tilecheck.json"
+        },
+        {
+          "label": "完整差分",
+          "path": "work/2026-12-12/f06-limit-audit/device27/release/changes.diff"
+        }
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_native_activation.py",
+        "python/test/unit/runtime/test_graph_fusion_p800_activation.py"
+      ],
+      "title": "P800 完整 K 分块恢复原生 ReLU 时依赖无关的 1.0 常量",
+      "component": "F06 静态推理与 SDNN 原生激活",
+      "status": "已修复，P800 逐分块复测 29/29 通过",
+      "baseline": "在 16×64×64 和 64×64×128 FP32 的矩阵加偏置、ReLU 图中逐个选择原生分块。",
+      "solution": "对已匹配零阈值的 maximum，在替换位置生成支配该操作的 FP32 单位系数并保留原属性。避免依赖其他算术是否物化 1.0。",
+      "evidence": "改前 17 个分块通过，另 12 个均为完整 K，报 cannot identify exact linear coefficient。改后 29 个分块均绑定 SDNN，116 组共 606,208 项，含 NaN、无穷与零符号，超差 0。",
+      "related": [
+        "M153",
+        "F29",
+        "F16"
+      ]
+    },
+    {
+      "id": "M155",
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "notes": [
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 55 项反例可在不接入 F06 的 torch.compile 上独立复现。排除了本轮私有复制优化和 F06 算子融合为必要触发因素，具体应在哪一层修正布局仍待定位。",
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。将相同步幅输入交给 P800 eager、CPU、Meta、FakeTensor 及三个 Dynamo 后端。厂商 XMLIR 的 fresh 逐点输出按连续布局分配，通用 Meta 沿用输入维序。合法的 neg 后 view 在三个后端都尚未进入时就被拒，反向例中 Inductor 却接受了 eager 不允许的 view。仅对已核实的 KL3、厂商捕获、静态无梯度路径，在下游 view 前按实测结果匹配新张量布局，保留 out、原地写和稠密置换的默认 clone。另有 47 列分片数值错误，单列 M156。"
+      ],
+      "refs": [
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "剩余 25 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device25/README.md"
+        },
+        {
+          "label": "初始布局断言",
+          "path": "work/2026-12-12/f06-limit-audit/device25/copy0/plus_mix.json"
+        },
+        {
+          "label": "独立复现脚本",
+          "path": "work/2026-12-12/f06-limit-audit/device25/stride.py"
+        },
+        {
+          "label": "原生编译对照",
+          "path": "work/2026-12-12/f06-limit-audit/device25/neutral/plus_stride.json"
+        },
+        {
+          "label": "F06 改前",
+          "path": "work/2026-12-12/f06-limit-audit/device25/dense0/plus_mixcheck.json"
+        },
+        {
+          "label": "F06 改后",
+          "path": "work/2026-12-12/f06-limit-audit/device25/final/plus_mixcheck.json"
+        },
+        {
+          "label": "剩余 19 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+        },
+        {
+          "label": "分发及三精度布局",
+          "path": "work/2026-12-12/f06-limit-audit/device19/origin/plus_metadiag.json"
+        },
+        {
+          "label": "独立三后端",
+          "path": "work/2026-12-12/f06-limit-audit/device19/origin/plus_backenddiag.json"
+        },
+        {
+          "label": "改前 25 例",
+          "path": "work/2026-12-12/f06-limit-audit/device19/capture0/plus_m155.json"
+        },
+        {
+          "label": "改后 25 例",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasegrid/plus_m155.json"
+        },
+        {
+          "label": "480 组分配步幅",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasegrid/plus_gridnative.json"
+        },
+        {
+          "label": "27 组分配与独立性",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasegrid/plus_alloc.json"
+        },
+        {
+          "label": "真实 F06 入口",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasecheck/plus_realentry.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device19/release/changes.diff"
+        }
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_model.py",
+        "python/test/unit/runtime/test_graph_fusion_model.py"
+      ],
+      "title": "P800 非连续输入的逐点结果步幅与 eager 不一致，后接 view 编译失败",
+      "component": "P800 XPyTorch 与 Inductor 布局",
+      "status": "已定位厂商实际分配和通用 Meta 的步幅差异，F06 静态推理范围已修复，厂商通用注册待处理",
+      "baseline": "将连续 FP32 [2,13,4,64] 的轴 1 与 2 对调，输入步幅为 [3328,64,256,1]。直接使用 torch.compile，fullgraph=True，dynamic=False。",
+      "solution": "在匹配的 KL3 运行时和厂商捕获模式中，只对确认过的逐点操作校正新输出的连续布局。保留稠密置换，处理带间隔的 clone 和 empty_like。非规则尾部使用已有原生连续拷贝。未改变全局 FakeTensor 或 PyTorch 注册。",
+      "evidence": "P800 三种类型、十类布局和十六个入口中，改前有 318/480 个步幅不一致，改后为 0/480。含非法 view 的正反验收由 4/25 提升到 25/25。另测真实 F06 后端 10/10、分配和别名 27/27 通过。",
+      "related": [
+        "M58",
+        "M72",
+        "M79",
+        "M130"
+      ]
+    },
+    {
+      "id": "M156",
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "notes": [
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。独立 torch.compile 将末轴宽 47 的转置切片复制至连续输出时发生值错。P800 eager 和 CPU 逐项一致。起点 0、1、8 及 FP32、FP16、BF16 的 9 个多输出图均为显式连续 clone 错 157/4888，第一次错误在扁平索引 47。只强制连续会把错误带到 neg。将不规则的重排交给已有原生复制，保留适合合并的对齐宽度。尚未锁定错误来自哪条底层指令。",
+        "2026-12-13，P800 KL3，官方 c85deb785、25 项修复组合与工作区 XPU 实现交叉验证。首个错误位于下标 47，物理偏移 256 被按逻辑宽 47 向下取整成 235。八种分析组合中，转置只在末轮激进标量分析开启时出错。仅修改分析仍有 12/40 组查表失败。GM2LM 在未知行距且包可能跨行时按实际地址读取后，官方直接内核由 24/40 组错变成 40/40 正确，三精度回归 120/120。工作区原有的逐元素掩码和 M129 已保护本组输入，不重复修改 C++。官方 Inductor 入口另依赖 U12。"
+      ],
+      "refs": [
+        {
+          "label": "25 项累计修复与运行库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+        },
+        {
+          "label": "剩余 19 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+        },
+        {
+          "label": "关闭 F06 的原生 Inductor 对照",
+          "path": "work/2026-12-12/f06-limit-audit/device19/verify/plus_indep.json"
+        },
+        {
+          "label": "直接强制连续的反例",
+          "path": "work/2026-12-12/f06-limit-audit/device19/offset1/plus_offsets.json"
+        },
+        {
+          "label": "受控后端复测",
+          "path": "work/2026-12-12/f06-limit-audit/device19/final/plus_offsets.json"
+        },
+        {
+          "label": "F06 实际后端",
+          "path": "work/2026-12-12/f06-limit-audit/device19/releasecheck/plus_realtail.json"
+        },
+        {
+          "label": "八种宽度的生成代码",
+          "path": "work/2026-12-12/f06-limit-audit/device19/verify/plus_widths.json"
+        },
+        {
+          "label": "独立复现脚本",
+          "path": "work/2026-12-12/f06-limit-audit/device19/indep.py"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device19/release/changes.diff"
+        },
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "独立编译器补丁与回归",
+          "path": "work/2026-12-12/f06-limit-audit/device12/M156-official-with-test.diff"
+        },
+        {
+          "label": "原始地址对照",
+          "path": "work/2026-12-12/f06-limit-audit/device12/micro/plus_trace156.json"
+        },
+        {
+          "label": "三段分析组合",
+          "path": "work/2026-12-12/f06-limit-audit/device12/isolate/plus_split156.json"
+        },
+        {
+          "label": "只改分析的反例",
+          "path": "work/2026-12-12/f06-limit-audit/device12/edge/fixed_verify156.json"
+        },
+        {
+          "label": "原版跨行与查表",
+          "path": "work/2026-12-12/f06-limit-audit/device12/standalone/stock_verify156.json"
+        },
+        {
+          "label": "只加 M156",
+          "path": "work/2026-12-12/f06-limit-audit/device12/standalone/sole_verify156.json"
+        },
+        {
+          "label": "三种精度 120 组",
+          "path": "work/2026-12-12/f06-limit-audit/device12/standalone/sole_pytestpitch.json"
+        },
+        {
+          "label": "目标修正后修复前",
+          "path": "work/2026-12-12/f06-limit-audit/device12/resolved/stock_u12only.json"
+        },
+        {
+          "label": "目标修正后修复后",
+          "path": "work/2026-12-12/f06-limit-audit/device12/resolved/sole_u12only.json"
+        },
+        {
+          "label": "25 项修复加 M156",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_indep.json"
+        },
+        {
+          "label": "本地原有保护",
+          "path": "work/2026-12-12/f06-limit-audit/device12/abi12/legacy_verify156.json"
+        },
+        {
+          "label": "分支实测及构建哈希",
+          "path": "work/2026-12-12/f06-limit-audit/device12/evidence.json"
+        },
+        {
+          "label": "工作区修复前图对照",
+          "path": "work/2026-12-12/f06-limit-audit/device12/abi12/legacy_indep.json"
+        },
+        {
+          "label": "官方原库指纹",
+          "path": "work/2026-12-12/f06-limit-audit/device12/runtime-stock.json"
+        },
+        {
+          "label": "官方只加 M156 指纹",
+          "path": "work/2026-12-12/f06-limit-audit/device12/runtime-sole.json"
+        }
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_model.py",
+        "python/test/unit/runtime/test_graph_fusion_model.py",
+        "third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py",
+        "work/2026-12-12/f06-limit-audit/device12/M156-official-with-test.diff"
+      ],
+      "title": "P800 在 47 列转置切片上生成连续拷贝时静默读错元素",
+      "component": "KL3 Inductor 非连续输入复制及 F06 捕获",
+      "status": "已定位到未知行距的跨行读取，官方基线补丁实测通过，本地已有保护",
+      "baseline": "[2,13,4,64] 末轴保留 47 列，交换轴 1、2，比较普通 clone、显式连续 clone、取负与乘法，并单独编译取负。",
+      "solution": "官方基线的 GM2LM 在行距未知且包可能跨行时保留每个元素的实际地址。工作区沿用掩码精确读取与 M129 的无掩码保护，保留旧运行库需要的 F06 原生复制。",
+      "evidence": "官方直接地址与查表用例从 24/40 组错到 0/40 组错，FP32、FP16、BF16 共 120 组通过。25 项修复叠加 M156 后，18 个独立 Inductor 图、42 个内核和 40 个寻址对照全部通过。仅撤销工作区 M129 的未知行距分支，12 个无掩码错误恢复。",
+      "related": [
+        "M155",
+        "F21"
+      ]
+    },
+    {
+      "id": "M157",
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "notes": [
+        "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项修复和 M156。缓存以函数名为键，预热后移除实现仍可误折叠，反向顺序在实现恢复后仍然漏选。改为每次解析当前绑定、按实际函数缓存语法树。另补 minimum、maximum 的位置和关键字操作数绑定，正例由 2/10 到 6/10。保留逐点证明、独立输出、索引和类型约束。"
+      ],
+      "refs": [
+        {
+          "label": "剩余 12 项 P800 复验",
+          "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+        },
+        {
+          "label": "改前两种顺序",
+          "path": "work/2026-12-12/f06-limit-audit/device12/origextra/plus_fresh12.json"
+        },
+        {
+          "label": "修复后两种顺序",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_fresh12.json"
+        },
+        {
+          "label": "具名操作数",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_scalar12.json"
+        },
+        {
+          "label": "设备与符号位回归",
+          "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_pyfinal12.json"
+        },
+        {
+          "label": "本轮实现与回归补丁",
+          "path": "work/2026-12-12/f06-limit-audit/device12/release/changes.diff"
+        },
+        {
+          "label": "完整组合与构建指纹",
+          "path": "work/2026-12-12/f06-limit-audit/device12/runtime-complete.json"
+        }
+      ],
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_scalar_projection.py",
+        "python/test/unit/runtime/test_graph_fusion_storage_proofs.py"
+      ],
+      "title": "F06 标量折叠按名称缓存辅助函数，绑定变化后可能漏选或继续沿用失效证明",
+      "component": "Inductor 标量表达式与输出存储证明",
+      "status": "已修复并通过 P800 双向切换回归",
+      "baseline": "对 maximum 的负无穷输入和私有 clone，交替移除、恢复 triton_helpers.maximum。原实现按名称复用上一次解析结果。",
+      "solution": "读取实际辅助函数并以函数对象缓存解析结果。统一绑定 minimum 与 maximum 的具名操作数，保留真实逐点表达式及输出存储校验。",
+      "evidence": "P800 上先缺失再恢复、先预热再缺失两种次序从 0/2 到 2/2 通过。两种具名写法各恢复两个可证明折叠，输入别名、共享和负零控制保留。",
+      "related": [
+        "M58",
+        "M151"
+      ]
+    },
+    {
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "component": "P800 Inductor 掩码平均池化",
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_model_schedule.py",
+        "python/test/unit/runtime/test_graph_fusion_row_search.py"
+      ],
+      "id": "M158",
+      "title": "FP32 掩码平均池化的双归约在 XBLOCK 128 和非整块序列上算错",
+      "status": "F06 已规避，底层 128 行分块仍需修复",
+      "baseline": "批量 16、序列长 18。关闭和开启直接启动均有 3,815/6,144 个输出元素超差，六层调优图注意力与 eager 一致。",
+      "solution": "对 384 列 FP32 与 int64 掩码双归约，在短非二次幂行宽上使用经验证的 32 行分块。二次幂行宽仍按原策略搜索。",
+      "evidence": "在相同池化实参下对照 CPU FP64，128 行分块的分子和分母各有 2,835 和 2,880 项错误。序列长度 13、18 时，1、8、32 行均通过。长度 8、16 的四个分块均通过。",
+      "notes": [
+        "2026-12-13，P800 KL3，c85deb785 加既有修正与本次 F38。MiniLM 默认编译 FP32 的完整检索任务 320 批，5,093 条，NDCG@10 为 0.55398。 只替换两次求和可令 16×18 整模误差降至 2.98×10⁻⁸。未放宽校验阈值。"
+      ],
+      "related": [
+        "F38",
+        "M58",
+        "M159"
+      ],
+      "refs": [
+        {
+          "label": "同批关闭与开启直启",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/verify/localdriver_check32.json"
+        },
+        {
+          "label": "注意力逐层检查",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/attention/localdriver_inspect32.json"
+        },
+        {
+          "label": "相同操作数复算",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/pool/localdriver_pool32.json"
+        },
+        {
+          "label": "逐分块结果",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/tiles/localdriver_tiles.json"
+        },
+        {
+          "label": "完整复测",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/paired/localdriver_full32.json"
+        }
+      ]
+    },
+    {
+      "date": "2026-12-13",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "component": "P800 Inductor 掩码平均池化",
+      "fix_paths": [
+        "python/triton/experimental/graph_fusion/_p800_model_schedule.py",
+        "python/test/unit/runtime/test_graph_fusion_row_search.py"
+      ],
+      "id": "M159",
+      "title": "KL3 长序列掩码池化的双归约在 UnrollControl 阶段拒绝切片",
+      "status": "F06 FP32 调优候选已规避，原生编译与 FP16 长序列仍受影响",
+      "baseline": "16×151、16×119、16×164、16×112 的 FP32 池化归约在发射前失败。UnrollControl 无法收窄循环外提的非广播常量操作数。",
+      "solution": "只对匹配 FP32 长序列掩码均值、末维零步长的 int64 掩码保留两次 ATen dim=1 求和。其余计算继续使用 Inductor。",
+      "evidence": "默认 FP32 校验覆盖四种原失败形状，均选中 inductor_p800_tuned。保留原始分母下限与精度门槛。",
+      "notes": [
+        "2026-12-13，P800 KL3，c85deb785 加既有修正与本次 F38。MiniLM 默认编译 FP32 的完整检索任务 320 批，5,093 条，NDCG@10 为 0.55398。 底层编译器未修改，记录与 M158 的短序列错算分开。"
+      ],
+      "related": [
+        "F38",
+        "M158"
+      ],
+      "refs": [
+        {
+          "label": "长序列编译失败",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/tiles/localdriver_tiles.json"
+        },
+        {
+          "label": "仅修短序列的对照",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/guarded/localdriver_guard32.json"
+        },
+        {
+          "label": "完整复测",
+          "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/paired/localdriver_full32.json"
         }
       ]
     }

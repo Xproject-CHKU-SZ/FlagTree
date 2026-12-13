@@ -358,3 +358,64 @@ def test_keyword_dtype_view_is_not_a_numeric_fp16_export():
     assert models._verified_fp16_graph_exits(graph, []) == ({}, {})
     output = next(n for n in graph.graph.nodes if n.op == 'output')
     assert models._declared_output_storage(output.args[0]) is None
+
+
+@pytest.mark.parametrize('method', ['__neg__', '__abs__', '__mul__', '__add__', '__sub__', '__truediv__'])
+def test_tensor_arithmetic_replay_requires_a_known_receiver(method):
+    graph = fx.Graph()
+    x = graph.placeholder('x')
+    args = (x,) if method in ('__neg__', '__abs__') else (x, 2.)
+    value = graph.call_method(method, args)
+    graph.output(graph.call_method('fill_', (value, 1.)))
+    assert not models._fp16_replay_safe(graph)
+    x.meta['val'] = torch.ones(5)
+    assert models._fp16_replay_safe(graph)
+    assert models._calibration_writes(graph, recognize_functional_allocations=True) == ([], [])
+
+
+def test_island_default_cast_arguments_and_layout():
+    from triton.experimental.graph_fusion._fp32_compute_regions import _island_cast
+    g = fx.Graph()
+    x = g.placeholder('x')
+    x.meta['val'] = torch.ones(4)
+    cast = g.call_function(torch.ops.aten.to.dtype, (), {'self': x, 'dtype': torch.float16})
+    cast.meta['val'] = x.meta['val'].half()
+    assert _island_cast(cast) is x
+    cast.args, cast.kwargs = (x, torch.float16, False, False), {'memory_format': torch.preserve_format}
+    assert _island_cast(cast) is x
+    for options in ({'memory_format': torch.contiguous_format}, {'non_blocking': True}, {'copy': True}):
+        cast.args, cast.kwargs = (x, torch.float16), options
+        assert _island_cast(cast) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='P800 device required')
+def test_p800_pointwise_packet_and_schedule_alias():
+    from torch._inductor import config
+    from torch._inductor.compile_fx import compile_fx
+    from torch._inductor.utils import run_and_get_code
+    from triton.experimental.graph_fusion._native_candidate_scope import native_candidate_scope
+    from triton.experimental.graph_fusion._p800_inductor_gelu import _on_p800
+    if not _on_p800(torch.device('cuda', 0)):
+        pytest.skip('P800 device required')
+
+    x = torch.ones((128, 512), dtype=torch.float16, device='cuda')
+    gm = fx.symbolic_trace(lambda a: torch.negative(a))
+    result = list(gm.graph.nodes)[1]
+    result.meta['val'] = -x
+    assert models._fp16_lm_regions(gm)[0]['anchor'] == result.name
+
+    def broadcast(a, b):
+        return (a + b) * .5
+
+    x = torch.arange(65 * 127).remainder(31).reshape(65, 127).to(dtype=torch.bfloat16, device='cuda')
+    bias = x[0].clone()
+    for enabled in (False, True):
+        def backend(graph, inputs):
+            with native_candidate_scope(graph, packet_search=enabled):
+                return compile_fx(graph, inputs)
+
+        torch._dynamo.reset()
+        with config.patch(fx_graph_cache=False):
+            out, code = run_and_get_code(torch.compile(broadcast, backend=backend, fullgraph=True), x, bias)
+        assert any('@packet_pointwise(' in s for s in code) == enabled
+        assert torch.equal(out, broadcast(x, bias))

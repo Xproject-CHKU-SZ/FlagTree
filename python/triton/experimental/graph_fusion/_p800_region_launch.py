@@ -1,6 +1,7 @@
 """Prepare the verified static Cluster wrapper, including live output views."""
 import ast
 import math
+from operator import itemgetter
 from pathlib import Path
 import sys
 
@@ -17,26 +18,52 @@ def _plan(source, binding):
             return None
         block = body[-2]
         dev = ast.literal_eval(block.items[0].context_expr.args[0])
-        allocation, get_stream, issue = block.body[1:4]
-        out, stream = allocation.targets[0].id, get_stream.targets[0].id
+        # One allocation per physical output, then the stream, launch and input deletes.
+        *allocations, get_stream, issue = block.body[1:-len(names)]
+        outputs = [n.targets[0].id for n in allocations]
+        allocation = allocations[0]
+        out, stream = outputs[0], get_stream.targets[0].id
+        if len(set(outputs)) != len(outputs) or set(outputs).intersection(names + [stream, binding, 'args']):
+            return None
+        if stream in names or stream == binding:
+            return None
         shape, stride = [ast.literal_eval(n) for n in allocation.value.args[:2]]
         dtype = allocation.value.args[2].attr
         if (type(dev) is not int or dtype not in ('float16', 'bfloat16', 'float32')
-                or type(shape) is not tuple or len(shape) != 3 or shape[0] not in (1, 2)
-                or any(type(n) is not int or n <= 0 for n in shape)
-                or stride != (shape[1]*shape[2], shape[2], 1)):
+                or type(shape) is not tuple or len(shape) not in (2, 3)
+                or any(type(n) is not int or n <= 0 for n in shape)):
             return None
+        # A 3-D buffer can be returned intact or serve as storage for views.
+        # Only the intact case uses the flattened row launch below.
+        returns = body[-1].value.elts
+        if len(shape) == 3 and (len(outputs) != 1 or stride != (shape[1]*shape[2], shape[2], 1)):
+            return None
+        direct = len(shape) == 2 or (len(returns) == 1 and isinstance(returns[0], ast.Name))
+        if direct:
+            if dtype not in ('float16', 'float32') or (len(shape) == 2 and stride != (shape[1], 1)):
+                return None
+            returned = [v.id for v in returns]
+            if sorted(returned) != sorted(outputs):
+                return None
+            order = tuple(outputs.index(v) for v in returned)
+        else:
+            if shape[0] not in (1, 2):
+                return None
+            order = (0,)
         layouts = [(ast.literal_eval(n.value.args[1]), ast.literal_eval(n.value.args[2])) for n in body[2:-2]]
         if len(layouts) != len(names):
             return None
         arguments = issue.value.args
-        if [v.id for v in arguments[:5]] != names + [out]:
+        tensors = names + outputs
+        if [v.id for v in arguments[:len(tensors)]] != tensors:
             return None
-        constants = tuple(ast.literal_eval(n) for n in arguments[5:])
-        if len(constants) != 3 or any(type(n) is not int or n <= 0 for n in constants):
+        constants = tuple(ast.literal_eval(n) for n in arguments[len(tensors):])
+        if (any(type(n) is not int or n <= 0 for n in constants)
+                or (direct and constants != (math.prod(shape[:-1]), shape[-1]))
+                or (not direct and len(constants) != 3)):
             return None
         views = []
-        for node in body[-1].value.elts:
+        for node in (() if direct else returns):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.func.id != 'reinterpret_tensor':
                 return None
             if len(node.args) != 4 or node.keywords or node.args[0].id != out:
@@ -48,21 +75,49 @@ def _plan(source, binding):
                     or offset + 1 + sum((n-1)*s for n,s in zip(size,steps)) > math.prod(shape)):
                 return None
             views.append((size, steps, offset))
-        if len(views) != shape[0]:
+        if not direct and len(views) != shape[0]:
             return None
         statements = [f"{', '.join(names)} = args", 'args.clear()']
         statements += [f'assert_size_stride({name}, {size!r}, {step!r})' for name,(size,step) in zip(names,layouts)]
-        statements += [f'with torch.cuda._DeviceGuard({dev}):', f'    torch.cuda.set_device({dev})',
-                       f'    {out} = empty_strided_cuda({shape!r}, {stride!r}, torch.{dtype})',
-                       f'    {stream} = get_raw_stream({dev})',
-                       f"    {binding}.run({', '.join(names+[out]+[repr(v) for v in constants])}, stream={stream})"]
+        statements += [f'with torch.cuda._DeviceGuard({dev}):', f'    torch.cuda.set_device({dev})']
+        statements += [f'    {name} = empty_strided_cuda({shape!r}, {stride!r}, torch.{dtype})'
+                       for name in outputs]
+        statements += [f'    {stream} = get_raw_stream({dev})',
+                       f"    {binding}.run({', '.join(tensors+[repr(v) for v in constants])}, stream={stream})"]
         statements += [f'    del {name}' for name in names]
-        statements += ['return (' + ', '.join(f'reinterpret_tensor({out}, {size!r}, {step!r}, {offset})' for size,step,offset in views) + ',)']
+        if direct:
+            statements.append(f"return ({', '.join(returned)},)")
+        else:
+            statements += ['return (' + ', '.join(f'reinterpret_tensor({out}, {size!r}, {step!r}, {offset})' for size,step,offset in views) + ',)']
         if [ast.dump(n) for n in body] != [ast.dump(n) for n in ast.parse('\n'.join(statements)).body]:
             return None
-        return dev, layouts, shape, stride, dtype, constants, views
+        return dev, layouts, shape, stride, dtype, constants, order, views
     except (AttributeError, ValueError, TypeError, IndexError, SyntaxError):
         return None
+
+
+def _keep_row_winner(tuner, winner):
+    """Do not rebuild a verified row winner when Inductor reloads the same kernel."""
+    # Torch 2.9 calls precompile on every wrapper load. Its _make_launchers
+    # expands a tuned singleton back to all variants, invalidating previously
+    # bound regions. Keep precompile and its lock, and only skip that expansion
+    # for this exact winner and the same compiled alternatives.
+    if not getattr(tuner, 'p800_row_candidates', None) or '_make_launchers' in vars(tuner):
+        return
+    build = getattr(tuner, '_make_launchers', None)
+    results = tuple(tuner.compile_results)
+    if build is None or len(results) < 2:
+        return
+
+    def make_launchers():
+        if (len(tuner.launchers) == 1 and tuner.launchers[0] is winner
+                and len(tuner.compile_results) == len(results)
+                and all(a is b for a, b in zip(tuner.compile_results, results))):
+            return
+        del tuner._make_launchers
+        return build()
+
+    tuner._make_launchers = make_launchers
 
 
 def prepare(module, args, proof):
@@ -83,7 +138,7 @@ def prepare(module, args, proof):
     plan = _plan(Path(module.__file__).read_text(), binding)
     if plan is None:
         return None
-    dev, layouts, shape, stride, dtype_name, constants, views = plan
+    dev, layouts, shape, stride, dtype_name, constants, order, views = plan
     dtype = getattr(torch, dtype_name)
     if (len(args) != 4 or any(type(x) not in (torch.Tensor, torch.nn.Parameter)
             or x.device.type != 'cuda' or x.device.index != dev or x.dtype != dtype
@@ -100,16 +155,20 @@ def prepare(module, args, proof):
         return None
     current, stream = _current_device(driver.active), driver.active.get_current_stream
     packet = _packet_for_launcher(launcher, binary, layouts, shape, stride, constants,
-                                 torch._C._dynamo.guards._empty_strided_cuda, stream, dev, dtype=dtype)
+                                 torch._C._dynamo.guards._empty_strided_cuda, stream, dev, dtype=dtype, output_count=len(order))
     if packet is None:
         return None
     packed, code, runner, function, metadata = packet
-    native, reinterpret = module.call, module.reinterpret_tensor
+    native, reinterpret = module.call, module.reinterpret_tensor if views else None
     runtime = knobs.runtime
     scope = launcher.__globals__
     enter, leave = scope.get('launch_enter_hook'), scope.get('launch_exit_hook')
-    proof['prepared_region_launch'] = dict(resource='cluster',outputs=len(views),live_stream=True,
-                                         live_pointers=True,abi='verified_dense_packet')
+    if len(order) > 1 or (len(shape) == 3 and not views):
+        _keep_row_winner(tuner, launcher)
+    reorder = itemgetter(*order) if order != tuple(range(len(order))) else None
+    proof['prepared_region_launch'] = dict(resource='cluster', outputs=len(views) or len(order),
+                                           physical_outputs=len(order), output_order=order,
+                                           live_stream=True, live_pointers=True, abi='verified_dense_packet')
 
     def call(*values):
         if (sys.gettrace() or sys.getprofile() or torch.autograd._profiler_enabled()
@@ -133,6 +192,10 @@ def prepare(module, args, proof):
         output = packed(*values)
         if output is None:
             return native(list(values))
+        if len(order) > 1:
+            return reorder(output) if reorder else output
+        if not views:
+            return (output,)
         return tuple(reinterpret(output, size, steps, offset) for size,steps,offset in views)
 
     return call

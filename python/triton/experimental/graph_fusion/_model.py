@@ -41,6 +41,76 @@ def enable_vendor_capture():
     return 'vendor_opaque_linear'
 
 
+def _dense_permutation(x):
+    # The Torch 2.9 prims helper builds a local class that Dynamo cannot
+    # inline. In static capture, walk non-unit dimensions from fastest first.
+    if x.numel() == 0:
+        return True
+    step = 1
+    for stride, size in sorted(zip(x.stride(), x.shape)):
+        if size > 1:
+            if stride != step:
+                return False
+            step *= size
+    return True
+
+
+class _PointwiseLayout(torch.overrides.TorchFunctionMode):
+    """Match KL3's fresh dense outputs before Dynamo checks a downstream view."""
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kw = kwargs or {}
+        if (func in (torch.clone, torch.Tensor.clone, torch.empty_like,
+                     torch.ops.aten.clone.default, torch.ops.aten.empty_like.default)
+                and kw.get('memory_format') in (None, torch.preserve_format, torch.contiguous_format)
+                and kw.get('out') is None and kw.get('device') is None):
+            x = args[0] if args else kw.get('input', kw.get('self'))
+            if (isinstance(x, torch.Tensor) and x.device.type == 'cuda' and x.layout == torch.strided
+                    and x.dtype in (torch.float32, torch.float16, torch.bfloat16)
+                    and not x.is_contiguous()
+                    and (kw.get('memory_format') == torch.contiguous_format or not _dense_permutation(x))):
+                # KL3 preserves only dense permutations. Never read an empty tensor.
+                if func in (torch.empty_like, torch.ops.aten.empty_like.default):
+                    kw = dict(kw, memory_format=torch.contiguous_format)
+                else:
+                    name = 'self' if func is torch.ops.aten.clone.default else 'input'
+                    if ((len(args) == 1 and all(k == 'memory_format' for k in kw))
+                            or (not args and name in kw and all(k in (name, 'memory_format') for k in kw))):
+                        return torch.ops.flagtree_p800.model_contiguous.default(x)
+        y = func(*args, **kw)
+        if (func in (torch.Tensor.neg, torch.neg, torch.Tensor.__neg__, torch.ops.aten.neg.default,
+                     torch.negative, torch.Tensor.negative, torch.ops.aten.negative.default,
+                     torch.nn.functional.relu, torch.relu, torch.Tensor.relu, torch.ops.aten.relu.default,
+                     torch.Tensor.mul, torch.mul, torch.Tensor.__mul__, torch.Tensor.__rmul__,
+                     torch.ops.aten.mul.Scalar, torch.ops.aten.mul.Tensor,
+                     torch.multiply, torch.Tensor.multiply, torch.ops.aten.multiply.Tensor, torch.ops.aten.multiply.Scalar,
+                     torch.Tensor.add, torch.add, torch.Tensor.__add__, torch.Tensor.__radd__,
+                     torch.ops.aten.add.Scalar, torch.ops.aten.add.Tensor,
+                     torch.exp, torch.Tensor.exp, torch.ops.aten.exp.default,
+                     torch.sin, torch.Tensor.sin, torch.ops.aten.sin.default,
+                     torch.nn.functional.gelu, torch.ops.aten.gelu.default)
+                and kw.get('out') is None and not kw.get('inplace')
+                and not (func is torch.nn.functional.relu and len(args) > 1 and args[1])
+                and y.device.type == 'cuda' and y.layout == torch.strided
+                and y.dtype in (torch.float32, torch.float16, torch.bfloat16) and not y.is_contiguous()):
+            # A fused strided copy with an irregular tail can silently read
+            # the wrong elements. Use the existing native copy for these layouts.
+            if y.stride(-1) != 1 or y.size(-1) % 16:
+                return torch.ops.flagtree_p800.model_contiguous.default(y)
+            return y.clone(memory_format=torch.contiguous_format)
+        return y
+
+
+def _use_pointwise_layout(capture):
+    if capture != 'vendor_opaque_linear' or not torch.cuda.is_available():
+        return False
+    from ._resource_codegen import baidu_target
+    from ._p800_arithmetic_runtime import reviewed_runtime
+    target = baidu_target()
+    return (target is not None and target['arch'] == 3 and target['warp_size'] == 1
+            and reviewed_runtime()['matched'])
+
+
 def find_regions(gm):
     """Choose disjoint pure patterns without changing any external dependency."""
     chosen, occupied, rejected = [], set(), []
@@ -217,7 +287,10 @@ def compile_model(model, *, tolerance=None, environment_key='f06-model-v1',
         tolerance = dict(atol=.0003, rtol=.0003) if dtype == torch.float32 else dict(
             atol=.03 if dtype == torch.bfloat16 else .003, rtol=.003)
     from ._model_inductor import inductor_backend
-    if resource_policy != 'auto' or precision_policy == 'source_fp32_mixed' or precision_options:
+    layout = _use_pointwise_layout(capture)
+    if layout:
+        from . import _p800_model_schedule  # Register the native contiguous copy before tracing.
+    if layout or resource_policy != 'auto' or precision_policy == 'source_fp32_mixed' or precision_options:
         # Dynamo caches by Python code object. Independent resource backends
         # applied to the same model.forward otherwise consume its shared
         # recompile budget (CLIP has more than eight complete alternatives).
@@ -230,6 +303,9 @@ def compile_model(model, *, tolerance=None, environment_key='f06-model-v1',
                 self.model = original
 
             def forward(self, *args, **kwargs):
+                if layout and not torch.is_grad_enabled():
+                    with _PointwiseLayout():
+                        return self.model(*args, **kwargs)
                 return self.model(*args, **kwargs)
 
         forward = ResourceCapture.forward

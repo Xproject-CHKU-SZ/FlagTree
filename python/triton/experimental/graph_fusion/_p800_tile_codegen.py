@@ -19,10 +19,24 @@ def fits_row_inputs(width, arity):
     return (width + 15) // 16 * 16 * arity <= _ROW_FLOATS
 
 
-def fits_norm_inputs(width, shapes):
-    # t0 always holds the full result. Each additional singleton axis needs
-    # just the one vector reserved for its broadcast value.
-    return width + sum(16 if s[-1] == 1 else width for s in shapes[1:]) <= _ROW_FLOATS
+def _norm_stripes(width, dense):
+    # Keep the result row in LM when possible. Otherwise partition its
+    # storage between dense inputs and stage the result through R or Y.
+    if dense * width <= _ROW_FLOATS:
+        return width, False
+    if width + (dense - 1) * 128 <= _ROW_FLOATS:
+        return 128, False
+    return width // (64 * dense) * 64, True
+
+
+def uses_welford(eps):
+    # Preserve the established SDK path outside normal positive FP32 epsilons.
+    return 2.0**-126 <= eps <= float.fromhex('0x1.fffffep127')
+
+
+def norm_rows_per_program(rows):
+    # Spread short matrices over KL3's 12 clusters. A program owns at most 64 rows.
+    return min(64, (rows + 11) // 12)
 
 
 def _norm_parts(rows, width):
@@ -96,7 +110,7 @@ def native_source(spec):
     padded = (n+15)//16*16
     if (rows*n > 2**31-1 or not math.isfinite(eps)
             or (kind == 'softmax' and not fits_softmax(n, len(shapes)))
-            or (kind == 'layernorm' and (n not in NORM_WIDTHS or not fits_norm_inputs(n, shapes)))):
+            or (kind == 'layernorm' and n not in NORM_WIDTHS)):
         raise ValueError('Unsupported row tile')
     names = [f'X{i}' for i in range(len(shapes))]
     prefix = 'const _global_ptr_ float *'
@@ -107,45 +121,63 @@ def native_source(spec):
     args.extend(('_global_ptr_ float *Y','int pid'))
     source = [f'extern "C" __device__ void {symbol(spec)}({", ".join(args)}) {{',
               '    #pragma clang fp contract(off)']
-    chunked = kind == 'softmax' and not fits_row_inputs(n, len(shapes))
-    streaming = chunked and padded + (len(shapes) - 1) * _SOFTMAX_CHUNK > _ROW_FLOATS
-    for i in range(len(shapes)):
-        size = _SOFTMAX_CHUNK if chunked and (i or streaming) else padded
+    norm = kind == 'layernorm'
+    dense = [i for i in range(len(shapes)) if i not in scalars]
+    chunk, spill = _norm_stripes(n, len(dense)) if norm else (_SOFTMAX_CHUNK, False)
+    chunked = chunk < n if norm else not fits_row_inputs(n, len(shapes))
+    streaming = not norm and chunked and padded + (len(shapes) - 1) * chunk > _ROW_FLOATS
+    first = dense[0] if norm else 0
+    local = [f't{i}' for i in range(len(shapes))]
+    local[first] = 't0'
+    for i, buf in enumerate(local):
+        if norm and i in scalars:
+            continue
+        if spill and i != first:
+            local[i] = f't0+{dense.index(i) * chunk}'
+            continue
+        size = chunk if chunked and (i != first or streaming) else padded
         if i and i in scalars:
             size = 16
-        source.append(f'    __simd__ float t{i}[{size}];')
+        source.append(f'    __simd__ float {buf}[{size}];')
     if kind == 'layernorm':
         source.append(f'    __shared__ __simd__ float w[{n}], s[{n}];')
-        if affine in (1,2): source.append(f'    promote_vector(W, w, {n});')
-        if affine in (1,3): source.append(f'    promote_vector(S, s, {n});')
+        if affine in (1, 2):
+            source.append(f'    if (core_id() == 0) GM2SM_ASYNC(W, w, {n} * sizeof(float));')
+        if affine in (1, 3):
+            source.append(f'    if (core_id() == 1) GM2SM_ASYNC(S, s, {n} * sizeof(float));')
         if affine:
-            source.extend(('    mfence();','    sync_cluster();'))
-    programs = min(12, rows) if kind == 'softmax' else (rows+63)//64
+            source.extend(('    mfence_sm_gm();', '    sync_cluster();'))
     if kind == 'softmax':
+        programs = min(12, rows)
         loop = f'int row=pid*core_num()+core_id(); row<{rows}; row+={programs}*core_num()'
     else:
-        loop = f'int row=pid*64+core_id(); row<{rows} && row<(pid+1)*64; row+=core_num()'
+        block = norm_rows_per_program(rows)
+        loop = f'int row=pid*{block}+core_id(); row<{rows} && row<(pid+1)*{block}; row+=core_num()'
     source.append(f'    for ({loop}) {{')
-    local = [f't{i}' for i in range(len(shapes))]
     # A singleton last axis supplies one float per projected row. Capture
     # it before the stripe loop, since t0 is also the result buffer.
     for i in sorted(scalars):
-        source.append(f'        GM2LM(X{i}+({maps[i]}), t{i}, sizeof(float));')
+        # At most four inputs and at least 64 columns for LayerNorm.
+        dst = f't0+{16*i}' if norm else local[i]
+        source.append(f'        GM2LM(X{i}+({maps[i]}), {dst}, sizeof(float));')
     if scalars:
         source.append('        mfence_lm();')
         for i in sorted(scalars):
-            source.append(f'        float32x16_t scalar{i} = (float32x16_t)t{i}[0];')
+            value = f't0[{16*i}]' if norm else f't{i}[0]'
+            source.append(f'        float32x16_t scalar{i} = (float32x16_t){value};')
+        if norm:
+            source.append('        mfence_lm();')
     offset, count, tail = '', str(n), padded - 16
     if chunked:
         # Stage extra operands one stripe at a time. Keep the result in
-        # t0 if it fits, otherwise use the streaming softmax's output buffer.
+        # t0 if it fits, otherwise use the row's existing output buffer.
         index_type = 'int64_t' if streaming else 'int'
         source.extend(('        #pragma clang loop unroll(disable)',
-                       f'        for ({index_type} col=0; col<{n}; col+={_SOFTMAX_CHUNK}) {{',
-                       f'            int count = {n}-col < {_SOFTMAX_CHUNK} ? {n}-col : {_SOFTMAX_CHUNK};'))
-        if not streaming:
-            local[0] = 't0+col'
-        offset, count, tail = '+col', 'count', tail % _SOFTMAX_CHUNK
+                       f'        for ({index_type} col=0; col<{n}; col+={chunk}) {{',
+                       f'            int count = {n}-col < {chunk} ? {n}-col : {chunk};'))
+        if not streaming and not spill:
+            local[first] = 't0+col'
+        offset, count, tail = '+col', 'count', tail % chunk
     begin = len(source)
     if n != padded:
         for i, buf in enumerate(local):
@@ -170,9 +202,9 @@ def native_source(spec):
         elif op == 'neg': expr=f'-v{a[0]}'
         else: expr=f'vabs_float32x16(v{a[0]})'
         source.append(f'            float32x16_t v{i} = {expr};')
-    source.append(f'            vstore_lm_float32x16({local[0]}+k, v{len(steps)-1});')
+    source.append(f'            vstore_lm_float32x16({local[first]}+k, v{len(steps)-1});')
     source.extend(('        }','        mfence_lm();'))
-    if streaming:
+    if streaming or spill:
         temp = 'R' if dual else 'Y'
         source.extend((f'        LM2GM(t0, {temp}+row*{n}+col, count*sizeof(float));', '        mfence();'))
     if chunked:
@@ -184,7 +216,11 @@ def native_source(spec):
         source.append('    }')
         source.append(f'    kl3_row_softmax_f32({temp}, Y, pid, {programs}, {rows}, {n});')
     else:
-        if dual: source.append(f'        LM2GM(t0, R+row*{n}, {n}*sizeof(float));\n        mfence();')
+        if spill:
+            # The same core owns every stripe of this row. All writes
+            # completed above before reloading for the full-row reduction.
+            source.append(f'        GM2LM({temp}+row*{n}, t0, {n}*sizeof(float));\n        mfence_lm();')
+        elif dual: source.append(f'        LM2GM(t0, R+row*{n}, {n}*sizeof(float));\n        mfence();')
         if kind == 'softmax':
             if n != padded:
                 # Apply the neutral element after all prologue arithmetic, including negative scales.
@@ -192,6 +228,8 @@ def native_source(spec):
             source.extend(('        F peak=(F)-__builtin_inff();',f'        for (int k=0;k<{n};k+=16) peak=vvmax_float32x16(peak,vload_lm_float32x16(t0+k));',
                            f'        F sums=row_exps(t0,{n},vrmax_float32x16(peak));','        mfence_lm();',
                            f'        store_probs(t0,Y+row*{n},{n},row_inverse(sums));'))
+        elif uses_welford(eps):
+            source.append(f'        finish_welford_row<{affine}>(t0,Y+row*{n},w,s,{n},{float(eps).hex()}f);')
         else:
             source.append(f'        finish_model_row<float,{affine},{_norm_parts(rows, n)}>(t0,Y+row*{n},w,s,{n},{float(eps).hex()}f);')
         source.append('    }')

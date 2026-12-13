@@ -19,14 +19,15 @@ from torch._inductor.virtualized import V
 from ._model_inductor import _value
 from ._p800_inductor_gelu import _on_p800
 from ._p800_layernorm import toolchain_available
-from ._p800_tile_codegen import NORM_WIDTHS, fits_norm_inputs, fits_softmax, row_index, symbol, validate_expression
+from ._p800_tile_codegen import (NORM_WIDTHS, fits_softmax, norm_rows_per_program,
+                                 row_index, symbol, uses_welford, validate_expression)
 
 _PRIMITIVES = {fn: name for name, funcs in {
     'add': (operator.add, torch.add, torch.ops.aten.add.Tensor, torch.ops.aten.add.Scalar),
-    'sub': (operator.sub, torch.sub, torch.ops.aten.sub.Tensor, torch.ops.aten.sub.Scalar),
-    'mul': (operator.mul, torch.mul, torch.ops.aten.mul.Tensor, torch.ops.aten.mul.Scalar),
-    'neg': (operator.neg, torch.neg, torch.ops.aten.neg.default),
-    'abs': (operator.abs, torch.abs, torch.ops.aten.abs.default),
+    'sub': (operator.sub, torch.sub, torch.subtract, torch.ops.aten.sub.Tensor, torch.ops.aten.sub.Scalar),
+    'mul': (operator.mul, torch.mul, torch.multiply, torch.ops.aten.mul.Tensor, torch.ops.aten.mul.Scalar),
+    'neg': (operator.neg, torch.neg, torch.negative, torch.ops.aten.neg.default),
+    'abs': (operator.abs, torch.abs, torch.absolute, torch.ops.aten.abs.default),
 }.items() for fn in funcs}
 _EVAL = dict(add=operator.add, sub=operator.sub, mul=operator.mul, neg=operator.neg, abs=operator.abs)
 _prefer_rows = ContextVar('p800_prefer_row_producers', default=False)
@@ -109,8 +110,6 @@ def _leaf_plan(root, members, shape, device, kind):
             return None
         sizes.append(list(v.shape))
     if not sizes or tuple(torch.broadcast_shapes(*sizes)) != tuple(shape):
-        return None
-    if kind == 'layernorm' and not fits_norm_inputs(shape[-1], sizes):
         return None
     return steps, leaves, sizes
 
@@ -205,6 +204,49 @@ def _plans(gm, kind):
             if not extended:
                 break
         yield anchor, target, members, plan, position
+
+
+def layernorm_comparison(gm):
+    """Calibrate a pure FP32 row tile once, without using SDK statistics as ground truth."""
+    for anchor, (root, w, b, eps), members, _, nodes in _plans(gm, 'layernorm'):
+        if not uses_welford(eps) or any(n.op not in ('placeholder', 'get_attr', 'output')
+                              and n is not anchor and n not in members for n in nodes):
+            continue
+        output = next(n for n in nodes if n.op == 'output').args[0]
+        boxed = isinstance(output, (tuple, list))
+        leaves = tuple(output) if boxed else (output,)
+        if anchor not in leaves or any(n is not anchor and n is not root for n in leaves):
+            continue
+        # Replay the original FP32 operations in FX order, preserving broadcast and rounding.
+        graph = torch.fx.Graph()
+        env = {}
+        for n in nodes:
+            if n is not anchor and n.op != 'output':
+                env[n] = graph.node_copy(n, env.__getitem__)
+        graph.output((env[root], env.get(w), env.get(b)))
+        operands = torch.fx.GraphModule(gm, graph)
+
+        def prepare(args):
+            residual, weight, bias = operands(*args)
+
+            def fp64(t):
+                return None if t is None else t.detach().cpu().double()
+
+            gold = F.layer_norm(fp64(residual), (residual.size(-1),), fp64(weight), fp64(bias), eps)
+
+            def compare(result, tolerance):
+                if boxed != isinstance(result, (tuple, list)):
+                    raise ValueError('LayerNorm output structure changed')
+                for node, value in zip(leaves, result if boxed else (result,), strict=True):
+                    if value.device != residual.device or value.dtype != torch.float32 or value.shape != residual.shape:
+                        raise ValueError('LayerNorm output contract changed')
+                    if node is anchor:
+                        torch.testing.assert_close(fp64(value), gold, equal_nan=True, **tolerance)
+                    elif not torch.equal(value.contiguous().view(torch.int32), residual.contiguous().view(torch.int32)):
+                        raise ValueError('LayerNorm residual bits changed')
+            return compare
+        return prepare
+    return None
 
 
 def has_residual_norm_plan(gm):
@@ -346,8 +388,13 @@ def _lower(inputs, weight, bias, spec, revision):
         extra.realize()
         args.append(extra)
         names.append('R')
-    choice = _template(spec, tuple(names)).generate(args,layout,num_stages=1,num_warps=4,
-            mutated_inputs=[extra] if dual else None, PROGS=min(rows,12) if kind=='softmax' else (rows+63)//64)
+    if kind == 'softmax':
+        programs = min(rows, 12)
+    else:
+        block = norm_rows_per_program(rows)
+        programs = (rows + block - 1) // block
+    choice = _template(spec, tuple(names)).generate(args, layout, num_stages=1, num_warps=4,
+            mutated_inputs=[extra] if dual else None, PROGS=programs)
     out = ir.TensorBox.create(_ResidualBuffer(choice,extra)) if dual else choice.output_node()
     V.graph.no_fuse_buffer_names.add(out.get_name())
     if dual:

@@ -48,7 +48,7 @@ class NativeActivationSafetyTests(unittest.TestCase):
     def test_unknown_or_incomplete_native_pipeline_is_rejected(self):
         for pipeline in (_unsupported_pipeline, _missing_table_pipeline):
             with self.subTest(pipeline=pipeline.__name__):
-                with self.assertRaisesRegex(AssertionError, "unknown native SDNN"):
+                with self.assertRaisesRegex(RuntimeError, "unknown native SDNN"):
                     activation.install_stage(pipeline)
 
     def test_real_exp_cannot_be_reinterpreted_as_gelu_placeholder(self):
@@ -60,6 +60,22 @@ class NativeActivationSafetyTests(unittest.TestCase):
         self.assertIs(result, module)
         self.assertEqual(rewrites, [])
         parse.assert_not_called()
+
+    def test_full_k_relu_defines_its_own_unit_and_requires_zero(self):
+        text = """%z = arith.constant 0.000000e+00 : f32
+  sdnn.ew maximum %d src0 %s c %z {axis = 1 : i32} : (memref<8xf32>, memref<8xf32>, f32) -> ()
+"""
+        with mock.patch.object(activation, "serialize", return_value=text) as serialize, \
+             mock.patch.object(activation, "parse") as parse:
+            _, records = activation.restore_relu(object(), ".")
+            self.assertEqual(len(records), 1)
+            body = parse.call_args.args[1]
+            self.assertLess(body.index("arith.constant 1.000000e+00 : f32"), body.index("sdnn.ew linear"))
+            self.assertIn("a %f06_relu_unit_0 {activation = 1 : i32, axis = 1 : i32}", body)
+            serialize.return_value = text.replace("0.000000e+00", "2.000000e+00")
+            with self.assertRaisesRegex(AssertionError, "ReLU"):
+                activation.restore_relu(object(), ".")
+            parse.assert_called_once()
 
     def test_unrelated_comparison_does_not_become_relu(self):
         module = object()

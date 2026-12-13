@@ -19,6 +19,54 @@ class P800RoutingTests(InferenceCPUTestBase):
         super().setUpClass()
         cls.p800 = _load_module("_p800_matmul")
 
+    def test_small_relu_policy_is_p800_only(self):
+        from dataclasses import replace
+
+        def reason(m, dtype=torch.float32):
+            gm = torch.fx.symbolic_trace(lambda x, w, b: torch.relu(x @ w + b))
+            args = tuple(x.to(dtype) for x in (*self._sample_inputs(rows=m), torch.randn(4)))
+            analysis = self.inference._analyze(gm, args)
+            state = list(analysis.precision_state)
+            state[1], state[3] = False, (True, True)
+            return self.inference._find_small_matmul(replace(analysis, precision_state=tuple(state)))[1]
+
+        self.assertEqual(reason(100), "outside_small_matmul_bounds")
+        self.assertEqual(reason(64, torch.float16), "small_matmul_requires_full_precision_reduction")
+        with mock.patch.object(self.p800, "is_p800", return_value=True):
+            self.assertIsNone(reason(100))
+            self.assertIsNone(reason(128))
+            self.assertEqual(reason(129), "outside_small_matmul_bounds")
+            self.assertEqual(reason(64, torch.float16), "small_matmul_requires_full_precision_reduction")
+            gm = torch.fx.symbolic_trace(lambda x, w, b: torch.relu(x @ w + b))
+            args = tuple(x.half() for x in (*self._sample_inputs(rows=64), torch.randn(4)))
+            analysis = self.inference._analyze(gm, args)
+            state = list(analysis.precision_state)
+            state[1], state[3] = False, True
+            with mock.patch.object(self.inference, "_analyze", return_value=replace(analysis, precision_state=tuple(state))):
+                with self.assertRaisesRegex(self.inference.UnsupportedStaticInference, "full_precision_reduction"):
+                    self.inference.compile_static(gm, args)
+            self.assertEqual(reason(65, torch.float16), "outside_small_matmul_bounds")
+
+    def test_static_mm_timer_is_scoped_and_preserves_return_mode(self):
+        from torch._inductor import autotune_process
+
+        original = type("InductorBenchmarker", (), {"benchmark_gpu": mock.Mock(return_value=[1.0])})()
+        with mock.patch.object(autotune_process, "benchmarker", original, create=True), \
+             mock.patch.object(torch.cuda, "current_device", return_value=0) as device:
+            with self.assertRaisesRegex(RuntimeError, "failure"):
+                with self.p800.native_template_eligibility(torch.device("cuda:0")), self.p800.static_mm_timing():
+                    timer = autotune_process.benchmarker
+                    self.assertEqual(timer.benchmark_gpu(sum, return_mode="all"), [1.0])
+                    original.benchmark_gpu.assert_called_with(sum, return_mode="all", estimation_iters=2,
+                                                              memory_warmup_iters=3, benchmark_iters=5)
+                    Context().run(timer.benchmark_gpu, sum)
+                    original.benchmark_gpu.assert_called_with(sum)
+                    device.return_value = 1
+                    timer.benchmark_gpu(sum, return_mode="min")
+                    original.benchmark_gpu.assert_called_with(sum, return_mode="min")
+                    raise RuntimeError("failure")
+            self.assertIs(autotune_process.benchmarker, original)
+
     def test_backend_identity_uses_xpu_arch_not_cuda_alias(self):
         value = types.SimpleNamespace(device=torch.device("cuda:0"))
         target = types.SimpleNamespace(arch=3, warp_size=1)

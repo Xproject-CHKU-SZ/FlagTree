@@ -1,0 +1,117 @@
+// KL3 standalone FP32 inference demonstrator. Caller checks contiguous rows,
+// aligned buffers, scale and bias, 64 <= n <= 1536, n % 64 == 0, eps = 1e-5.
+// The statistic is variance before eps or reciprocal standard deviation.
+#include "xpu/kernel/xtdk.h"
+#include "xpu/kernel/xtdk_simd.h"
+
+static __device__ inline float sum_lanes(float32x16_t x) {
+    x = vvadd_float32x16(x, vsrlp_float32x16(256, x));
+    x = vvadd_float32x16(x, vsrlp_float32x16(128, x));
+    x = vvadd_float32x16(x, vsrlp_float32x16(64, x));
+    x = vvadd_float32x16(x, vsrlp_float32x16(32, x));
+    return vextracti_f<0>(x);
+}
+
+struct RowStats {
+    float mean, delta, variance, rstd;
+};
+
+// Each of 16 lanes adds a four-sample batch per step. All lanes therefore
+// have the same final count. The private tile retains x - pivot for the affine.
+static __device__ inline RowStats block_welford(float *tile, int n, float eps) {
+    #pragma clang fp contract(off)
+    float pivot = tile[0];
+    if (!__builtin_isfinite(pivot)) pivot = 0.f;
+    float32x16_t mean = {}, m2 = {};
+    #pragma clang loop unroll(disable)
+    for (int k = 0; k < n; k += 64) {
+        float32x16_t u[4];
+        #pragma clang loop unroll(full)
+        for (int j = 0; j < 4; ++j) {
+            float *p = tile + k + 16*j;
+            u[j] = svadd_float32x16(-pivot, vload_lm_float32x16(p));
+            vstore_lm_float32x16(p, u[j]);
+        }
+        auto block_mean = svmul_float32x16(.25f, (u[0]+u[1]) + (u[2]+u[3]));
+        float32x16_t sq[4];
+        #pragma clang loop unroll(full)
+        for (int j = 0; j < 4; ++j) {
+            auto z = u[j] - block_mean;
+            sq[j] = z * z;
+        }
+        auto within = (sq[0]+sq[1]) + (sq[2]+sq[3]);
+        auto diff = block_mean - mean;
+        // Chan merge: 4 / (4 * number_of_batches) is shared by all lanes.
+        mean = svmac_float32x16(1.f / (k/64 + 1), diff, mean);
+        auto correction = svmul_float32x16(4.f, block_mean - mean);
+        m2 = __builtin_elementwise_fma(diff, correction, m2 + within);
+    }
+    mfence_lm();
+    float delta = sum_lanes(mean) * (1.f / 16.f);
+    auto rem = svadd_float32x16(-delta, mean);
+    auto total = __builtin_elementwise_fma(rem, svmul_float32x16(n/16, rem), m2);
+    float variance = sum_lanes(total) / n;
+    return {pivot + delta, delta, variance, 1.f / __builtin_sqrtf(variance + eps)};
+}
+
+static __device__ inline void affine(float *tile, const _shared_ptr_ float *w,
+        const _shared_ptr_ float *b, int n, RowStats s) {
+    #pragma clang fp contract(off)
+    for (int k = 0; k < n; k += 64) {
+        #pragma clang loop unroll(full)
+        for (int j = 0; j < 4; ++j) {
+            int i = k + 16*j;
+            auto z = svadd_float32x16(-s.delta, vload_lm_float32x16(tile + i));
+            auto norm = svmul_float32x16(s.rstd, z);
+            auto scale = vload_sm_float32x16(w + i);
+            auto bias = vload_sm_float32x16(b + i);
+            // Match KL3's established product rounding on the second half.
+            auto value = j < 2 ? __builtin_elementwise_fma(norm, scale, bias)
+                               : vvadd_float32x16(norm * scale, bias);
+            vstore_lm_float32x16(tile + i, value);
+        }
+    }
+}
+
+// flags bit 0: produce rstd instead of variance. Bit 1: batch the two
+// statistic stores within a cluster. The scalar mode is an ablation control.
+extern "C" __device__ void kl3_welford_ln(const _global_ptr_ float *x,
+        const _global_ptr_ float *weight, const _global_ptr_ float *bias,
+        _global_ptr_ float *y, _global_ptr_ float *mean, _global_ptr_ float *stat,
+        int pid, int rows, int n, int flags) {
+    __shared__ __simd__ float w[1536], b[1536], means[16], stats[16];
+    __simd__ float tile[1536], local[16];
+    if (core_id() == 0) GM2SM_ASYNC(weight, w, n * sizeof(float));
+    if (core_id() == 1) GM2SM_ASYNC(bias, b, n * sizeof(float));
+    mfence_sm_gm();
+    sync_cluster();
+    int first = pid * 12;
+    int count = rows - first < 12 ? rows - first : 12;
+    for (int i = core_id(); i < count; i += core_num()) {
+        int row = first + i;
+        GM2LM(x + row*n, tile, n * sizeof(float));
+        mfence_lm();
+        RowStats s = block_welford(tile, n, 1.e-5f);
+        float value = (flags & 1) ? s.rstd : s.variance;
+        if (flags & 2) {
+            means[i] = s.mean;
+            stats[i] = value;
+        } else {
+            local[0] = s.mean;
+            local[1] = value;
+            mfence_lm();
+            LM2GM(local, mean + row, sizeof(float));
+            LM2GM(local + 1, stat + row, sizeof(float));
+        }
+        affine(tile, w, b, n, s);
+        mfence_lm();
+        LM2GM(tile, y + row*n, n * sizeof(float));
+        mfence();
+    }
+    if (flags & 2) {
+        mfence();
+        sync_cluster();
+        if (core_id() == 0) SM2GM(means, mean + first, count * sizeof(float));
+        if (core_id() == 1) SM2GM(stats, stat + first, count * sizeof(float));
+    }
+}

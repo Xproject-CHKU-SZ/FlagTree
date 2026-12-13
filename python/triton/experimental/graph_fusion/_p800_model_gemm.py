@@ -97,7 +97,12 @@ def _projection_motion_is_safe(node):
         if schema is not None:
             return not schema.is_mutable
         if node.target is F.linear:
-            return len(node.args) in (2, 3) and not node.kwargs
+            from ._operator_precision import _linear_operands
+            return _linear_operands(node) is not None
+        if node.target in (torch.add, torch.mul, torch.multiply):
+            return len(node.args) <= 2
+        if node.target is F.relu:
+            return len(node.args) <= 1 or len(node.args) == 2 and node.args[1] is False
         return node.target in (operator.getitem, operator.add, operator.sub,
                                operator.mul, operator.truediv, operator.floordiv,
                                operator.mod, operator.neg)
@@ -119,14 +124,15 @@ def grouped_projection_candidate(gm, example_inputs):
     placeholders = [n for n in graph.graph.nodes if n.op == 'placeholder']
     positions = {n: i for i, n in enumerate(placeholders)}
     linear = (F.linear, torch.ops.aten.linear.default)
-    by_input = {}
+    from ._operator_precision import _linear_operands
+    by_input, operands = {}, {}
     for node in graph.graph.nodes:
-        if node.op != 'call_function' or node.target not in linear or node.kwargs:
+        if node.op != 'call_function' or node.target not in linear:
             continue
-        if len(node.args) not in (2, 3):
+        bound = _linear_operands(node)
+        if bound is None:
             continue
-        x, w = node.args[:2]
-        bias = node.args[2] if len(node.args) == 3 else None
+        x, w, bias = operands[node] = bound
         if w not in positions or (bias is not None and bias not in positions):
             continue
         params = [w] + ([bias] if bias is not None else [])
@@ -153,7 +159,7 @@ def grouped_projection_candidate(gm, example_inputs):
     for (x, has_bias), nodes in by_input.items():
         if len(nodes) < 2:
             continue
-        weights = [n.args[1] for n in nodes]
+        weights = [operands[n][1] for n in nodes]
         widths = [_value(w).shape[0] for w in weights]
         # Larger row sets lost to layout traffic in complete-model validation.
         # This only bounds eligibility; measured complete-graph timing selects.
@@ -194,7 +200,7 @@ def grouped_projection_candidate(gm, example_inputs):
                                                dtype=torch.float32, device=_value(weights[0]).device)
         bias = None
         if has_bias:
-            biases = [n.args[2] for n in nodes]
+            biases = [operands[n][2] for n in nodes]
             bias_indices = tuple(positions[b] for b in biases)
             groups.append(bias_indices)
             bias = biases[0]

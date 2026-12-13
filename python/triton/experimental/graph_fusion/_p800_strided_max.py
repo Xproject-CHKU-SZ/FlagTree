@@ -45,8 +45,14 @@ def _wide_strided_axis(value, dim):
     dim %= value.ndim
     if any(type(n) is not int for n in (*value.shape, *value.stride())) or value.numel() == 0:
         return False
-    if value.numel() // value.shape[dim] > 2**31 - 1 or max(value.shape) > 2**31 - 1:
+    if max(value.shape) > 2**31 - 1:
         return False
+    if value.numel() // value.shape[dim] > 2**31 - 1:
+        # The reduction kernel uses int64_t tasks and GM offsets. In a
+        # packed [outer, rows, cols] input each individual ABI extent fits
+        # int32. Keep noncompact inputs on the original route.
+        if not (value.ndim == 3 and dim == 1 and value.is_contiguous()):
+            return False
     # One GM transfer can serve at least a full 16-lane FP32 vector on a
     # surviving axis, whereas walking the reduction axis skips that vector.
     return (value.shape[dim] > 1 and value.stride(dim) >= 16

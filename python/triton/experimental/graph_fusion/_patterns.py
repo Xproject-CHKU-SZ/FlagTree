@@ -113,19 +113,24 @@ def _matmul_bias(node):
     return None
 
 
-def _matmul_bias_relu(node):
-    if node.op == "call_function" and node.target in (F.relu, torch.relu):
+def _matmul_bias_relu(node, *, private_relu=False):
+    if node.op == "call_function" and node.target in (F.relu, torch.relu, torch.relu_):
         names = ("input", "inplace") if node.target is F.relu else ("input",)
-        args = _bind(node, names, {"inplace": False})
-        if args is None or args["inplace"] is not False:
+        args = _bind(node, names, {"inplace": node.target is torch.relu_})
+        if args is None or type(args["inplace"]) is not bool:
             return None
-        source = args["input"]
-    elif node.op == "call_method" and node.target == "relu" and len(node.args) == 1 and not node.kwargs:
-        source = node.args[0]
+        source, inplace = args["input"], args["inplace"]
+    elif node.op == "call_method" and node.target in ("relu", "relu_") and len(node.args) == 1 and not node.kwargs:
+        source, inplace = node.args[0], node.target == "relu_"
     else:
         return None
     match = _matmul_bias(source)
-    return Match("matmul_bias_relu", match.nodes + (node,), match.inputs) if match else None
+    # _pair already requires a fresh add without out=. No view, second
+    # reader or escaping alias can observe the pre-activation storage.
+    if not match or (inplace and (not private_relu or tuple(source.users) != (node,))):
+        return None
+    options = (("private_relu", True),) if inplace else ()
+    return Match("matmul_bias_relu", match.nodes + (node,), match.inputs, options)
 
 
 def _add_softmax(node):
@@ -300,7 +305,7 @@ def composition_candidates(graph_module, registry=None):
             "scope": "single_fx_graph_operator_calls_only"}
 
 
-def default_registry():
+def default_registry(*, private_relu=False):
     return Registry((
         FusionTemplate("matmul_bias_gelu", 1, 40,
                        lambda node: _matmul_bias_activation(node, "gelu")),
@@ -312,7 +317,8 @@ def default_registry():
         FusionTemplate("add_silu", 1, 34,
                        lambda node: _add_activation(node, "silu")),
         FusionTemplate("mul_sum", 1, 33, _mul_sum),
-        FusionTemplate("matmul_bias_relu", 1, 30, _matmul_bias_relu),
+        FusionTemplate("matmul_bias_relu", 1, 30,
+                       lambda node: _matmul_bias_relu(node, private_relu=private_relu)),
         FusionTemplate("matmul_bias", 1, 20, _matmul_bias),
         FusionTemplate("add_softmax", 1, 20, _add_softmax)))
 

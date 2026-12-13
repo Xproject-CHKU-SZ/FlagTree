@@ -45,18 +45,33 @@ def _encoder_projection(node):
     if node.target not in (F.linear, torch.ops.aten.linear.default, _linear._opoverload) and str(node.target) not in (
             '_dynamo_workaround.linear', '_dynamo_workaround.linear.default'):
         return None
-    if len(node.args) > 3 or set(node.kwargs) - {'input', 'weight', 'bias'}:
+    names = ('input', 'weight', 'bias')
+    kwargs = dict(node.kwargs)
+    # XPyTorch's functional wrapper also accepts the default out=None.
+    if node.target is F.linear and kwargs.pop('out', None) is not None:
         return None
-    args = dict(zip(('input','weight','bias'), node.args), **node.kwargs)
+    if len(node.args) > 3 or set(kwargs) - set(names) or set(names[:len(node.args)]) & kwargs.keys():
+        return None
+    args = dict(zip(names, node.args), **kwargs)
     x, w, b = (args.get(k) for k in ('input','weight','bias'))
     a, weight = _value(x), _value(w)
     if not all(isinstance(t, torch.Tensor) and t.device.type == 'cuda' and t.dtype == torch.float32
                for t in (a, weight)) or a.ndim != 3 or weight.ndim != 2:
         return None
-    if b is not None and (not isinstance(_value(b), torch.Tensor) or _value(b).dtype != torch.float32):
-        return None
     if any(type(s) is not int for s in weight.shape):
         return None
+    if b is not None:
+        bias = _value(b)
+        if not isinstance(bias, torch.Tensor) or bias.device != a.device:
+            return None
+        if bias.dtype != torch.float32:
+            # The P800 functional Linear and its vendor lowering accept a
+            # narrow bias with FP32 operands. aten.linear does not.
+            if (bias.dtype not in (torch.float16, torch.bfloat16) or not bias.is_contiguous()
+                    or bias.ndim != 1 or type(bias.shape[0]) is not int or bias.shape[0] != weight.shape[0]
+                    or not (node.target is F.linear or str(node.target) in (
+                        '_dynamo_workaround.linear', '_dynamo_workaround.linear.default'))):
+                return None
     n, k = weight.shape
     if b is not None and (n, k) in ((768, 768), (3072, 768), (768, 3072)) and from_transformer_module(node, _SIGLIP_LAYER):
         return 'siglip_encoder', (x, w, b)

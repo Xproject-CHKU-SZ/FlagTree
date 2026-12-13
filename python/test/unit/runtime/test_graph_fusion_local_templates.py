@@ -319,3 +319,161 @@ class TemplateLocalTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+def test_local_relu_only_functionalizes_an_unobserved_fresh_add():
+    for fn in (lambda x, w, b: F.relu(input=x @ w + b, inplace=True),
+               lambda x, w, b: F.relu(b + x @ w, True),
+               lambda x, w, b: torch.relu_(x @ w + b),
+               lambda x, w, b: (x @ w + b).relu_()):
+        gm = fx.symbolic_trace(fn)
+        original, record = gm.code, {}
+        out = next(n for n in gm.graph.nodes if n.op == 'output').args[0]
+        assert next(t for t in default_registry().templates if t.template_id == 'matmul_bias_relu').matcher(out) is None
+        changed = local.partition_regions(gm, ('matmul_bias_relu',), lambda g, _: g, record)
+        assert record['regions'][0]['options']['private_relu']
+        assert gm.code == original
+        part = changed.get_submodule('_f06_template_region_0')
+        assert any(n.target is torch.relu for n in part.graph.nodes)
+        args = (torch.randn(4, 4), torch.randn(4, 4), torch.randn(4))
+        torch.testing.assert_close(changed(*args), gm(*args))
+
+    def shared(x, w, b):
+        tmp = x @ w + b
+        view = tmp[:, :2]
+        return F.relu(tmp, True), view
+
+    for fn in (shared, lambda x, w, b: F.relu(torch.add(x @ w, b, out=x), True),
+               lambda x, w, b: F.relu(x, True), lambda x, w, b: (x @ w + b).view(4, 4).relu_()):
+        assert not local.discover_regions(fx.symbolic_trace(fn), ('matmul_bias_relu',))[0]
+
+
+def _row_wrapper():
+    return '''def call(args):
+    a, b, w, t = args
+    args.clear()
+    assert_size_stride(a, (3, 4), (4, 1))
+    assert_size_stride(b, (3, 4), (4, 1))
+    assert_size_stride(w, (4,), (1,))
+    assert_size_stride(t, (4,), (1,))
+    with torch.cuda._DeviceGuard(0):
+        torch.cuda.set_device(0)
+        out = empty_strided_cuda((3, 4), (4, 1), torch.float16)
+        stream = get_raw_stream(0)
+        kernel.run(a, b, w, t, out, 3, 4, stream=stream)
+        del a
+        del b
+        del w
+        del t
+    return (out,)
+'''
+
+
+def test_direct_row_output_requires_the_complete_wrapper_and_exact_extents():
+    from triton.experimental.graph_fusion._p800_region_launch import _plan
+
+    src = _row_wrapper()
+    assert _plan(src, 'kernel')[-1] == []
+    for invalid in (src + src, src.replace('return (out,)', 'return (w,)'),
+                    src.replace('out, 3, 4', 'out, 1, 12'),
+                    src.replace('    assert_size_stride(t, (4,), (1,))', ''),
+                    src.replace('out,)', 'out, out)'),
+                    src.replace('4, 1), torch.float16', '1, 3), torch.float16'),
+                    src.replace('torch.float16', 'torch.bfloat16')):
+        assert _plan(invalid, 'kernel') is None
+
+
+def test_single_dense_3d_row_requires_flattened_extents_and_one_return():
+    from triton.experimental.graph_fusion._p800_region_launch import _plan
+
+    src = (_row_wrapper().replace('(3, 4), (4, 1)', '(10, 54, 384), (20736, 384, 1)')
+           .replace('(4,), (1,)', '(384,), (1,)').replace('out, 3, 4', 'out, 540, 384'))
+    for batch in (1, 2, 10):
+        for dtype in ('float16', 'float32'):
+            wrapper = (src.replace('float16', dtype).replace('10, 54', f'{batch}, 54')
+                       .replace('540, 384', f'{batch * 54}, 384'))
+            plan = _plan(wrapper, 'kernel')
+            assert plan[2:] == ((batch, 54, 384), (20736, 384, 1), dtype, (batch * 54, 384), (0,), [])
+    extra = '        residual = empty_strided_cuda((10, 54, 384), (20736, 384, 1), torch.float16)\n'
+    for invalid in (src.replace('540, 384', '10, 54, 384'), src.replace('540, 384', '54, 384'),
+                    src.replace('540, 384', '384, 540'), src.replace('540, 384', '270, 768'),
+                    src.replace('20736, 384, 1), torch', '20736, 1, 54), torch'),
+                    src.replace('float16', 'bfloat16'), src.replace('return (out,)', 'return (a,)'),
+                    src.replace('return (out,)', 'return (out, out)'),
+                    src.replace('        stream =', extra + '        stream =').replace('out, 540', 'out, residual, 540')
+                       .replace('return (out,)', 'return (out, residual)')):
+        assert _plan(invalid, 'kernel') is None
+
+
+def test_direct_row_outputs_require_distinct_allocations_and_a_return_permutation():
+    from triton.experimental.graph_fusion._p800_region_launch import _plan
+
+    second = '        residual = empty_strided_cuda((3, 4), (4, 1), torch.float16)'
+    src = (_row_wrapper().replace('        stream =', second + '\n        stream =')
+           .replace('out, 3, 4', 'out, residual, 3, 4').replace('(out,)', '(residual, out)'))
+    assert _plan(src, 'kernel')[-2] == (1, 0)
+    assert _plan(src.replace('(residual, out)', '(out, residual)'), 'kernel')[-2] == (0, 1)
+    for invalid in (src + src, src.replace(second, ''), src.replace('residual =', 'out ='),
+                    src.replace('residual', 'a'), src.replace('out, residual, 3', 'residual, out, 3'),
+                    src.replace(second, second.replace('(4, 1)', '(1, 3)')),
+                    src.replace(second, second.replace('(3, 4)', '(2, 4)')),
+                    src.replace(second, second.replace('float16', 'float32')),
+                    src.replace('(residual, out)', '(out, out)'), src.replace('(residual, out)', '(out,)'),
+                    src.replace('        del a', '        residual.add_(1)\n        del a')):
+        assert _plan(invalid, 'kernel') is None
+
+
+def test_row_winner_reuse_expires_when_launchers_or_compile_results_change():
+    from triton.experimental.graph_fusion._p800_region_launch import _keep_row_winner
+
+    class Tuner:
+        def _make_launchers(self):
+            self.rebuilt = True
+
+    for replace_winner in (True, False):
+        tuner = Tuner()
+        tuner.p800_row_candidates = [1, 8]
+        tuner.compile_results = [object(), object()]
+        winner = object()
+        tuner.launchers = [winner]
+        tuner.rebuilt = False
+        _keep_row_winner(tuner, winner)
+        tuner._make_launchers()
+        assert not tuner.rebuilt
+        if replace_winner:
+            tuner.launchers[0] = object()
+        else:
+            tuner.compile_results[0] = object()
+        tuner._make_launchers()
+        assert tuner.rebuilt and '_make_launchers' not in vars(tuner)
+
+
+def test_flat_activations_bind_only_unit_add():
+    from triton.experimental.graph_fusion import _p800_flat
+    inputs = (torch.ones(8, 32), torch.ones(32))
+    aten = torch.ops.aten
+    for fn in (lambda x, b: torch.add(input=x, other=b).relu(),
+               lambda x, b: aten.relu.default(self=x.add(other=b)),
+               lambda x, b: aten.silu.default(self=aten.add.Tensor(self=x, other=b, alpha=1))):
+        assert _p800_flat.match(fx.symbolic_trace(fn), inputs)
+    for fn in (lambda x, b: torch.relu(torch.add(input=x, other=b, alpha=2)),
+               lambda x, b: torch.relu(aten.add.Tensor(self=x, other=b, alpha=-1)),
+               lambda x, b: torch.relu(torch.add(x, b, out=x))):
+        assert _p800_flat.match(fx.symbolic_trace(fn), inputs) is None
+
+
+def test_output_contract_normalizes_named_permute_and_clone():
+    from triton.experimental.graph_fusion import _operator_precision, _p800_storage_contract
+    aten = torch.ops.aten
+    g = fx.Graph()
+    x, y = g.placeholder('x'), g.placeholder('y')
+    x.meta['val'], y.meta['val'] = torch.empty(2, 3, 17, 32), torch.empty(2, 3, 32, 64)
+    op = g.call_function(torch.ops.flagtree_p800.precision_matmul.default, (x, y, 'matmul'))
+    axes = (0, 2, 1, 3)
+    view = g.call_function(aten.permute.default, (), {'self': op, 'dims': axes})
+    clone = g.call_function(aten.clone.default, (), {'self': view, 'memory_format': torch.contiguous_format})
+    clone.meta['val'] = torch.empty(2, 17, 3, 64)
+    with patch('triton.experimental.graph_fusion._p800_strided_product.can_emit', return_value=True):
+        assert _p800_storage_contract._output_contract(clone) == (op, axes)
+        g.output((view, clone))
+        assert _p800_storage_contract._output_contract(clone) is None
