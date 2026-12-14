@@ -369,6 +369,32 @@ def _check_floating_with_explicit_accumulator(
         if output_dtypes[1] not in _FLOAT_DTYPES or output_dtypes[2:] != ["int64", "int64"]:
             return _result("failed", f"invalid efficient SDPA auxiliary dtypes: {output_dtypes!r}")
         return _result("passed", "efficient SDPA preserves primary dtype and declares integer Philox state")
+    if target == "aten._scaled_dot_product_fused_attention_overrideable.default":
+        # The nine-result schema contains tensors, optional tensors and SymInts.
+        # Preserve original tuple slots: MLU may expose only [0], [1], [6], [7].
+        roles = {}
+        indices = []
+        for item in outputs:
+            path = str(item.get("id", "")).rsplit(":", 1)[-1]
+            if not (path.startswith("[") and path.endswith("]") and path[1:-1].isdigit()):
+                return _result("insufficient_metadata", "fused SDPA output tuple paths are required")
+            index = int(path[1:-1])
+            indices.append(index)
+            roles[index] = str(item.get("dtype", ""))
+        if indices != sorted(set(indices)) or set(roles) - {0, 1, 2, 3, 6, 7, 8}:
+            return _result("failed", "fused SDPA output tuple roles are invalid or duplicated")
+        if input_dtype not in _FLOAT_DTYPES:
+            return _result("failed", "fused SDPA requires a real floating input")
+        allowed = {0: {input_dtype}, 1: _FLOAT_DTYPES, 2: {"int32", "int64"},
+                   3: {"int32", "int64"}, 6: {"int64"}, 7: {"int64"}}
+        for index, dtype in roles.items():
+            if index in allowed and dtype not in allowed[index]:
+                return _result("failed", f"invalid fused SDPA dtype at output [{index}]: {dtype!r}")
+        if not {0, 1, 6, 7}.issubset(roles):
+            return _result("insufficient_metadata", "fused SDPA primary/logsumexp/Philox metadata is incomplete")
+        if 8 in roles:
+            return _result("insufficient_metadata", "fused SDPA debug-mask dtype is not validated yet")
+        return _result("passed", "fused SDPA floating results and integer auxiliary states match their tuple roles")
     invalid_dtypes = set(output_dtypes) - _FLOAT_OR_COMPLEX_DTYPES
     if invalid_dtypes:
         return _result(
