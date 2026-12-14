@@ -19,6 +19,31 @@ struct LoadStoreConversionBase {
     isBf16Fast = mlir::triton::tools::getBoolEnvXPU("TRITONXPU_BF16_FAST");
   }
 
+  // Inactive transfers must not reach the DMA engine, even with byte count 0.
+  // Keep reconvergence outside the predicated regions so the caller retains
+  // its existing synchronous/asynchronous fence contract.
+  template <typename EmitTransfer>
+  void emitPredicatedTransfers(Operation *op, ArrayRef<Value> predicates,
+                               ConversionPatternRewriter &rewriter,
+                               EmitTransfer emitTransfer) const {
+    auto loc = op->getLoc();
+    Block *activeBlock = op->getBlock();
+    Block *continuation = activeBlock->splitBlock(op->getIterator());
+    for (size_t i = 0; i < predicates.size(); ++i) {
+      Block *transfer = rewriter.createBlock(continuation);
+      Block *next = rewriter.createBlock(continuation);
+      rewriter.setInsertionPointToEnd(activeBlock);
+      rewriter.create<LLVM::CondBrOp>(loc, predicates[i], transfer, next);
+      rewriter.setInsertionPointToEnd(transfer);
+      emitTransfer(i);
+      rewriter.create<LLVM::BrOp>(loc, ValueRange{}, next);
+      activeBlock = next;
+    }
+    rewriter.setInsertionPointToEnd(activeBlock);
+    rewriter.create<LLVM::BrOp>(loc, ValueRange{}, continuation);
+    rewriter.setInsertionPoint(op);
+  }
+
   unsigned getContiguity(Value ptr) const {
     auto tensorTy = dyn_cast<RankedTensorType>(ptr.getType());
     if (!tensorTy)
@@ -1777,6 +1802,16 @@ struct XPULoadOpConversion : public ConvertOpToLLVMPattern<triton::xpu::LoadOp>,
            "this case should be transformed to normal load before lowering");
     Value llPtr = adaptor.getPtr();
     Value llIndex = adaptor.getIndex();
+    // Boolean GM2LM stages logical lanes densely, regardless of the global
+    // pointer's stride. Do not reinterpret that staging buffer as a strided
+    // span, a broadcast, or the original scalar/vector optimization.
+    bool denseBooleanDMA = llPtr.getDefiningOp() &&
+        llPtr.getDefiningOp()->hasAttr("xpu.dense_boolean_dma");
+    if (denseBooleanDMA) {
+      stride = 1;
+      isDiscreteSame = false;
+      isUnknown = false;
+    }
 
     // Determine Type
     Type ptrTy = ptr.getType();
@@ -1854,12 +1889,12 @@ struct XPULoadOpConversion : public ConvertOpToLLVMPattern<triton::xpu::LoadOp>,
 
     SmallVector<Value> loadedVals;
     Value lmBasePtr = bitcast(llPtrs[0], ptr_ty(ctx, 0));
-    if (stride < 0 && !op.getIsDiscrete()) {
+    if (stride < 0 && !op.getIsDiscrete() && !denseBooleanDMA) {
       int32_t absStride = -stride;
       Value endOffset = i32_val((ptrNumElems - 1) * absStride);
       lmBasePtr = gep(ptr_ty(ctx, 0), ptrElemScalarTy, lmBasePtr, endOffset);
     }
-    if (index && !op.getIsDiscrete()) {
+    if (index && (!op.getIsDiscrete() || denseBooleanDMA)) {
       ptrNumElems = resNumElems;
       unsigned _stride =
           (bf16Tofp32 && isVectorized)
@@ -1873,7 +1908,7 @@ struct XPULoadOpConversion : public ConvertOpToLLVMPattern<triton::xpu::LoadOp>,
                    : stride;
     }
 
-    if (op.getSVOpt()) {
+    if (op.getSVOpt() && !denseBooleanDMA) {
       Value elemPtr = bitcast(lmBasePtr, ptr_ty(ctx, 0));
       Value loaded = load(ptrElemScalarTy, elemPtr);
       if (bf16Tofp32) {
@@ -1898,7 +1933,7 @@ struct XPULoadOpConversion : public ConvertOpToLLVMPattern<triton::xpu::LoadOp>,
           loadedVals.push_back(loaded);
         }
       }
-    } else if (op.getIsDiscrete()) {
+    } else if (op.getIsDiscrete() && !denseBooleanDMA) {
       if (index) {
         unsigned elemsPerIter =
             isVectorized ? resNumElems * vecSize : resNumElems;
@@ -2495,6 +2530,37 @@ struct XPUGM2LMOpConversion
     Value elemBytes = i32_val(elemNbits / 8u);
     Value offsetBytes = i32_val(0);
 
+    // A retained boolean mask is a predicate, not an absent integer length.
+    // OtherSim has already filled inactive LM slots with `other`. Transfer only
+    // active elements and retain the existing asynchronous completion contract.
+    if (len && getElementTypeOrSelf(len.getType()).isInteger(1)) {
+      auto predicates = unpackLLElements(loc, llLen, rewriter);
+      if (len.getType().isInteger(1) && predicates.size() == 1)
+        predicates.resize(llGMPtrs.size(), predicates.front());
+      if (predicates.size() != llGMPtrs.size() || llLMPtrs.size() != llGMPtrs.size())
+        return op.emitError("boolean GM2LM mask/pointer arity mismatch");
+      for (Value predicate : predicates)
+        if (!predicate.getType().isInteger(1))
+          return op.emitError("boolean GM2LM requires scalar per-pointer predicates");
+      emitPredicatedTransfers(op, predicates, rewriter, [&](size_t i) {
+        Value srcPtr = bitcast(llGMPtrs[i], ptr_ty(ctx, 1));
+        Value dstPtr = bitcast(llLMPtrs[i], ptr_ty(ctx, 0));
+        createGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes, elemBytes);
+      });
+      if (!async)
+        createMfenceLMOp(rewriter, loc);
+      // A fresh tuple owns this layout marker. Never annotate the allocation:
+      // MemoryInplace may share it with an ordinary span-based transfer.
+      if (llLMPtrs.size() > 1) {
+        resultStruct = packLLElements(loc, typeConverter, llLMPtrs, rewriter,
+                                      llvmResultStructTy);
+        resultStruct.getDefiningOp()->setAttr("xpu.dense_boolean_dma",
+                                             rewriter.getUnitAttr());
+      }
+      rewriter.replaceOp(op, {resultStruct});
+      return success();
+    }
+
     bool mask = false;
     unsigned lenElemBit = 32;
     llvm::SmallVector<Value> llLens;
@@ -2857,6 +2923,28 @@ struct XPULM2GMOpConversion
     Value readBytes = mul(readLen, elemBytes);
     auto lmBufPtrs = unpackLLElements(loc, llBufPtr, rewriter);
     Value lmBuf = lmBufPtrs[0];
+
+    // Do not widen an i1-predicated store to the whole allocated LM tile.
+    if (len && getElementTypeOrSelf(len.getType()).isInteger(1)) {
+      auto predicates = unpackLLElements(loc, llLen, rewriter);
+      if (len.getType().isInteger(1) && predicates.size() == 1)
+        predicates.resize(llPtrs.size(), predicates.front());
+      if (predicates.size() != llPtrs.size())
+        return op.emitError("boolean LM2GM mask/pointer arity mismatch");
+      for (Value predicate : predicates)
+        if (!predicate.getType().isInteger(1))
+          return op.emitError("boolean LM2GM requires scalar per-pointer predicates");
+      lmBuf = bitcast(lmBuf, ptr_ty(ctx, 0));
+      emitPredicatedTransfers(op, predicates, rewriter, [&](size_t i) {
+        Value srcPtr = gep(ptr_ty(ctx, 0), elemTy, lmBuf, i32_val(i));
+        Value dstPtr = bitcast(llPtrs[i], ptr_ty(ctx, 1));
+        createLM2GMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes, elemBytes);
+      });
+      if (!async)
+        createMfenceLMOp(rewriter, loc);
+      rewriter.eraseOp(op);
+      return success();
+    }
 
     // Create LM2GM and mfence
     switch (offsetState) {

@@ -1,5 +1,6 @@
 from triton.backends.compiler import BaseBackend, GPUTarget
 from triton.backends import llvm19_toolchain
+from triton.backends.xpu import device_assert
 from triton._C.libtriton import ir, passes, xpu, llvm
 from triton.runtime.cache import get_cache_manager
 import subprocess
@@ -27,8 +28,12 @@ except Exception:  # toolchain not staged yet -- leave the default alone
     pass
 
 
-def run_cmd(cmd, env=None):
+def run_cmd(cmd, env=None, evidence=None):
     result = subprocess.run(cmd, capture_output=True, env=env)
+    if evidence is not None:
+        evidence.update(argv=cmd, exit_code=result.returncode,
+                        stdout=result.stdout.decode("utf-8", errors="replace"),
+                        stderr=result.stderr.decode("utf-8", errors="replace"))
 
     if result.stderr:
         print(result.stderr, file=sys.stderr)
@@ -317,6 +322,10 @@ class XPUBackend(BaseBackend):
         metadata["xpu_arch"] = opt.arch
         metadata["is_tle"] = XPUBackend.is_tle_kernel(mod)
         metadata["is_sdnn"] = opt.is_sdnn or xpu.is_sdnn_kernel(mod)
+        if metadata["is_sdnn"] and not metadata["is_tle"]:
+            metadata["tensor_assertions_scalarized"] = xpu.llvm.scalarize_device_tensor_asserts(mod)
+            if metadata["tensor_assertions_scalarized"] < 0:
+                raise RuntimeError("XPU SDNN tensor assertion scalarization failed")
         # tensor_args drives the launch-time scaled-buffer quantization (findmax +
         # cast_te) in device/xpu3/launch.cpp, which replaces the input pointer with
         # a fresh quantized buffer and APPENDS a scale param. That is only correct
@@ -574,6 +583,8 @@ class XPUBackend(BaseBackend):
             from triton import OutOfResources
             raise OutOfResources(0, 0, f"uni_sram {e}")
 
+        metadata["mask_tail_guards"] = mod.get_int_attr("flagtree.xpu.mask_tail_guards") or 0
+        metadata["mask_non_tail_predicates"] = mod.get_int_attr("flagtree.xpu.mask_non_tail_predicates") or 0
         return mod
 
     @staticmethod
@@ -693,7 +704,8 @@ class XPUBackend(BaseBackend):
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)
 
-        # passes.convert.add_cf_to_llvmir(pm)
+        # SDNN cf.assert is lowered through the device ABI after its LLVM
+        # conversion; generic CF lowering would introduce host-libc puts.
         # passes.convert.add_arith_to_llvmir(pm)
         # passes.common.add_canonicalizer(pm)
         # passes.common.add_cse(pm)
@@ -704,6 +716,12 @@ class XPUBackend(BaseBackend):
         xpu.passes.llvmxpuir.insert_mfence_check(pm)
 
         pm.run(mod, 'make_llir')
+
+        if metadata["is_sdnn"]:
+            metadata["device_cf_assertions_lowered"] = xpu.llvm.lower_device_cf_asserts(
+                mod, opt.arch, XPUBackend.buffer_len, metadata["is_use_mask_zero"])
+            if metadata["device_cf_assertions_lowered"] < 0:
+                raise RuntimeError("XPU device cf.assert lowering produced invalid IR")
 
         # LLVM-IR (MLIR) -> LLVM-IR (LLVM)
         llvm.init_targets()
@@ -792,7 +810,8 @@ class XPUBackend(BaseBackend):
         triple = f"xpu{opt.arch}-baidu-none-gnu"
         proc = f"xpu{opt.arch}"
         ir_text = llvm19_toolchain.downgrade_ir(mod._ir_for_lowering(), "xpu")
-        # Merge the payloads in after the downgrade (they are LLVM 19 text).
+        # Merge all LLVM19 payloads before expanding device assertions, so
+        # assertions from an imported payload take the same qualified route.
         try:
             ir_text = merge_raw_payloads(ir_text, metadata, "xpu", opt.arch)
         except RuntimeError as e:
@@ -800,6 +819,18 @@ class XPUBackend(BaseBackend):
                 raise RuntimeError(f"{e}\n  tle.raw payload kernels need the LLVM 19 `llvm-link`, which "
                                    f"this toolchain package does not ship.") from e
             raise
+        # Public LLVM22 does not run XTDK's device assertion expansion. Run the
+        # matching LLVM19 frontend before object emission, not at final linking.
+        assertion_evidence = {}
+        ir_text = device_assert.lower_device_asserts(
+            ir_text, os.path.join(llvm19_toolchain.get_llvm19_bin_dir("xpu"), "clang"),
+            opt.arch, llvm19_toolchain.llvm19_env("xpu"), assertion_evidence)
+        if assertion_evidence:
+            import json
+            manager = get_cache_manager(metadata["hash"])
+            manager.put(ir_text, f"{metadata['name']}.assert-lowered.llir")
+            manager.put(json.dumps(assertion_evidence, indent=2),
+                        f"{metadata['name']}.assert-lowering.json")
         llc_extra = llvm19_toolchain.llc_flags(_LLC_EXTRA, metadata)
         ret_asm = llvm19_toolchain.llir_to_asm(ir_text, "xpu", triple, proc, extra_args=llc_extra)
         # The llc only emits the XPU_KERNEL_PARAM_SIZE_<name> object when it
@@ -841,7 +872,15 @@ class XPUBackend(BaseBackend):
             # libLLVM.so.19.1 / libclang-cpp.so.19.1.  Without it the tools fall
             # back to an ambient libLLVM (the XPU runtime ships an older one on
             # $XCUDA/lib64) and silently lower the private intrinsics wrong.
-            out_bytes = run_cmd(cmd, env=llvm19_toolchain.llvm19_env("xpu"))
+            import json
+            manager = get_cache_manager(metadata["hash"])
+            object_path = manager.put(mod, f"{metadata['name']}.link-input.o", binary=True)
+            link_evidence = {"persistent_object": object_path,
+                             "object_sha256": hashlib.sha256(mod).hexdigest()}
+            try:
+                out_bytes = run_cmd(cmd, env=llvm19_toolchain.llvm19_env("xpu"), evidence=link_evidence)
+            finally:
+                manager.put(json.dumps(link_evidence, indent=2), f"{metadata['name']}.link.json")
             printf_buf_offset_res = re.search(rb"0x[0-9a-fA-F]+", out_bytes)
             if printf_buf_offset_res:
                 printf_buf_offset_hex = printf_buf_offset_res.group(0)
@@ -869,7 +908,9 @@ class XPUBackend(BaseBackend):
         # and the LLVM 19 bin dir the tools come from.
         tool_dir = XPUBackend.path_to_xpu_compile_tool(self.target)
         flags = " ".join(_LLC_EXTRA) + " " + llvm19_toolchain.codegen_key("xpu")
-        return f"{_xtdk_lld_version(tool_dir)}-{self.target}-{flags}"
+        assertion_pass = file_hash(os.path.join(os.path.dirname(__file__), "device_assert.py"))
+        assertion_clang = file_hash(os.path.join(llvm19_toolchain.get_llvm19_bin_dir("xpu"), "clang"))
+        return f"{_xtdk_lld_version(tool_dir)}-{self.target}-{flags}-assert:{assertion_pass}:{assertion_clang}"
 
     def parse_options(self, options: dict) -> object:
         args = {"arch": self.target.arch}

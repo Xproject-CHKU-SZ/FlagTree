@@ -1160,11 +1160,10 @@ def log2(arg0, _semantic=None):
 
 @core.extern
 def exp(arg0, _semantic=None):
-    return core.extern_elementwise(
-        "", "", [arg0], {
-            (core.dtype("fp32"), ): ("Unsupported", core.dtype("fp32")),
-            (core.dtype("fp64"), ): ("Unsupported", core.dtype("fp64")),
-        }, is_pure=True, _semantic=_semantic)
+    from triton.language import math
+    if arg0.dtype != core.float32:
+        raise TypeError("XPU libdevice.exp is qualified for float32 only")
+    return math.exp(arg0, _semantic=_semantic)
 
 
 @core.extern
@@ -1242,11 +1241,10 @@ def acos(arg0, _semantic=None):
 
 @core.extern
 def log(arg0, _semantic=None):
-    return core.extern_elementwise(
-        "", "", [arg0], {
-            (core.dtype("fp32"), ): ("Unsupported", core.dtype("fp32")),
-            (core.dtype("fp64"), ): ("Unsupported", core.dtype("fp64")),
-        }, is_pure=True, _semantic=_semantic)
+    from triton.language import math
+    if arg0.dtype != core.float32:
+        raise TypeError("XPU libdevice.log is qualified for float32 only")
+    return math.log(arg0, _semantic=_semantic)
 
 
 @core.extern

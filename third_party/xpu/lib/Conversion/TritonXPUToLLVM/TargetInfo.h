@@ -8,6 +8,10 @@ namespace mlir {
 namespace triton {
 namespace xpu {
 
+int lowerDeviceCfAssertions(ModuleOp module, int arch, int bufferSize,
+                            bool useMaskZero);
+int scalarizeDeviceTensorAssertions(ModuleOp module);
+
 class TargetInfo : public mlir::triton::TargetInfoBase {
 public:
   TargetInfo(uint32_t xpu_arch, uint32_t buffer_size, bool isUseMaskZero)

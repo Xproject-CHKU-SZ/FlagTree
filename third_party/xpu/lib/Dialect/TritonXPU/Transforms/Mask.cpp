@@ -61,6 +61,97 @@ public:
     return isFindUserOpImpl(startingOp, targetOp, visitedOps);
   }
 
+  // A per-load predicate is not necessarily a guard for the remainder of the
+  // block. In particular, complementary masked loads feeding a select must
+  // both reach a later, more broadly masked store. Wrapping that store in the
+  // first load's predicate silently drops the opposite half of the output.
+  bool maskImplies(Value mask, Value predicate) {
+    if (mask == predicate)
+      return true;
+    Operation *op = mask.getDefiningOp();
+    if (!op)
+      return false;
+    if (auto andOp = dyn_cast<arith::AndIOp>(op))
+      return maskImplies(andOp.getLhs(), predicate) ||
+             maskImplies(andOp.getRhs(), predicate);
+    if (isa<triton::SplatOp, triton::ExpandDimsOp, triton::BroadcastOp,
+            triton::xpu::BroadcastOp, triton::gpu::ConvertLayoutOp>(op))
+      return maskImplies(op->getOperand(0), predicate);
+    return false;
+  }
+
+  bool trueWhenInactive(Value condition, Value predicate) {
+    Operation *op = condition.getDefiningOp();
+    if (!op)
+      return false;
+    if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
+      if (auto value = dyn_cast<IntegerAttr>(constant.getValue()))
+        return value.getValue().isOne();
+      if (auto values = dyn_cast<DenseIntElementsAttr>(constant.getValue()))
+        return values.isSplat() && values.getSplatValue<APInt>().isOne();
+      return false;
+    }
+    if (auto orOp = dyn_cast<arith::OrIOp>(op))
+      return trueWhenInactive(orOp.getLhs(), predicate) ||
+             trueWhenInactive(orOp.getRhs(), predicate);
+    if (auto andOp = dyn_cast<arith::AndIOp>(op))
+      return trueWhenInactive(andOp.getLhs(), predicate) &&
+             trueWhenInactive(andOp.getRhs(), predicate);
+    if (auto inverse = dyn_cast<arith::CmpIOp>(op)) {
+      auto active = predicate.getDefiningOp<arith::CmpIOp>();
+      return active && inverse.getLhs() == active.getLhs() &&
+             inverse.getRhs() == active.getRhs() &&
+             inverse.getPredicate() == arith::invertPredicate(active.getPredicate());
+    }
+    if (auto notOp = dyn_cast<arith::XOrIOp>(op)) {
+      for (unsigned i = 0; i < 2; ++i)
+        if (trueWhenInactive(notOp->getOperand(i), predicate) &&
+            maskImplies(notOp->getOperand(1 - i), predicate))
+          return true;
+      return false;
+    }
+    if (isa<triton::SplatOp, triton::ExpandDimsOp, triton::BroadcastOp,
+            triton::xpu::BroadcastOp, triton::gpu::ConvertLayoutOp>(op))
+      return trueWhenInactive(op->getOperand(0), predicate);
+    return false;
+  }
+
+  bool canGuardRemainingBlock(arith::CmpIOp predicate) {
+    bool hasStore = false;
+    bool valid = true;
+    for (Operation *next = predicate->getNextNode(); next;
+         next = next->getNextNode()) {
+      next->walk([&](Operation *op) {
+        Value mask;
+        if (auto store = dyn_cast<triton::xpu::LM2GMOp>(op))
+          mask = store.getLen();
+        else if (auto store = dyn_cast<triton::xpu::SM2GMOp>(op))
+          mask = store.getLen();
+        else if (auto store = dyn_cast<triton::xpu::LM2GMMaskOp>(op))
+          mask = store.getMask();
+        else if (auto store = dyn_cast<triton::xpu::SM2GMMaskOp>(op))
+          mask = store.getMask();
+        else if (auto assertion = dyn_cast<triton::AssertOp>(op)) {
+          // Bounds assertions commonly use bound_ok | ~active. Skipping an
+          // inactive tile is valid only when its diagnostic cannot fire.
+          if (!trueWhenInactive(assertion.getCondition(), predicate.getResult()))
+            valid = false;
+          return;
+        } else if (isa<triton::PrintOp, triton::CallOp>(op)) {
+          // Do not suppress diagnostics or unknown callee effects.
+          valid = false;
+          return;
+        } else {
+          return;
+        }
+        hasStore = true;
+        if (!mask || !maskImplies(mask, predicate.getResult()))
+          valid = false;
+      });
+    }
+    return hasStore && valid;
+  }
+
   // Block Access Optimization Degradation
   // If the loadOp/storeOp .len() is not computed by subIOp, the block
   // read/write optimizations cannot be applied.
@@ -533,12 +624,20 @@ public:
     // Step 1. Replace CmiOp with SubOp(replace mask with len)
     llvm::DenseMap<Operation *, llvm::SetVector<Operation *>> maskUsersMap;
     llvm::SetVector<Operation *> cmpiOps;
+    int64_t nonTailPredicates = 0;
 
     m.walk([&](mlir::arith::CmpIOp cmpiOp) {
       llvm::SetVector<Operation *> maskUsers;
       llvm::SetVector<Operation *> cmpiOpUsers;
       if (cmpiOp.getPredicate() == arith::CmpIPredicate::slt ||
           cmpiOp.getPredicate() == arith::CmpIPredicate::ult) {
+        // Length conversion and tail-wide control flow are a single
+        // optimization. Otherwise retain each boolean mask; the existing
+        // per-lane lowering handles it without narrowing unrelated stores.
+        if (!canGuardRemainingBlock(cmpiOp)) {
+          ++nonTailPredicates;
+          return;
+        }
         getOpChain(cmpiOpUsers, cmpiOp);
         for (auto user : cmpiOpUsers) {
           Value mask;
@@ -688,6 +787,7 @@ public:
       }
     }
 
+    int64_t tailGuards = 0;
     if (!this->isUseMaskZero) {
       // Step 3. Create scf::IfOp to deal with tailing
       cmpiOps = mlir::topologicalSort(cmpiOps);
@@ -745,6 +845,7 @@ public:
         } else {
           llvm_unreachable("cmpiOp only is mlir::arith::CmpIOp");
         }
+        ++tailGuards;
 
         mlir::IRMapping mapping;
         for (int j = sortedOpsToMoveAndErase.size() - 1; j >= 0; --j) {
@@ -820,6 +921,9 @@ public:
 
     if (oneCoreActOnly)
       addOneCoreCalculationCond(m);
+    Builder statistics(m.getContext());
+    m->setAttr("flagtree.xpu.mask_tail_guards", statistics.getI64IntegerAttr(tailGuards));
+    m->setAttr("flagtree.xpu.mask_non_tail_predicates", statistics.getI64IntegerAttr(nonTailPredicates));
   }
 
 private:
