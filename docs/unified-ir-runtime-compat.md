@@ -8,4 +8,4 @@
 
 `pt2_execution_module(ep.module())` 显式创建受影响 Torch 2.7 版本的执行视图；其他版本返回原模块。视图共享参数和 buffer，保留输入 hooks，不用于独立训练或权重修改。
 
-从源码运行测试前设置 PYTHONPATH 为 model_import_adapters/src 和 python。运行 `python -m pytest model_import_adapters/tests/test_shape_constraints.py model_import_adapters/tests/test_pt2_compile_compat.py python/test/unit/tools/test_sdpa_auxiliary_dtypes.py`。MLU 编译测试需要真实 MLU 环境；本地通过的单元测试不代表设备编译验收。
+从源码运行测试前设置 PYTHONPATH 为 model_import_adapters/src 和 python。运行 `python -m pytest model_import_adapters/tests/test_shape_constraints.py model_import_adapters/tests/test_pt2_compile_compat.py model_import_adapters/tests/test_pt2_execution_state.py`。语义规则测试单独运行 `python -m pytest --confcutdir=python/test/unit/tools python/test/unit/tools/test_sdpa_auxiliary_dtypes.py`，以免加载要求原生 Triton 库的父级测试配置。MLU 编译测试需要真实 MLU 环境；本地通过的单元测试不代表设备编译验收。
