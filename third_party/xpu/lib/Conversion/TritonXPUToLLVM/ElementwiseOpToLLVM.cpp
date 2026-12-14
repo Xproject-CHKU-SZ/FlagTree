@@ -60,6 +60,38 @@ private:
   StringRef funcName;
 };
 
+// XPU's device library only supplies 32-bit umulhi. Keep the unsigned 64-bit
+// operation in integer IR rather than emitting the placeholder "Unsupported".
+struct MulhiUI64OpConversion
+    : public triton::gpu::ElementwiseOpConversionBase<
+          triton::MulhiUIOp, MulhiUI64OpConversion> {
+  using Base = triton::gpu::ElementwiseOpConversionBase<
+      triton::MulhiUIOp, MulhiUI64OpConversion>;
+  using Base::Base;
+  using Adaptor = typename Base::OpAdaptor;
+
+  SmallVector<Value> createDestOps(
+      triton::MulhiUIOp op, Adaptor adaptor,
+      ConversionPatternRewriter &rewriter, Type elemTy,
+      triton::gpu::MultipleOperandsRange operands, Location loc) const {
+    if (!elemTy.isInteger(64))
+      return {};
+    auto lhs = operands[0][0];
+    auto rhs = operands[0][1];
+    auto mask = i64_val(0xffffffffULL);
+    auto shift = i64_val(32);
+    auto loL = and_(lhs, mask);
+    auto loR = and_(rhs, mask);
+    auto hiL = lshr(lhs, shift);
+    auto hiR = lshr(rhs, shift);
+    auto lowProduct = mul(loL, loR);
+    auto cross = add(mul(hiL, loR), lshr(lowProduct, shift));
+    auto carry = lshr(cross, shift);
+    auto middle = add(mul(loL, hiR), and_(cross, mask));
+    return {add(add(mul(hiL, hiR), carry), lshr(middle, shift))};
+  }
+};
+
 struct FpToFpOpConversion
     : public triton::gpu::ElementwiseOpConversionBase<triton::FpToFpOp,
                                                       FpToFpOpConversion> {
@@ -177,6 +209,9 @@ void mlir::triton::xpu::populateElementwiseOpToLLVMPatterns(
     LLVMTypeConverter &typeConverter, RewritePatternSet &patterns,
     ModuleAxisInfoAnalysis &axisInfoAnalysis, const TargetInfo &targetInfo,
     PatternBenefit benefit) {
+
+  patterns.add<MulhiUI64OpConversion>(typeConverter, axisInfoAnalysis,
+                                    PatternBenefit(benefit.getBenefit() + 1));
 
   patterns.add<OpToExternCallConversion<triton::PreciseSqrtOp>>(
       typeConverter, axisInfoAnalysis, "_ZN3xpu10__fsqrt_rnEf", benefit);

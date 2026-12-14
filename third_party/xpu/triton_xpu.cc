@@ -29,6 +29,7 @@
 #include "triton/Dialect/LLVMXPU/Transforms/Passes.h"
 
 #include "triton/Target/LLVMXPU/LLVMXPUToLLVMIRTranslation.h"  // registerLLVMXPUDialectTranslation
+#include "lib/Conversion/TritonXPUToLLVM/TargetInfo.h"
 // clang-format on
 
 namespace mlir::triton {
@@ -402,6 +403,11 @@ static void amendLLVMFunc(llvm::Function *func, const XPUMetadata &metadata,
 using ret = py::return_value_policy;
 
 void init_triton_xpu_llvm(py::module &&m) {
+
+  m.def("lower_device_cf_asserts",
+        &mlir::triton::xpu::lowerDeviceCfAssertions);
+  m.def("scalarize_device_tensor_asserts",
+        &mlir::triton::xpu::scalarizeDeviceTensorAssertions);
 
   m.def("get_kernel_name", [](llvm::Module &mod) {
     // Only a defined function can be the kernel entry. SDNN also annotates

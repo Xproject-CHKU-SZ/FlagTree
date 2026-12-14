@@ -55,7 +55,16 @@ public:
             if (!erasedOps.count(loadOps[i]) && !erasedOps.count(loadOps[j])) {
               if (auto load0 = dyn_cast<triton::xpu::GM2LMOp>(loadOps[i])) {
                 auto ptr1 = load0.getPtr();
-                auto ptr2 = cast<triton::xpu::GM2LMOp>(loadOps[j]).getPtr();
+                auto load1 = dyn_cast<triton::xpu::GM2LMOp>(loadOps[j]);
+                if (!load1)
+                  continue;
+                auto ptr2 = load1.getPtr();
+                // A predicated DMA only populates its own mask domain. The
+                // same address does not imply the same staged buffer content.
+                bool sameDomain = load0.getLen() == load1.getLen() &&
+                                  load0.getOther() == load1.getOther() &&
+                                  load0->getAttrDictionary() == load1->getAttrDictionary() &&
+                                  load0.getType() == load1.getType();
                 bool noInplace = true;
                 for (auto user : ptr1.getUsers()) {
                   if (auto storeOp = dyn_cast<triton::xpu::LM2GMOp>(user)) {
@@ -65,7 +74,7 @@ public:
                     }
                   }
                 }
-                if (noInplace && ptr1 == ptr2) {
+                if (noInplace && sameDomain && ptr1 == ptr2) {
                   loadOps[j]->getResults().replaceAllUsesWith(
                       loadOps[i]->getResults());
                   erasedOps.insert(loadOps[j]);
@@ -73,7 +82,15 @@ public:
               } else if (auto load0 =
                              dyn_cast<triton::xpu::GM2LMMaskOp>(loadOps[i])) {
                 auto ptr1 = load0.getPtr();
-                auto ptr2 = cast<triton::xpu::GM2LMMaskOp>(loadOps[j]).getPtr();
+                auto load1 = dyn_cast<triton::xpu::GM2LMMaskOp>(loadOps[j]);
+                if (!load1)
+                  continue;
+                auto ptr2 = load1.getPtr();
+                bool sameDomain = load0.getMask() == load1.getMask() &&
+                                  load0.getLen() == load1.getLen() &&
+                                  load0.getOther() == load1.getOther() &&
+                                  load0->getAttrDictionary() == load1->getAttrDictionary() &&
+                                  load0.getType() == load1.getType();
                 bool noInplace = true;
                 for (auto user : ptr1.getUsers()) {
                   if (auto storeOp = dyn_cast<triton::xpu::LM2GMMaskOp>(user)) {
@@ -83,7 +100,7 @@ public:
                     }
                   }
                 }
-                if (noInplace && ptr1 == ptr2) {
+                if (noInplace && sameDomain && ptr1 == ptr2) {
                   loadOps[j]->getResults().replaceAllUsesWith(
                       loadOps[i]->getResults());
                   erasedOps.insert(loadOps[j]);

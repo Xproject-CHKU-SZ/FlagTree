@@ -6,11 +6,20 @@
 #include "triton/Target/LLVMIR/IntrinsicAttrTable.h"
 #include "Utility.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "triton/Dialect/Triton/IR/Dialect.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 // clang-format on
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 
 using namespace mlir;
 
@@ -21,7 +30,8 @@ namespace xpu {
 namespace {
 
 // declare __assert_fail(i8*, i8*, i32, i8*) as an external function.
-// Same shape as glibc's, which is what the XTDK device runtime provides.
+// The SDK expands this fixed four-argument ABI into diagnostics and a trap.
+// No host or device libc implementation is assumed at final linking.
 LLVM::LLVMFuncOp getAssertFailDeclaration(RewriterBase &rewriter) {
   auto moduleOp = rewriter.getBlock()->getParent()->getParentOfType<ModuleOp>();
   StringRef funcName("__assert_fail");
@@ -31,7 +41,7 @@ LLVM::LLVMFuncOp getAssertFailDeclaration(RewriterBase &rewriter) {
   auto *ctx = rewriter.getContext();
   auto funcType = LLVM::LLVMFunctionType::get(
       void_ty(ctx), {ptr_ty(ctx), ptr_ty(ctx), i32_ty, ptr_ty(ctx)},
-      /*isVarArg=*/true);
+      /*isVarArg=*/false);
   RewriterBase::InsertionGuard guard(rewriter);
   rewriter.setInsertionPointToStart(moduleOp.getBody());
   // The one gate (see IntrinsicAttrTable.h): not a table name, created plain.
@@ -64,11 +74,11 @@ LLVM::LLVMFuncOp getAssertFailDeclaration(RewriterBase &rewriter) {
 //                                        i64 outstream, i64 strOffset, ptr
 //                                        %buf)
 //   call void @__xpuprintf_upload_string_dw__(i32 nBytes, i64 dw, i64 off, ptr
-//   %buf)  × ceil(len/8) call void @__xpuprintf_upload_arg__(i64 arg, i64 off,
-//   ptr %buf)                   × argc call void @__xpuprintf_update_tail__(i32
+//   %buf)  脳 ceil(len/8) call void @__xpuprintf_upload_arg__(i64 arg, i64 off,
+//   ptr %buf)                   脳 argc call void @__xpuprintf_update_tail__(i32
 //   argc, i64 packetLen, ptr %buf)
 //
-// Layout: chunk_header (8B) + header (32B) + argc × 8B args, then the format
+// Layout: chunk_header (8B) + header (32B) + argc 脳 8B args, then the format
 // string.  packetLen = alignTo(8 + 32 + argc*8 + strlen, 256).
 //
 // Unlike a SIMT-style lowering there is no SIMT lane loop here: XPU runs
@@ -211,7 +221,7 @@ void emitXPUPrintf(RewriterBase &rewriter, StringRef fmtStr, ValueRange args,
   size_t argc = args.size();
   size_t fmtLen = fmtStr.size();
 
-  // Packet layout: chunk header + header + argc×8 + format string, aligned.
+  // Packet layout: chunk header + header + argc脳8 + format string, aligned.
   size_t strOffset = xpuPrintfChunkHeaderSize + xpuPrintfHeaderSize + argc * 8;
   size_t packetLen = alignTo(strOffset + fmtLen, xpuPrintfChunkAlign);
 
@@ -429,8 +439,14 @@ void TargetInfo::assertFail(RewriterBase &rewriter, Location loc,
   auto b = TritonLLVMOpBuilder(loc, rewriter);
   LLVM::LLVMFuncOp assertFn = getAssertFailDeclaration(rewriter);
 
-  while (auto callLoc = dyn_cast<CallSiteLoc>(loc))
-    loc = callLoc.getCallee();
+  while (true) {
+    if (auto callLoc = dyn_cast<CallSiteLoc>(loc))
+      loc = callLoc.getCallee();
+    else if (auto nameLoc = dyn_cast<NameLoc>(loc))
+      loc = nameLoc.getChildLoc();
+    else
+      break;
+  }
   if (auto fileLineColLoc = dyn_cast<FileLineColLoc>(loc)) {
     file = fileLineColLoc.getFilename();
     line = fileLineColLoc.getLine();
@@ -450,6 +466,174 @@ void TargetInfo::assertFail(RewriterBase &rewriter, Location loc,
       LLVM::addStringToModule(loc, rewriter, "assertFunc_", funcString);
   SmallVector<Value> operands = {messageVal, fileVal, b.i32_val(line), funcVal};
   LLVM::CallOp::create(rewriter, loc, assertFn, operands);
+}
+
+int scalarizeDeviceTensorAssertions(ModuleOp module) {
+  // Shared's frontend only accepts scalar assertions. Recompute each lane's
+  // scalar predicate and fold it, keeping the original assertion/diagnostic.
+  // Do not extract from a bufferized tensor here: SDNN schedules its producer
+  // on a selected core but leaves scalar SCF consumers on every core, causing
+  // unsynchronized reads and false assertions. Scalar global loads avoid that
+  // cross-pipeline handoff. Unsupported producers fail closed before mutation.
+  SmallVector<triton::AssertOp> assertions;
+  module.walk([&](triton::AssertOp op) {
+    if (isa<RankedTensorType>(op.getCondition().getType()))
+      assertions.push_back(op);
+  });
+  auto supported = [&](auto &&self, Value value, triton::AssertOp assertion) -> bool {
+    auto type = dyn_cast<RankedTensorType>(value.getType());
+    if (!type)
+      return true;
+    Operation *op = value.getDefiningOp();
+    if (!type.hasStaticShape() || !op || op->getNumResults() != 1)
+      return false;
+    StringRef name = op->getName().getStringRef();
+    if (name == "arith.constant") {
+      auto dense = dyn_cast_or_null<DenseElementsAttr>(op->getAttr("value"));
+      return dense && dense.isSplat();
+    }
+    if (name == "tt.load") {
+      auto isVolatile = op->getAttrOfType<BoolAttr>("isVolatile");
+      if ((isVolatile && isVolatile.getValue()) || op->getBlock() != assertion->getBlock())
+        return false;
+      // Re-reading a source after an intervening write/call is not equivalent.
+      for (Operation *next = op->getNextNode(); next != assertion; next = next->getNextNode()) {
+        if (!next || (!isMemoryEffectFree(next) &&
+                      !isa<triton::LoadOp, triton::AssertOp>(next)))
+          return false;
+      }
+    } else if (name != "tt.make_range" && name != "tt.splat" &&
+               name != "tt.expand_dims" && name != "tt.broadcast" &&
+               name != "tt.addptr" && op->getName().getDialectNamespace() != "arith") {
+      return false;
+    }
+    if (op->getNumRegions())
+      return false;
+    return llvm::all_of(op->getOperands(), [&](Value operand) {
+      return self(self, operand, assertion);
+    });
+  };
+  for (auto assertion : assertions) {
+    auto type = cast<RankedTensorType>(assertion.getCondition().getType());
+    if (!type.getElementType().isInteger(1) ||
+        !supported(supported, assertion.getCondition(), assertion)) {
+      assertion.emitError("unsupported SDNN tensor assertion producer; scalar lane replay requires static "
+                          "arith/index operations and nonvolatile global loads without intervening writes");
+      return -1;
+    }
+  }
+  IRRewriter rewriter(module.getContext());
+  for (auto assertion : assertions) {
+    Value condition = assertion.getCondition();
+    auto type = cast<RankedTensorType>(condition.getType());
+    auto loc = assertion.getLoc();
+    rewriter.setInsertionPoint(assertion);
+    Value zero = arith::ConstantIndexOp::create(rewriter, loc, 0);
+    Value one = arith::ConstantIndexOp::create(rewriter, loc, 1);
+    Value seed = arith::ConstantOp::create(rewriter, loc, rewriter.getBoolAttr(true));
+    SmallVector<Value> bounds;
+    for (int64_t size : type.getShape())
+      bounds.push_back(arith::ConstantIndexOp::create(rewriter, loc, size));
+    std::function<Value(OpBuilder &, Value, ArrayRef<Value>)> lane;
+    lane = [&](OpBuilder &builder, Value value, ArrayRef<Value> indices) -> Value {
+      auto tensor = dyn_cast<RankedTensorType>(value.getType());
+      if (!tensor)
+        return value;
+      Operation *op = value.getDefiningOp();
+      StringRef name = op->getName().getStringRef();
+      if (name == "arith.constant") {
+        auto dense = cast<DenseElementsAttr>(op->getAttr("value"));
+        return arith::ConstantOp::create(builder, loc,
+                                         cast<TypedAttr>(dense.getSplatValue<Attribute>()));
+      }
+      if (name == "tt.splat")
+        return op->getOperand(0);
+      if (name == "tt.make_range") {
+        Value index = arith::IndexCastOp::create(builder, loc, tensor.getElementType(), indices.front());
+        int64_t start = op->getAttrOfType<IntegerAttr>("start").getInt();
+        Value base = arith::ConstantOp::create(builder, loc, builder.getIntegerAttr(tensor.getElementType(), start));
+        return arith::AddIOp::create(builder, loc, index, base);
+      }
+      if (name == "tt.expand_dims") {
+        SmallVector<Value> source(indices);
+        source.erase(source.begin() + op->getAttrOfType<IntegerAttr>("axis").getInt());
+        return lane(builder, op->getOperand(0), source);
+      }
+      if (name == "tt.broadcast") {
+        auto input = cast<RankedTensorType>(op->getOperand(0).getType());
+        SmallVector<Value> source(indices);
+        for (unsigned axis = 0; axis < source.size(); ++axis)
+          if (input.getDimSize(axis) == 1)
+            source[axis] = zero;
+        return lane(builder, op->getOperand(0), source);
+      }
+      SmallVector<Value> operands;
+      for (Value operand : op->getOperands())
+        operands.push_back(lane(builder, operand, indices));
+      OperationState state(loc, op->getName());
+      state.addOperands(operands);
+      state.addTypes(tensor.getElementType());
+      state.addAttributes(op->getAttrs());
+      return builder.create(state)->getResult(0);
+    };
+    SmallVector<Value> indices;
+    std::function<Value(OpBuilder &, Value, unsigned)> fold;
+    fold = [&](OpBuilder &builder, Value all, unsigned axis) -> Value {
+      if (axis == bounds.size())
+        return arith::AndIOp::create(builder, loc, all, lane(builder, condition, indices));
+      auto loop = builder.create<scf::ForOp>(
+          loc, zero, bounds[axis], one, ValueRange{all},
+          [&](OpBuilder &nested, Location nestedLoc, Value iv, ValueRange args) {
+            indices.push_back(iv);
+            Value next = fold(nested, args.front(), axis + 1);
+            indices.pop_back();
+            scf::YieldOp::create(nested, nestedLoc, next);
+          });
+      return loop.getResult(0);
+    };
+    assertion->setOperand(0, fold(rewriter, seed, 0));
+  }
+  if (failed(verify(module)))
+    return -1;
+  return static_cast<int>(assertions.size());
+}
+
+int lowerDeviceCfAssertions(ModuleOp module, int arch, int bufferSize,
+                            bool useMaskZero) {
+  // SDNN emits cf.assert; reuse the ordinary XPU assertion ABI instead of
+  // generic CF-to-LLVM lowering, which would introduce host puts()/abort().
+  SmallVector<cf::AssertOp> assertions;
+  module.walk([&](cf::AssertOp op) { assertions.push_back(op); });
+  if (assertions.empty())
+    return 0;
+  IRRewriter rewriter(module.getContext());
+  TargetInfo targetInfo(arch, bufferSize, useMaskZero);
+  for (auto assertion : assertions) {
+    auto loc = assertion.getLoc();
+    auto condition = assertion.getArg();
+    if (!condition.getType().isInteger(1)) {
+      assertion.emitError("XPU cf.assert requires a scalar i1 condition");
+      return -1;
+    }
+    auto function = assertion->getParentOfType<LLVM::LLVMFuncOp>();
+    if (!function) {
+      assertion.emitError("XPU cf.assert must be inside an LLVM function");
+      return -1;
+    }
+    auto *before = assertion->getBlock();
+    auto *continuation = rewriter.splitBlock(before, assertion->getIterator());
+    auto *failure = rewriter.createBlock(continuation);
+    rewriter.setInsertionPointToEnd(before);
+    LLVM::CondBrOp::create(rewriter, loc, condition, continuation, failure);
+    rewriter.setInsertionPointToEnd(failure);
+    targetInfo.assertFail(rewriter, loc, assertion.getMsg(), "<sdnn>",
+                          function.getName(), 0);
+    LLVM::UnreachableOp::create(rewriter, loc);
+    rewriter.eraseOp(assertion);
+  }
+  if (failed(verify(module)))
+    return -1;
+  return static_cast<int>(assertions.size());
 }
 
 int TargetInfo::getSharedAddressSpace() const { return 2; }
