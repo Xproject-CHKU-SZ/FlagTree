@@ -175,6 +175,10 @@ def _merge_xpu_package_dir(existing_package_dir):
     package_dir = dict(existing_package_dir or {})
     package_dir[""] = XPU_PYTHON_ROOT
 
+    # Unified IR is shared by all backends, not part of the XPU Triton overlay.
+    if (Path(FLAGTREE_PYTHON_ROOT) / "flagtree_model_ir" / "__init__.py").is_file():
+        package_dir.setdefault("flagtree_model_ir", f"{FLAGTREE_PYTHON_ROOT}/flagtree_model_ir")
+
     for package in find_packages(where=XPU_PYTHON_ROOT, include=["triton", "triton.*"]):
         rel_package_path = package.replace(".", "/")
         package_dir[package] = f"{XPU_PYTHON_ROOT}/{rel_package_path}"
