@@ -823,8 +823,8 @@ def _install_hf_model_compat():
 
     from transformers.modeling_utils import PreTrainedModel
 
-    mover = PreTrainedModel._move_missing_keys_from_meta_to_device
-    if not getattr(mover, "_supa_tied_keys", False):
+    mover = getattr(PreTrainedModel, "_move_missing_keys_from_meta_to_device", None)
+    if mover is not None and not getattr(mover, "_supa_tied_keys", False):
 
         def _move_missing_keys(self, *args, **kwargs):
             if not hasattr(self, "all_tied_weights_keys"):
