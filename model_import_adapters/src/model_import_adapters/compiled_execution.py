@@ -3,10 +3,58 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from .unified_ir import compare_outputs, load_core_aten, load_example_inputs, sha256_file
+
+
+_inductor_device_properties_lock = threading.RLock()
+
+
+@contextmanager
+def _xpu_inductor_device_properties_context(device: str) -> Iterator[int | None]:
+    """Expose the Triton XPU architecture to Inductor's CUDA compatibility shim."""
+
+    if os.environ.get("FLAGTREE_BACKEND") != "xpu" or not device.startswith("cuda"):
+        yield None
+        return
+
+    from triton.runtime import driver
+
+    target = driver.active.get_current_target()
+    architecture = target.arch
+    if target.backend not in {"cuda", "xpu"} or architecture not in {2, 3, 4, 5}:
+        raise RuntimeError(
+            "XPU compilation requires a supported Triton XPU target; "
+            f"received backend={target.backend!r}, arch={architecture!r}"
+        )
+
+    from torch._inductor.runtime.hints import DeviceProperties
+
+    descriptor = DeviceProperties.__dict__["create"]
+    original_create = DeviceProperties.create
+    target_index = int(device.rsplit(":", 1)[1]) if ":" in device else None
+
+    def create_with_xpu_arch(cls: type, requested_device: Any) -> Any:
+        properties = original_create(requested_device)
+        requested_index = getattr(requested_device, "index", None)
+        if (
+            getattr(requested_device, "type", None) == "cuda"
+            and (target_index is None or requested_index in {None, target_index})
+        ):
+            return properties._replace(cc=architecture, major=None)
+        return properties
+
+    with _inductor_device_properties_lock:
+        DeviceProperties.create = classmethod(create_with_xpu_arch)
+        try:
+            yield architecture
+        finally:
+            DeviceProperties.create = descriptor
 
 
 def _retarget_factory_devices(module: Any, device: str) -> int:
@@ -122,9 +170,10 @@ def run_exported_program_on_device(
         input_schema,
         device=device,
     )
-    compiled_module = torch.compile(device_module, fullgraph=fullgraph)
-    with torch.no_grad():
-        device_output = compiled_module(*device_args, **device_kwargs)
+    with _xpu_inductor_device_properties_context(device) as inductor_xpu_arch:
+        compiled_module = torch.compile(device_module, fullgraph=fullgraph)
+        with torch.no_grad():
+            device_output = compiled_module(*device_args, **device_kwargs)
     if device.startswith("cuda"):
         torch.cuda.synchronize(torch.device(device))
     outputs = compare_outputs(cpu_output, device_output, atol=atol, rtol=rtol)
@@ -152,6 +201,7 @@ def run_exported_program_on_device(
             "fullgraph": fullgraph,
             "torch_cuda_available": bool(torch.cuda.is_available()),
             "visible_device_count": int(torch.cuda.device_count()),
+            "inductor_xpu_arch": inductor_xpu_arch,
             "visible_device_name": (
                 torch.cuda.get_device_name(torch.device(device).index or 0)
                 if device.startswith("cuda") and torch.cuda.is_available()

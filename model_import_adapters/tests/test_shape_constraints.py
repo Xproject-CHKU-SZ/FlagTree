@@ -28,6 +28,26 @@ def program(shapes, ranges=None):
 
 
 class ShapeConstraintTests(unittest.TestCase):
+    def test_unbound_export_range_does_not_change_input_contract(self):
+        class Symbol(str):
+            is_Symbol = True
+
+        class Derived(str):
+            free_symbols = {"s3"}
+
+        shapes = {"pixels": (Symbolic("13*s0", ["s0"]), 512)}
+        schema = {"positional": ["arg_0"], "keyword": []}
+        bound = NS(lower=1, upper=4)
+        ranges = {Symbol("s0"): bound, Symbol("s3"): bound, Derived("2*s3"): bound}
+        original = dict(ranges)
+        original[Symbol("s77")] = NS(lower=2, upper="int_oo")
+        saved = build(program(shapes, original), schema)
+        self.assertEqual(saved, build(program(shapes, ranges), schema))
+        self.assertEqual(len(original), 4)
+        self.assertEqual([x["expression"] for x in saved["range_constraints"]], ["2*s3", "s0", "s3"])
+        ranges[Symbol("s0")] = NS(lower=2, upper=4)
+        self.assertNotEqual(saved, build(program(shapes, ranges), schema))
+
     def test_shared_symbol_sources_and_static_axes(self):
         s = Symbolic("s0", ["s0"])
         result = build(program({"ids": (s, 24), "mask": (s, 24)}, {"s0": NS(lower=1, upper=4)}), {"positional": ["arg_0", "arg_1"], "keyword": []})
