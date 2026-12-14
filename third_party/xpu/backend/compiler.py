@@ -440,11 +440,15 @@ class XPUBackend(BaseBackend):
             passes.common.add_symbol_dce(pm)
         elif metadata["is_sdnn"]:
             xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
+            if opt.arch == 3:
+                xpu.passes.ttsdnnir.add_preserve_bf16_rounding_pass(pm)
             if opt.arch < 4:
                 if metadata["use_int4_w4a8"]:
                     xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
                 else:
                     xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, TTSDNN_F_MATMUL_FAST_MODE)
+            if opt.arch == 3:
+                xpu.passes.ttsdnnir.add_capture_rank1_wrap_pass(pm)
             xpu.passes.ttsdnnir.add_convert_triton_to_tritonsdnn_pass(pm, opt.arch, opt.load_tile_size)
             passes.ttir.add_loop_aware_cse(pm)
             xpu.passes.ttsdnnir.add_linalg_to_tritonsdnn_pass(pm, opt.arch)
@@ -483,6 +487,8 @@ class XPUBackend(BaseBackend):
                 xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
             else:
                 xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
+            if opt.arch == 3:
+                xpu.passes.ttsdnnir.add_repair_rank1_wrap_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_loop_grid_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_hoist_loop_invariant_dma_pass(pm, opt.arch)
             # FlagTree: defer_event_coloring (arch5-only wiring) needs the
@@ -828,7 +834,10 @@ class XPUBackend(BaseBackend):
         if assertion_evidence:
             import json
             manager = get_cache_manager(metadata["hash"])
-            manager.put(ir_text, f"{metadata['name']}.assert-lowered.llir")
+            input_ir = assertion_evidence.pop("input_ir")
+            lowered_ir = assertion_evidence.pop("lowered_ir")
+            manager.put(input_ir, f"{metadata['name']}.assert-input.llir")
+            manager.put(lowered_ir, f"{metadata['name']}.assert-lowered.llir")
             manager.put(json.dumps(assertion_evidence, indent=2),
                         f"{metadata['name']}.assert-lowering.json")
         llc_extra = llvm19_toolchain.llc_flags(_LLC_EXTRA, metadata)
