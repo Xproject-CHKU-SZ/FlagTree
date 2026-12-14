@@ -178,7 +178,7 @@ class AddressEvaluator:
         raise AssertionError(f"Unhandled view: {op}")
 
 
-def assert_addresses(text, period, length, block):
+def assert_addresses(text, period, length, block, *, full=False):
     ssa = AddressEvaluator.ssa
     lines = text.splitlines()
     starts = [i for i, line in enumerate(lines) if " = scf.for " in line]
@@ -212,7 +212,7 @@ def assert_addresses(text, period, length, block):
                 assert 0 <= src[1] + lane < period
                 actual[dst[1] + lane] = src[1] + lane
             pos = inner.value(yielded[1])
-        valid = max(0, min(block, length - pid * block))
+        valid = block if full else max(0, min(block, length - pid * block))
         assert actual == {lane: (pid * block + lane) % period for lane in range(valid)}
 
 
@@ -232,6 +232,17 @@ def test_maskless_periodic_tile_is_captured(tmp_path, monkeypatch):
     ctx, mod = parse(tmp_path, text)
     run(ctx, mod, (lib.xpu.passes.ttsdnnir.add_capture_rank1_wrap_pass, ()))
     assert "unmasked_width = 16" in dump(ctx, mod, monkeypatch, tmp_path, "full_tile")
+
+
+@pytest.mark.parametrize("period", [2, 7, 17, 31, 32, 4099])
+@pytest.mark.parametrize("block", [16, 512, 1024])
+def test_maskless_dma_addresses(tmp_path, monkeypatch, period, block):
+    # Even when the store is masked, every lane of the load is active.
+    length = block + 3
+    text = module_text(period, length, block).replace("tt.load %ptr, %mask", "tt.load %ptr")
+    ctx, mod = parse(tmp_path, text)
+    run(ctx, mod, *through_repair())
+    assert_addresses(dump(ctx, mod, monkeypatch, tmp_path, "full"), period, length, block, full=True)
 
 
 @pytest.mark.parametrize("change", [

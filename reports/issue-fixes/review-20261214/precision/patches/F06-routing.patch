@@ -1,0 +1,204 @@
+--- a/python/triton/experimental/graph_fusion/_model_inductor.py
++++ b/python/triton/experimental/graph_fusion/_model_inductor.py
+@@ -903,7 +903,7 @@
+         if norms:
+             if discover_fp16_islands:
+                 record.setdefault('precision_proposals', []).append(FP16_NORM_ROUTE)
+-            if vendor_fp16_norm or engine_schedule:
++            if vendor_fp16_norm or vendor_fp16_softmax or engine_schedule:
+                 record.update(route=FP16_NORM_ROUTE, regions=sites + norms)
+         if matrices:
+             if discover_fp16_islands:
+@@ -918,16 +918,21 @@
+                 record.update(route=FP16_SOFTMAX_ROUTE, regions=sites + norms + softmax)
+         lm = _fp16_lm_regions(graph) if on_p800 and (discover_fp16_islands or fp16_lm) else []
+         if discover_fp16_islands and (linears or norms or lm):
+-            record.setdefault('precision_proposals', []).extend(_fp16_combinations(linears, norms, lm))
++            record.setdefault('precision_proposals', []).extend(_fp16_combinations(linears, norms, lm, softmax))
+         if fp16_lm or (vendor_fp16_linear and vendor_fp16_norm):
+             enabled = dict(vendor_fp16_linear=bool(vendor_fp16_linear and linears),
++                           vendor_fp16_softmax=bool(vendor_fp16_softmax and softmax),
+                            vendor_fp16_norm=bool(vendor_fp16_norm and norms), fp16_lm=bool(fp16_lm and lm))
++            if vendor_fp16_softmax and not softmax and norms:
++                enabled['vendor_fp16_norm'] = True
+             # A task tower can contain only a subset of the original sites.
+             # Attribute only the options actually applied in this graph.
+             route_options = {k: True for k, v in enabled.items() if v}
+             for name, flags in FP16_SCHEDULE_ROUTES.items():
+                 if flags == route_options:
+-                    regions = (linears if vendor_fp16_linear else []) + (sites + norms if vendor_fp16_norm else [])
++                    regions = (linears if vendor_fp16_linear else []) + (sites + norms if vendor_fp16_norm or vendor_fp16_softmax else [])
++                    if vendor_fp16_softmax:
++                        regions += softmax
+                     record.update(route=name, regions=regions + (lm if fp16_lm else []))
+                     break
+         try:
+@@ -979,12 +984,13 @@
+     FP16_NORM_ROUTE + '_lm': dict(vendor_fp16_norm=True, fp16_lm=True),
+     FP16_LINEAR_NORM_ROUTE: dict(vendor_fp16_linear=True, vendor_fp16_norm=True),
+     FP16_LINEAR_NORM_ROUTE + '_lm': dict(vendor_fp16_linear=True, vendor_fp16_norm=True, fp16_lm=True),
++    FP16_SOFTMAX_ROUTE + '_lm': dict(vendor_fp16_softmax=True, fp16_lm=True),
+ }
+ 
+ 
+-def _fp16_combinations(linears, norms, lm):
++def _fp16_combinations(linears, norms, lm, softmax=()):
+     available = {k for k, sites in (('vendor_fp16_linear', linears), ('vendor_fp16_norm', norms),
+-                                     ('fp16_lm', lm)) if sites}
++                                     ('fp16_lm', lm), ('vendor_fp16_softmax', softmax)) if sites}
+     return [key for key, flags in FP16_SCHEDULE_ROUTES.items() if flags.keys() <= available]
+ 
+ 
+@@ -1085,16 +1091,22 @@
+         return
+     norms = _fp16_norm_regions(graph)
+     matrices = _fp16_engine_regions(graph) if wanted is None or FP16_ENGINE_ROUTE in wanted else []
+-    softmax = _fp16_softmax_regions(graph) if wanted is None or FP16_SOFTMAX_ROUTE in wanted else []
++    need_softmax = (wanted is None or FP16_SOFTMAX_ROUTE in wanted
++                    or any(flags.get('vendor_fp16_softmax') for name, flags in FP16_SCHEDULE_ROUTES.items()
++                           if name in wanted))
++    softmax = _fp16_softmax_regions(graph) if need_softmax else []
+     gelu = _fp16_gelu_regions(graph)
+     if wanted is None or not wanted.isdisjoint(FP16_SCHEDULE_ROUTES):
+         linears, lm = _fp16_linear_regions(graph), _fp16_lm_regions(graph)
+-        for route in _fp16_combinations(linears, norms, lm):
++        for route in _fp16_combinations(linears, norms, lm, softmax):
+             if wanted is not None and route not in wanted:
+                 continue
+             options = dict(FP16_SCHEDULE_ROUTES[route])
+             regions = list(linears) if options.get('vendor_fp16_linear') else []
+-            if options.get('vendor_fp16_norm'):
++            if options.get('vendor_fp16_softmax'):
++                regions += softmax
++                options['vendor_fp16_norm'] = bool(norms)
++            if options.get('vendor_fp16_norm') or options.get('vendor_fp16_softmax'):
+                 options['vendor_fp16_gelu'] = bool(gelu)
+                 regions += gelu + norms
+             if options.pop('fp16_lm', False):
+--- a/python/triton/experimental/graph_fusion/_whole_model_selection.py
++++ b/python/triton/experimental/graph_fusion/_whole_model_selection.py
+@@ -223,6 +223,20 @@
+         winner = min(means, key=means.get)
+         comparison = preferred
+         parent = record['resource_variants'].get(winner, {}).get('parent')
++        # A single long sample can hide a faster complete path even when
++        # there is no preferred baseline. Keep the arithmetic-mean contract
++        # and all samples. Use the median only to request a fresh full block.
++        if comparison not in valid and parent not in valid and attempt < max_remeasurements and len(valid) > 1:
++            medians = {name: statistics.median(item['raw_seconds'])
++                       for name, item in record['candidates'].items()}
++            if medians[winner] > min(medians.values()):
++                record.setdefault('timing_attempts', []).append(dict(
++                    attempt=attempt, reason='mean_median_disagreement', candidates=record['candidates'],
++                    mean_seconds=means, median_seconds=medians))
++                record['candidates'] = {
++                    name: dict(validated_examples=item['validated_examples'], raw_seconds=[], round_means=[])
++                    for name, item in record['candidates'].items()}
++                continue
+         if parent in valid and (comparison not in valid or means[parent] < means[comparison]):
+             # A resource change must improve its complete baseline stably,
+             # including when original-dtype eager failed the FP32 contract.
+--- a/python/test/unit/runtime/test_graph_fusion_fp16_schedules.py
++++ b/python/test/unit/runtime/test_graph_fusion_fp16_schedules.py
+@@ -30,6 +30,7 @@
+ @pytest.mark.parametrize('rows,dtype,write,device,expected', [
+     (256, torch.half, False, True, True), (257, torch.half, False, True, True),
+     (255, torch.half, False, True, False), (257, torch.float, False, True, False),
++    (257, torch.bfloat16, False, True, False),
+     (257, torch.half, True, True, False), (257, torch.half, False, False, False)])
+ def test_tile_invitation(rows, dtype, write, device, expected):
+     gm, _ = graph_with_residual(rows, dtype, write)
+@@ -44,21 +45,27 @@
+     with patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800', return_value=True), \
+          patch.object(m, '_fp16_linear_regions', return_value=[dict(kind='vendor_fp16_linear')]), \
+          patch.object(m, '_fp16_norm_regions', return_value=[dict(kind='vendor_fp16_layernorm')]), \
++         patch.object(m, '_fp16_softmax_regions', return_value=[dict(kind='vendor_fp16_softmax')]), \
+          patch.object(m, 'compile_native_inductor', side_effect=lambda *a, **kw: kw):
+         native = m.native_inductor_backend(audit=audit, environment_key='test', discover_fp16_islands=True)(gm, examples)
+         assert 'fp16_lm_audit' not in native and not native.get('vendor_fp16_linear') and not native.get('vendor_fp16_norm')
+         assert set(m.FP16_SCHEDULE_ROUTES) <= set(audit[0]['precision_proposals'])
+-        assert len(m.FP16_SCHEDULE_ROUTES) == 5
++        assert len(m.FP16_SCHEDULE_ROUTES) == 6
+         for k, options in m.FP16_SCHEDULE_ROUTES.items():
+             kw = m.native_inductor_backend(audit=audit, environment_key='test', **options)(gm, examples)
+             assert audit[-1]['route'] == k
+-            for label in ('vendor_fp16_linear', 'vendor_fp16_norm'):
+-                assert kw.get(label, False) == options.get(label, False)
++            expected = dict(options)
++            if expected.get('vendor_fp16_softmax'):
++                expected['vendor_fp16_norm'] = True
++            for label in ('vendor_fp16_linear', 'vendor_fp16_norm', 'vendor_fp16_softmax'):
++                assert kw.get(label, False) == expected.get(label, False)
+             assert ('fp16_lm_audit' in kw) == options.get('fp16_lm', False)
+             record = dict(rejected=[], candidate_regions={})
+             direct = {}
+             m._append_fp16_norm_and_schedule(direct, gm, examples, record, {k})
+             assert list(direct) == [k] and not record['rejected']
++            for label in ('vendor_fp16_linear', 'vendor_fp16_norm', 'vendor_fp16_softmax'):
++                assert direct[k].get(label, False) == expected.get(label, False)
+             assert ('fp16_lm_audit' in direct[k]) == ('fp16_lm_audit' in kw)
+         assert before == gm.code
+ 
+@@ -68,6 +75,29 @@
+     assert not m._fp16_combinations([1], [], [])
+     assert m._fp16_combinations([1], [1], []) == [m.FP16_LINEAR_NORM_ROUTE]
+     assert set(m._fp16_combinations([], [1], [1])) == {m.FP16_LM_ROUTE, m.FP16_NORM_ROUTE + '_lm'}
++    assert set(m._fp16_combinations([], [], [1], [1])) == {m.FP16_LM_ROUTE, m.FP16_SOFTMAX_ROUTE + '_lm'}
++    assert not m._fp16_combinations([], [], [], [1])
++
++
++@pytest.mark.parametrize('norm,softmax,lm,expected', [
++    (True, True, True, m.FP16_SOFTMAX_ROUTE + '_lm'), (False, True, True, m.FP16_SOFTMAX_ROUTE + '_lm'),
++    (True, True, False, m.FP16_SOFTMAX_ROUTE), (True, False, True, m.FP16_NORM_ROUTE + '_lm'),
++    (True, False, False, m.FP16_NORM_ROUTE), (False, False, True, m.FP16_LM_ROUTE),
++])
++def test_softmax_combination_only_attributes_active_tower_sites(norm, softmax, lm, expected):
++    gm, examples = graph_with_residual(257)
++    audit = []
++    with patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800', return_value=True), \
++         patch.object(m, '_fp16_norm_regions', return_value=['norm'] if norm else []), \
++         patch.object(m, '_fp16_softmax_regions', return_value=['softmax'] if softmax else []), \
++         patch.object(m, '_fp16_lm_regions', return_value=['lm'] if lm else []), \
++         patch.object(m, 'compile_native_inductor', side_effect=lambda *a, **kw: kw):
++        kw = m.native_inductor_backend(audit=audit, environment_key='test', fp16_lm=True,
++                                        vendor_fp16_softmax=True)(gm, examples)
++    assert audit[-1]['route'] == expected
++    assert kw.get('vendor_fp16_norm', False) is norm
++    assert kw.get('vendor_fp16_softmax', False) is softmax
++    assert ('fp16_lm_audit' in kw) is lm
+ 
+ 
+ def test_scoped_schedule_is_restored_on_compile_error():
+--- a/python/test/unit/runtime/test_graph_fusion_whole_model_selection.py
++++ b/python/test/unit/runtime/test_graph_fusion_whole_model_selection.py
+@@ -8,6 +8,30 @@
+ 
+ 
+ class SelectionTests(unittest.TestCase):
++    def test_no_preferred_route_retimes_every_candidate_on_mean_median_disagreement(self):
++        for budget, fresh, expected in [(0, 146., 'engine'), (1, 146., 'softmax'), (1, 300., 'engine')]:
++            times = dict(engine=[259.] * 24, softmax=[2390.] + [146.] * 11 + [fresh] * 12)
++            routes = {key: ModelRoute(lambda name=key: name) for key in times}
++            order = []
++            record = {}
++
++            def measure(call):
++                key = call()
++                order.append(key)
++                return [times[key].pop(0) for _ in range(3)]
++
++            selected = select_whole_model(routes, validation_inputs=[((), {})],
++                validate=lambda key, out, args, kwargs: self.assertEqual(key, out),
++                measure=measure, record=record, max_remeasurements=budget)
++            self.assertEqual(selected(), expected)
++            self.assertEqual(order, ['engine', 'softmax', 'softmax', 'engine'] * (2 + 2 * budget))
++            if budget:
++                old, = record['timing_attempts']
++                self.assertEqual(old['reason'], 'mean_median_disagreement')
++                self.assertEqual(old['candidates']['softmax']['raw_seconds'], [2390.] + [146.] * 11)
++                self.assertEqual(old['median_seconds']['softmax'], 146.)
++                self.assertEqual(record['candidates']['softmax']['raw_seconds'], [fresh] * 12)
++
+     def test_layout_compile_rejection_preserves_parent_and_device_fault_propagates(self):
+         from torch._dynamo.exc import Unsupported
+         class Native:

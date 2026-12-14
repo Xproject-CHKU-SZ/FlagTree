@@ -1,0 +1,81 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp
+@@ -42,9 +42,8 @@
+ bool onlyEarlierWritersAndView(memref::ExpandShapeOp view) {
+   // A reduction immediately written out already has the expected linear
+   // order. Only materialize a padded row buffer for users that need it.
+-  if (llvm::all_of(view.getResult().getUsers(), [](Operation *user) {
+-        return named(user, "sdnn.dma");
+-      }))
++  if (llvm::all_of(view.getResult().getUsers(),
++                   [](Operation *user) { return named(user, "sdnn.dma"); }))
+     return false;
+   // Batch DS treats this singleton view as packed row-broadcast input. Its
+   // consumers already materialize a full matrix; do not repack its source.
+@@ -72,6 +71,57 @@
+     return false;
+   }
+   return true;
++}
++
++// A one-element source does not provide a full vector for the batch
++// mover. Write each destination lane from the one proven source element.
++static void expandScalarRows(ModuleOp module) {
++  SmallVector<Operation *> moves;
++  module.walk([&](Operation *op) {
++    if (!named(op, "sdnn.ds") || !op->hasAttr("batch") ||
++        op->getNumOperands() < 2 || op->getNumResults())
++      return;
++    auto in = dyn_cast<MemRefType>(op->getOperand(0).getType());
++    auto out = dyn_cast<MemRefType>(op->getOperand(1).getType());
++    if (!matrix(in) || !matrix(out) || in.getNumElements() != 1 ||
++        !in.getElementType().isF32() ||
++        out.getElementType() != in.getElementType() || out.getDimSize(0) != 1 ||
++        out.getDimSize(1) < 2 ||
++        !op->getOperand(0).getDefiningOp<memref::ExpandShapeOp>() ||
++        !op->getOperand(1).getDefiningOp<memref::AllocOp>())
++      return;
++    for (Value mask : op->getOperands().drop_front(2)) {
++      auto value = mask.getDefiningOp<arith::ConstantIndexOp>();
++      if (!value || value.value() != 0)
++        return;
++    }
++    moves.push_back(op);
++  });
++  for (Operation *op : moves) {
++    OpBuilder b(op);
++    Location loc = op->getLoc();
++    auto t0 = op->getOperand(0).getType();
++    auto t1 = cast<MemRefType>(op->getOperand(1).getType());
++    OperationState state(loc, "sdnn.core_specialize");
++    state.addOperands({op->getOperand(0), op->getOperand(1)});
++    state.addAttribute("operandSegmentSizes", b.getDenseI32ArrayAttr({1, 1}));
++    state.addRegion();
++    Operation *body = b.create(state);
++    Block *entry = b.createBlock(&body->getRegion(0), {}, {t0, t1}, {loc, loc});
++    b.setInsertionPointToStart(entry);
++    Value zero = arith::ConstantIndexOp::create(b, loc, 0);
++    Value one = arith::ConstantIndexOp::create(b, loc, 1);
++    Value count = arith::ConstantIndexOp::create(b, loc, t1.getDimSize(1));
++    Value scalar = memref::LoadOp::create(b, loc, entry->getArgument(0),
++                                          ValueRange{zero, zero});
++    auto loop = scf::ForOp::create(b, loc, zero, count, one);
++    b.setInsertionPointToStart(loop.getBody());
++    memref::StoreOp::create(b, loc, scalar, entry->getArgument(1),
++                            ValueRange{zero, loop.getInductionVar()});
++    b.setInsertionPointAfter(loop);
++    b.create(OperationState(loc, "sdnn.core_specialize_return"));
++    op->erase();
++  }
+ }
+ 
+ struct SDNNRowContracts
+@@ -226,6 +276,7 @@
+         op->erase();
+       }
+     }
++    expandScalarRows(module);
+     if (failed(verify(module)))
+       signalPassFailure();
+   }

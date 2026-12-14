@@ -1,0 +1,1141 @@
+--- a/python/triton/experimental/graph_fusion/__init__.py
++++ b/python/triton/experimental/graph_fusion/__init__.py
+@@ -34,6 +34,12 @@
+     return prepare(model, **kwargs)
+ 
+ 
++def primitive_fission(families=None):
++    """Explicitly decompose selected composite operations during capture."""
++    from ._primitive_fission import FAMILIES, primitive_fission as mode
++    return mode(FAMILIES if families is None else families)
++
++
+ def p800_inductor_options():
+     """Enable P800 FP32 region arithmetic and the native inference templates."""
+     from torch._inductor import config
+@@ -59,6 +65,7 @@
+     "select_model_routes",
+     "model_candidate_routes",
+     "p800_inductor_options",
++    "primitive_fission",
+     "composition_candidates",
+     "cross_call_candidate",
+     "default_registry",
+--- /dev/null
++++ b/python/triton/experimental/graph_fusion/_p800_dot_region.py
+@@ -0,0 +1,241 @@
++"""Emit closed matrix-expression DAGs from their FX operands and tile demands."""
++from dataclasses import dataclass
++from functools import lru_cache
++import json
++
++import torch
++import triton
++from torch._inductor.lowering import fallback_handler, register_lowering
++
++from ._contraction_search import Dot, RegionSearch, pull_tiles
++from ._model_inductor import _value
++from ._p800_consumer_layout import _reads_values
++from ._p800_product_projection import _matmul
++
++
++@dataclass(frozen=True)
++class Region:
++    nodes: tuple
++    leaves: tuple
++    # Negative refs address inputs; other refs address earlier dots.
++    ops: tuple
++    sizes: tuple
++
++
++def _matrix(t):
++    return (isinstance(t, torch.Tensor) and t.ndim == 2 and t.device.type == 'cuda'
++            and t.dtype == torch.float32 and t.layout == torch.strided and not t.is_neg()
++            and not t.is_conj() and all(type(s) is int and s>0 for s in t.shape)
++            and all(type(s) is int and s>=0 for s in t.stride())
++            and sum((n-1)*s for n,s in zip(t.shape,t.stride())) < 2**31)
++
++
++def discover(graph):
++    def supported(node):
++        if not _matmul(node):
++            return False
++        a,b = map(_value,node.args)
++        c = _value(node)
++        return (all(_matrix(t) for t in (a,b,c)) and a.device == b.device == c.device
++                and a.shape[1] == b.shape[0] and tuple(c.shape)==(a.size(0),b.size(1))
++                and c.is_contiguous() and 2 <= a.size(1) <= 256 and c.numel()<2**31)
++    search = RegionSearch(graph, supported, lambda n:n.op in ('get_attr','placeholder') or _reads_values(n))
++    regions = []
++    for sink in graph.nodes:
++        if sink not in search.supported:
++            continue
++        members = search.producers(sink)
++        if len(members)<2:
++            continue
++        ids = {n:i for i,n in enumerate(members)}
++        leaves = tuple(dict.fromkeys(p for n in members for p in n.args if p not in ids))
++        ids.update({p:-i-1 for i,p in enumerate(leaves)})
++        regions.append(Region(tuple(n.name for n in members),tuple(n.name for n in leaves),
++            tuple(tuple(ids[p] for p in n.args) for n in members),tuple(tuple(_value(p).shape) for p in leaves)))
++    return regions
++
++
++def _program(sizes, ops):
++    shape = {-i-1:(m,n) for i,(m,n) in enumerate(sizes)}
++    dots = []
++    for i,(left,right) in enumerate(ops):
++        m,k = shape[left]
++        k2,n = shape[right]
++        if k!=k2 or not 2<=k<=256:
++            raise ValueError('Unsupported contraction reduction')
++        dots.append(Dot(left,right,max(16,triton.next_power_of_2(k))))
++        shape[i]=(m,n)
++    return shape,dots
++
++
++def plans(graph, clusters, *, regions=None):
++    if regions is None:
++        regions = discover(graph)
++    options = []
++    for region in regions:
++        shape,dots = _program(region.sizes,region.ops)
++        last = len(dots)-1
++        m,n = shape[last]
++        tiles = []
++        leaves = tuple(range(-len(region.leaves),0))
++        for bm in (16,32,64,128):
++            if bm>max(16,triton.next_power_of_2(m)):
++                continue
++            for bn in (16,32,64,128):
++                if bn>max(16,triton.next_power_of_2(n)):
++                    continue
++                demands = pull_tiles(dots,last,(bm,bn))
++                # A reused node may have several offsets for rectangles of the
++                # same size. Count generated tiles by coordinate, not size alone.
++                accesses, _ = _accesses(dots,bm,bn)
++                live = 4*sum(rsize*csize for _,(_,rsize),(_,csize) in accesses)
++                if live>1605632:
++                    continue
++                # Padding and output cropping are launches outside the matrix
++                # tile. Charge them once per invocation rather than once per block.
++                copies = 0
++                launches = 0
++                for ref in leaves:
++                    height,width = shape[ref]
++                    alignment_m = max(r for r,_ in demands[ref])
++                    alignment_n = max(c for _,c in demands[ref])
++                    physical = (triton.cdiv(height,alignment_m)*alignment_m
++                                * triton.cdiv(width,alignment_n)*alignment_n)
++                    if physical != height*width:
++                        copies += physical + height*width
++                        launches += 1
++                if m%bm or n%bn:
++                    copies += 2*m*n
++                    launches += 1
++                reads = sum(r[1]*c[1] for ref,r,c in accesses if ref<0)
++                work = sum(2*r[1]*c[1]*dots[ref].reduction for ref,r,c in accesses if ref>=0)
++                waves=triton.cdiv(triton.cdiv(m,bm)*triton.cdiv(n,bn),max(1,clusters))
++                tiles.append((waves*(4*(reads+bm*bn)+work/32) + 4*copies/max(1,clusters),bm,bn,live,
++                              {ref:sorted(v) for ref,v in demands.items()}, launches))
++        if tiles:
++            options.append((region,min(tiles,key=lambda x:x[0])))
++    # Propose both maximal groups and shorter private groups when they differ.
++    selections={}
++    for name,sign in (('inductor_p800_dot_regions',-1),('inductor_p800_dot_prefixes',1)):
++        used,plan=set(),[]
++        for region,tile in sorted(options,key=lambda v:sign*len(v[0].nodes)):
++            if not used.intersection(region.nodes):
++                plan.append((region,tile))
++                used.update(region.nodes)
++        plan.sort(key=lambda item:item[0].nodes[-1])
++        if plan and plan not in selections.values():
++            selections[name]=plan
++    return selections
++
++
++def _accesses(dots,bm,bn):
++    """Tile identity includes its coordinate source, even for equal-width axes."""
++    order={}
++    def visit(ref,row,col):
++        key = (ref,row,col)
++        if key not in order:
++            if ref>=0:
++                dot=dots[ref]
++                # Reductions start at zero. Equal full axes can reuse a tile.
++                axis=('inner',dot.reduction)
++                visit(dot.left,row,axis)
++                visit(dot.right,axis,col)
++            order[key]=len(order)
++        return key
++    sink=visit(len(dots)-1,('row',bm),('col',bn))
++    return order,sink
++
++
++@lru_cache(128)
++def _kernel(spec,strides,out_stride):
++    from torch._inductor.codecache import PyCodeCache
++    sizes,ops,bm,bn=json.loads(spec)
++    shape,dots=_program(sizes,ops)
++    order,sink=_accesses(dots,bm,bn)
++    args=[f'X{i}' for i in range(len(sizes))]
++    lines=['import triton','import triton.language as tl','@triton.jit',
++           'def fused('+', '.join([*args,'Out'])+'):',
++           f'    row = tl.program_id(0)*{bm}+tl.arange(0,{bm})',
++           f'    col = tl.program_id(1)*{bn}+tl.arange(0,{bn})']
++    for k in sorted({dot.reduction for dot in dots}):
++        lines.append(f'    k{k} = tl.arange(0,{k})')
++    def axis(a):
++        return 'k'+str(a[1]) if a[0]=='inner' else a[0]
++    for (ref,r,c),i in order.items():
++        a,b=axis(r)+'[:,None]',axis(c)+'[None,:]'
++        m,n=shape[ref]
++        mask=f'(({a}<{m}) & ({b}<{n}))'
++        if ref<0:
++            x=-1-ref
++            s0,s1=strides[x]
++            # Widen coordinates before arithmetic so masked tail addresses cannot wrap.
++            lines.append(f'    v{i}=tl.load(X{x}+{a}.to(tl.int64)*{s0}+{b}.to(tl.int64)*{s1})')
++        else:
++            dot=dots[ref]
++            inner=('inner',dot.reduction)
++            lhs,rhs=order[dot.left,r,inner],order[dot.right,inner,c]
++            lines.append(f'    v{i}=tl.dot(v{lhs},v{rhs},input_precision="ieee",out_dtype=tl.float32)')
++            if (ref,r,c)!=sink and (m%r[1] or n%c[1]):
++                lines.append(f'    v{i}=tl.where({mask},v{i},0.)')
++    m,n=shape[len(dots)-1]
++    lines.append(f'    tl.store(Out+row[:,None].to(tl.int64)*{out_stride}+col[None,:],v{order[sink]})')
++    return PyCodeCache.load('\n'.join(lines)+'\n').fused
++
++
++def _output(inputs,spec):
++    sizes,ops,bm,bn=json.loads(spec)
++    if (not 2<=len(ops)<=11 or not inputs or len(sizes)!=len(inputs)
++            or any(not _matrix(t) or t.device!=inputs[0].device or list(t.shape)!=s for t,s in zip(inputs,sizes))
++            or any(type(v) is not int or not -len(inputs)<=v<i for i,pair in enumerate(ops) for v in pair)
++            or bm not in (16,32,64,128) or bn not in (16,32,64,128)):
++        raise ValueError('Invalid matrix region contract')
++    shape,_=_program(sizes,ops)
++    return shape[len(ops)-1]
++
++
++@torch.library.custom_op('flagtree_p800::dot_region',mutates_args=())
++def _execute(inputs:list[torch.Tensor],spec:str)->torch.Tensor:
++    rows,cols=_output(inputs,spec)
++    sizes,ops,bm,bn=json.loads(spec)
++    _, dots=_program(sizes,ops)
++    demands=pull_tiles(dots,len(ops)-1,(bm,bn))
++    padded=[]
++    for i,t in enumerate(inputs):
++        tiles=demands[-1-i]
++        rm=max(r for r,_ in tiles)
++        cn=max(c for _,c in tiles)
++        pad=((-t.size(1))%cn,(-t.size(0))%rm)
++        padded.append(torch.nn.functional.pad(t,(0,pad[0],0,pad[1])) if any(pad) else t)
++    rm,cn=triton.cdiv(rows,bm),triton.cdiv(cols,bn)
++    buffer=inputs[0].new_empty((rm*bm,cn*bn))
++    _kernel(spec,tuple(t.stride() for t in padded),cn*bn)[(rm,cn)](
++        *padded,buffer,num_warps=4,num_stages=1)
++    return buffer[:rows,:cols].contiguous()
++
++
++@_execute.register_fake
++def _fake(inputs,spec):
++    return inputs[0].new_empty(_output(inputs,spec))
++operation=_execute._opoverload
++register_lowering(operation,type_promotion_kind=None)(fallback_handler(operation,add_to_fallback_set=False))
++
++
++def apply(gm,plan):
++    nodes={n.name:n for n in gm.graph.nodes}
++    audit=[]
++    position={n:i for i,n in enumerate(nodes)}
++    for region,(_,bm,bn,live,demands,launches) in sorted(plan,key=lambda item:position[item[0].nodes[-1]]):
++        sink=nodes[region.nodes[-1]]
++        spec=json.dumps([region.sizes,region.ops,bm,bn],separators=(',',':'))
++        with gm.graph.inserting_before(sink):
++            value=gm.graph.call_function(operation,([nodes[n] for n in region.leaves],spec))
++        value.meta=dict(sink.meta)
++        sink.replace_all_uses_with(value)
++        nodes[sink.name]=value
++        for n in reversed(region.nodes):
++            gm.graph.erase_node(sink if n==sink.name else nodes[n])
++        audit.append(dict(kind='dot_region',nodes=list(region.nodes),inputs=list(region.leaves),
++                          operations=region.ops,tile=[bm,bn],live_bytes=live,demands=demands,padding_and_crop_launches=launches))
++    gm.graph.lint()
++    gm.recompile()
++    return audit
+--- /dev/null
++++ b/python/triton/experimental/graph_fusion/_scoring_templates.py
+@@ -0,0 +1,195 @@
++"""Small FP32 scoring regions in captured inference graphs."""
++import math
++import operator
++
++import torch
++import torch.nn.functional as F
++from torch import fx
++
++from ._patterns import FusionTemplate, Match, _bind, _mul_pair, _mul_sum
++
++
++def _call(node, function=None, method=None):
++    return isinstance(node, fx.Node) and (
++        (node.op == 'call_function' and node.target is function)
++        or (node.op == 'call_method' and node.target == method))
++
++
++def _positive(value):
++    return type(value) in (float, int) and 0 < value <= torch.finfo(torch.float32).max and math.isfinite(value)
++
++
++def _token_sum(reduction):
++    if not _call(reduction, torch.sum, 'sum'):
++        return None
++    args = _bind(reduction, ('input', 'dim', 'keepdim', 'dtype'), dict(keepdim=False, dtype=None))
++    if args and args['dim'] == 1 and args['keepdim'] is False and args['dtype'] is None:
++        return args['input']
++    return None
++
++
++def _masked_pool(node):
++    if not _call(node, F.normalize):
++        return None
++    norm = _bind(node, ('input', 'p', 'dim', 'eps', 'out'), dict(p=2, dim=1, eps=1e-12, out=None))
++    if (not norm or norm['p'] != 2 or norm['dim'] not in (1, -1)
++            or not _positive(norm['eps']) or norm['out'] is not None):
++        return None
++    value = norm['input']
++    suffix = (node,)
++    if _call(value, torch.cat):
++        cat = _bind(value, ('tensors', 'dim', 'out'), dict(dim=0, out=None))
++        if (not cat or cat['out'] is not None or cat['dim'] not in (1, -1)
++                or not isinstance(cat['tensors'], (list, tuple)) or len(cat['tensors']) != 1):
++            return None
++        suffix = (value, node)
++        value, = cat['tensors']
++    if not _call(value, operator.truediv) or len(value.args) != 2 or value.kwargs:
++        return None
++    numerator, clamp = value.args
++    if _call(clamp, torch.clamp, 'clamp'):
++        bound = _bind(clamp, ('input', 'min', 'max'), dict(max=None))
++    elif _call(clamp, torch.clamp_min, 'clamp_min'):
++        bound = _bind(clamp, ('input', 'min'))
++    else:
++        return None
++    if not bound or not _positive(bound['min']) or bound.get('max') is not None:
++        return None
++    count = bound['input']
++    if _token_sum(numerator) is None:
++        return None
++    product = _mul_sum(numerator)
++    cast = _token_sum(count)
++    if not product or not _call(cast, method='to') or cast not in product.inputs:
++        return None
++    if len(cast.args) != 2 or cast.kwargs or cast.args[1] is not torch.float32:
++        return None
++    x = product.inputs[1] if product.inputs[0] is cast else product.inputs[0]
++    weight = cast.args[0]
++    prefix = (cast,)
++    if _call(weight, method='expand_as') and len(weight.args) == 2 and weight.args[1] is x and not weight.kwargs:
++        prefix = (weight, cast)
++        weight = weight.args[0]
++    if not _call(weight, torch.unsqueeze, 'unsqueeze'):
++        return None
++    expand = _bind(weight, ('input', 'dim'))
++    if not expand or expand['dim'] not in (-1, 2) or not isinstance(expand['input'], fx.Node):
++        return None
++    return Match('masked_pool_l2', (weight, *prefix, *product.nodes, count, clamp, value, *suffix),
++                 (x, expand['input']), (('floor', bound['min']), ('eps', norm['eps'])))
++
++
++def _standardized_linear(node):
++    if not _call(node, torch.sigmoid, 'sigmoid') or len(node.args) != 1 or node.kwargs:
++        return None
++    linear = node.args[0]
++    if not isinstance(linear, fx.Node) or linear.op != 'call_function' or not (
++            linear.target in (F.linear, torch.ops.aten.linear.default)
++            or str(linear.target) in ('_dynamo_workaround.linear', '_dynamo_workaround.linear.default')):
++        return None
++    args = _bind(linear, ('input', 'weight', 'bias'))
++    if not args or not all(isinstance(arg, fx.Node) for arg in args.values()):
++        return None
++    features = args['input']
++    pair = _mul_pair(features)
++    if pair:
++        for center, scale in (pair, pair[::-1]):
++            if (_call(center, operator.sub) and len(center.args) == 2 and not center.kwargs
++                    and all(isinstance(n, fx.Node) for n in center.args)):
++                return Match('standardized_linear_sigmoid', (center, features, linear, node),
++                             (*center.args, scale, args['weight'], args['bias']))
++    return None
++
++
++LABELS = 'standardized_linear_sigmoid_labels'
++
++
++def _probability_and_label(node):
++    if not (_call(node, operator.ge) or _call(node, torch.ge, 'ge')
++            or _call(node, torch.ops.aten.ge.Scalar)):
++        return None
++    comparison = _bind(node, ('input', 'other'))
++    if not comparison or type(comparison['other']) is not float or comparison['other'] != 0.5:
++        return None
++    score = _standardized_linear(comparison['input'])
++    if score:
++        return Match(LABELS, (*score.nodes, node), score.inputs)
++    return None
++
++
++LABEL_TEMPLATE = FusionTemplate(LABELS, 1, 121, _probability_and_label)
++TEMPLATES = (FusionTemplate('masked_pool_l2', 1, 120, _masked_pool),
++             FusionTemplate('standardized_linear_sigmoid', 1, 120, _standardized_linear))
++NAMES = frozenset(t.template_id for t in (*TEMPLATES, LABEL_TEMPLATE))
++
++
++def eligible(kind, args):
++    if len({v.device for v in args}) != 1 or any(v.numel() > 2**31 - 1 for v in args):
++        return False
++    if kind == 'masked_pool_l2':
++        x, mask = args
++        return (x.dtype == torch.float32 and x.ndim == 3 and mask.shape == x.shape[:2]
++                and mask.dtype in (torch.bool, torch.int32, torch.int64, torch.float32)
++                and 0 < x.shape[1] <= 64 and 0 < x.shape[2] <= 1024)
++    x, mean, scale, w, b = args
++    return (all(v.dtype == torch.float32 for v in args) and x.ndim == w.ndim == 2 and
++            0 < x.shape[1] <= 256 and 0 < w.shape[0] <= 32 and x.shape[1] == w.shape[1]
++            and mean.shape == scale.shape == (x.shape[1],) and b.shape == (w.shape[0],))
++
++
++def bind(kind, operands, args, options, record, *, resource='cluster', result_order=None):
++    import triton
++    from ._p800_scoring_kernels import masked_pool_l2, standardized_linear_sigmoid
++    from ._resource_codegen import _record_binary
++
++    if kind == LABELS:
++        from ._p800_scoring_kernels import standardized_mma_probability_labels
++        x, _, _, w, _ = (args[i] for i in operands)
++        batch, width = x.shape
++        classes = w.shape[0]
++        shape = (batch, classes)
++        constants = (batch, width, classes, max(16, triton.next_power_of_2(width)),
++                     max(16, triton.next_power_of_2(classes)))
++        launch = standardized_mma_probability_labels[(triton.cdiv(batch, 16),)]
++    elif kind == 'masked_pool_l2':
++        x, _ = (args[i] for i in operands)
++        batch, tokens, hidden = x.shape
++        launch = masked_pool_l2[(batch,)]
++        constants = (tokens, hidden, triton.next_power_of_2(hidden),
++                     options['floor'], options['eps'])
++        shape = (batch, hidden)
++    else:
++        x, _, _, w, _ = (args[i] for i in operands)
++        batch, width = x.shape
++        classes = w.shape[0]
++        launch = standardized_linear_sigmoid[(batch,)]
++        constants = (width, classes, triton.next_power_of_2(width), triton.next_power_of_2(classes))
++        shape = (batch, classes)
++
++    launch_options = dict(num_warps=4, num_stages=1, enable_fp_fusion=False)
++    if resource == 'sdnn':
++        if kind not in ('standardized_linear_sigmoid', LABELS):
++            raise ValueError('SDNN scoring requires a standardized linear region')
++        launch_options['resource_kind'] = 'sdnn'
++        if kind != LABELS:
++            launch_options['SDNN'] = True
++    record.update(kernel_count=1, template=kind, constants=constants,
++                  call_boundary='guarded_triton_mma_kernel' if kind == LABELS else 'guarded_triton_row_kernel')
++
++    def call(*values):
++        inputs = tuple(values[i] for i in operands)
++        with torch.cuda.device(inputs[0].device):
++            output = inputs[0].new_empty(shape)
++            if kind == LABELS:
++                labels = inputs[0].new_empty(shape, dtype=torch.uint8)
++                binary = launch(*inputs, output, labels, *constants, **launch_options)
++                results = (output, labels.view(torch.bool))
++                outputs = tuple(results[i] for i in result_order)
++            else:
++                binary = launch(*inputs, output, *constants, **launch_options)
++                outputs = (output,)
++        if 'binary_evidence' not in record:
++            record['binary_evidence'] = [_record_binary(binary, resource)]
++            record['state'] = 'compiled'
++        return outputs
++    return call
+--- /dev/null
++++ b/python/triton/experimental/graph_fusion/_p800_scoring_kernels.py
+@@ -0,0 +1,112 @@
++"""FP32 row kernels for the guarded local scoring templates."""
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def masked_pool_l2(X, Mask, Out, T: tl.constexpr, H: tl.constexpr, BH: tl.constexpr,
++                   FLOOR: tl.constexpr, EPS: tl.constexpr):
++    row = tl.program_id(0)
++    h = tl.arange(0, BH)
++    total = tl.full((BH,), 0, tl.float32)
++    count = tl.full((), 0, tl.float32)
++    # KL3 supports a vector reduction along its innermost axis. Accumulate
++    # contiguous embedding rows and reduce the hidden dimension only for L2.
++    for t in range(T):
++        w = tl.load(Mask + row*T + t).to(tl.float32)
++        x = tl.load(X + (row*T + t)*H + h, mask=h < H, other=0)
++        total += x * w
++        count += w
++    mean = tl.div_rn(total, tl.where(count < FLOOR, FLOOR, count))
++    norm = tl.sqrt(tl.sum(tl.where(h < H, mean * mean, 0.), 0))
++    tl.store(Out + row*H + h, tl.div_rn(mean, tl.where(norm < EPS, EPS, norm)), mask=h < H)
++
++
++@triton.jit
++def _sdnn_tile_reciprocal(d):
++    # d is a positive normal FP32 denominator. Divide integer significands and
++    # round the quotient to nearest/even before restoring its binary exponent.
++    bits = d.to(tl.uint32, bitcast=True)
++    mantissa = (bits & 0x7fffff) | 0x800000
++    numerator = tl.full(d.shape, 1 << 47, tl.uint64)
++    # An exact half tie would require 2**48 = (2*q+1)*mantissa with
++    # 2*q+1 > 1 odd. Thus adding half the divisor implements nearest/even.
++    q = (numerator + (mantissa >> 1).to(tl.uint64)) // mantissa.to(tl.uint64)
++    rounded = ((252 - (bits >> 23)) << 23) + q.to(tl.uint32)
++    return rounded.to(tl.float32, bitcast=True)
++
++
++@triton.jit
++def _sdnn_sigmoid_fp32(x, TILE: tl.constexpr = False):
++    # The SDNN sigmoid LUT clamps normal tails and crosses the 0.5 threshold.
++    # Form the reference denominator in FP32. Below -18, 1 + exp(x) rounds
++    # to 1, so evaluating exp(x) directly avoids overflow in the denominator.
++    tail = x < -18.
++    z = tl.maximum(tl.where(tail, x, -x), -87.337)
++    n = tl.floor(z * 1.4426950408889634 + 0.5)
++    # Cody-Waite reduction with ln(2) split into an exact high part and a low part.
++    r = (z - n * 0.693145751953125) - n * 1.428606765330187e-6
++    p = 1. / 120. + r / 720.
++    p = 1. / 24. + r * p
++    p = 1. / 6. + r * p
++    p = 1. + r * (1. + r * (0.5 + r * p))
++    # Restore the FP32 exponent without flushing the smallest normal values.
++    e = (p.to(tl.int32, bitcast=True) + (n.to(tl.int32) << 23)).to(tl.float32, bitcast=True)
++    if TILE:
++        inverse = _sdnn_tile_reciprocal(1. + e)
++    else:
++        inverse = tl.div_rn(1., 1. + e)
++    result = tl.where(tail, e, inverse)
++    # KL3 cluster flushes subnormal sigmoid outputs; this is the first FP32
++    # logit below log(the smallest normal FP32).
++    result = tl.where(x <= -87.3365478515625, 0., result)
++    # KL3's exp instruction has a different FP32 rounding plateau around
++    # sigmoid(0) than host libm. These inclusive endpoints were located by
++    # bisecting adjacent float32 inputs against both P800 eager and cluster.
++    # Keep the actual probability so every downstream consumer sees the tie.
++    result = tl.where(x < -1.652591521406066e-7, tl.minimum(result, 0.4999999403953552),
++                      tl.where(x <= 1.0328697186423597e-7, 0.5, result))
++    return tl.where(x != x, x, result)
++
++
++@triton.jit
++def standardized_linear_sigmoid(X, Mean, Scale, Weight, Bias, Out, K: tl.constexpr, N: tl.constexpr,
++                                BK: tl.constexpr, BN: tl.constexpr, SDNN: tl.constexpr = False):
++    row = tl.program_id(0)
++    k = tl.arange(0, BK)
++    n = tl.arange(0, BN)
++    x = tl.load(X + row*K + k, mask=k < K, other=0)
++    center = tl.load(Mean + k, mask=k < K, other=0)
++    scale = tl.load(Scale + k, mask=k < K, other=0)
++    features = (x - center) * scale
++    w = tl.load(Weight + n[:, None]*K + k[None, :], mask=(n[:, None] < N) & (k[None, :] < K), other=0)
++    bias = tl.load(Bias + n, mask=n < N, other=0)
++    logits = tl.sum(w * features[None, :], 1) + bias
++    if SDNN:
++        # The KL3 SDNN reducer produces an RC-encoded vector. Keeping a row
++        # dimension lets the FP32 epilogue consume that layout in the same image.
++        probability = tl.reshape(_sdnn_sigmoid_fp32(tl.reshape(logits, (1, BN))), (BN,))
++    else:
++        probability = tl.sigmoid(logits)
++    tl.store(Out + row*N + n, probability, mask=n < N)
++
++
++@triton.jit
++def standardized_mma_probability_labels(X, Mean, Scale, Weight, Bias, Probability, Label,
++                                        B: tl.constexpr, K: tl.constexpr, N: tl.constexpr,
++                                        BK: tl.constexpr, BN: tl.constexpr):
++    row = tl.program_id(0) * 16 + tl.arange(0, 16)
++    k = tl.arange(0, BK)
++    n = tl.arange(0, BN)
++    x = tl.load(X + row[:, None] * K + k[None, :], (row[:, None] < B) & (k[None, :] < K), other=0.)
++    center = tl.load(Mean + k, k < K, other=0.)
++    scale = tl.load(Scale + k, k < K, other=0.)
++    features = (x - center[None, :]) * scale[None, :]
++    weight = tl.load(Weight + k[:, None] + n[None, :] * K, (k[:, None] < K) & (n[None, :] < N), other=0.)
++    bias = tl.load(Bias + n, n < N, other=0.)
++    logits = tl.dot(features, weight, input_precision='ieee', out_dtype=tl.float32) + bias[None, :]
++    prob = _sdnn_sigmoid_fp32(logits, TILE=True)
++    offsets = row[:, None] * N + n[None, :]
++    live = (row[:, None] < B) & (n[None, :] < N)
++    tl.store(Probability + offsets, prob, live)
++    tl.store(Label + offsets, (prob >= 0.5).to(tl.uint8), live)
+--- /dev/null
++++ b/python/triton/experimental/graph_fusion/_reduction_candidates.py
+@@ -0,0 +1,140 @@
++"""Inference candidates for monotone pointwise work feeding a value-only maximum."""
++import operator
++from functools import wraps
++from math import prod
++
++import torch
++from torch.fx import Node
++from torch.fx.node import map_arg
++from torch._subclasses.fake_tensor import FakeTensor
++
++aten = torch.ops.aten
++CANDIDATES = ("postmax", "tiled-postmax")
++
++
++def _call(node, target):
++    return isinstance(node, Node) and node.op == 'call_function' and node.target == target
++
++
++def _emit(graph, target, *args):
++    node = graph.call_function(target, args)
++    fake_args = map_arg(args, lambda source: source.meta['val'])
++    node.meta['val'] = target(*fake_args)
++    return node
++
++
++def _batch_tiles(product, shape, axis, budget):
++    # Partition an independent output axis. Never split the reduction or reassociate it.
++    if axis == 0 or not _call(product, aten.mul.Tensor) or len(product.users) != 1:
++        return None
++    operands = product.args
++    if len(operands) != 2 or product.kwargs:
++        return None
++    for arg in operands:
++        value = arg.meta.get('val') if isinstance(arg, Node) else None
++        if not isinstance(value, FakeTensor) or value.ndim != len(shape):
++            return None
++        if any(type(v) is not int for v in value.shape) or value.shape[0] not in (1, shape[0]):
++            return None
++    row_bytes = prod(shape[1:]) * product.meta['val'].element_size()
++    width = max(1, budget // row_bytes)
++    return width if width < shape[0] else None
++
++
++def rewrite(gm, candidate, *, tile_bytes=128 << 20, targets=None):
++    """Rewrite functional ATen IR; report each actual match for measurement."""
++    if candidate not in CANDIDATES or tile_bytes <= 0:
++        raise ValueError("Unknown reduction candidate or invalid tile budget")
++    graph = gm.graph
++    records = []
++    maxima = [node for node in graph.nodes if _call(node, aten.max.dim)]
++    for ordinal, maximum in enumerate(maxima):
++        if maximum.kwargs:
++            continue
++        unused_indices = [u for u in maximum.users if _call(u, operator.getitem)
++                          and u.args == (maximum, 1) and not u.users]
++        live = [u for u in maximum.users if u not in unused_indices]
++        if len(live) != 1:
++            continue
++        values = live[0]
++        if not _call(values, operator.getitem) or values.args != (maximum, 0):
++            continue
++        tail, dim, *keep = maximum.args
++        logs = []
++        while _call(tail, aten.log1p.default) and len(tail.users) == 1:
++            logs.append(tail)
++            tail = tail.args[0]
++        # log1p is monotone on the output of ReLU. Keep ReLU and the original
++        # max.dim primitive, including masking, NaN handling and signed zeros.
++        if not logs or not _call(tail, aten.relu.default):
++            continue
++        val = tail.meta.get('val')
++        if not isinstance(val, FakeTensor) or val.dtype != torch.float32 or val.layout != torch.strided:
++            continue
++        if type(dim) is not int or not val.ndim or any(type(n) is not int or n <= 0 for n in val.shape):
++            continue
++        axis = dim % val.ndim
++        if targets is not None and (ordinal, tuple(val.shape), axis) not in targets:
++            continue
++        if val.shape[axis] <= 1:
++            continue
++        product = tail.args[0]
++        width = None
++        if candidate == 'tiled-postmax':
++            if len(tail.users) != 1:
++                continue
++            width = _batch_tiles(product, val.shape, axis, tile_bytes)
++            if width is None:
++                continue
++        with graph.inserting_before(maximum):
++            def reduced(x):
++                pair = _emit(graph, aten.max.dim, x, dim, *keep)
++                return _emit(graph, operator.getitem, pair, 0)
++
++            if width is None:
++                result = reduced(tail)
++            else:
++                pieces = []
++                for start in range(0, val.shape[0], width):
++                    stop = min(start + width, val.shape[0])
++                    operands = [arg if arg.meta['val'].shape[0] == 1 else
++                                _emit(graph, aten.slice.Tensor, arg, 0, start, stop) for arg in product.args]
++                    pieces.append(reduced(_emit(graph, aten.relu.default, _emit(graph, aten.mul.Tensor, *operands))))
++                result = _emit(graph, aten.cat.default, pieces, 0)
++            for _ in logs:
++                result = _emit(graph, aten.log1p.default, result)
++        values.replace_all_uses_with(result)
++        records.append(dict(input_shape=list(val.shape), axis=axis, log_count=len(logs),
++                            log_input_before=val.numel(), log_input_after=result.meta['val'].numel(),
++                            batch_tile=width))
++        for old in (values, *unused_indices, maximum, *logs, tail, product):
++            if isinstance(old, Node) and old.op == 'call_function' and not old.users and old is not result:
++                # Only remove known private pure producers, never an arbitrary input to ReLU.
++                if old is not product or (width is not None and _call(product, aten.mul.Tensor)):
++                    graph.erase_node(old)
++    if records:
++        graph.lint()
++        gm.recompile()
++    return records
++
++
++def with_reduction_candidate(inner, candidate, observe=None):
++    def compile_inner(gm, inputs, **kwargs):
++        if kwargs.get('is_inference') and not kwargs.get('is_backward'):
++            matches = rewrite(gm, candidate)
++            if matches and observe is not None:
++                observe(matches)
++        return inner(gm, inputs, **kwargs)
++    return compile_inner
++
++
++def with_candidate_cache_key(compile_graph, candidate):
++    """The AOT cache sees the original graph before the inner rewrite."""
++    from torch.compiler import config
++
++    @wraps(compile_graph)
++    def compile_with_key(*args, **kwargs):
++        tag = f'{config.cache_key_tag}:log1p-max-v1:{candidate}'
++        with config.patch(cache_key_tag=tag):
++            return compile_graph(*args, **kwargs)
++    return compile_with_key
+--- /dev/null
++++ b/python/triton/experimental/graph_fusion/_primitive_fission.py
+@@ -0,0 +1,220 @@
++"""Executable tensor-algebra fission rules for input-specialized inference graphs.
++
++emit takes an ATen overload and its ordinary arguments. A graph builder can
++record the call and return its tensor result, or a test can execute it directly.
++Returning NotImplemented leaves the caller's original operator in place.
++"""
++import math
++
++import torch
++
++
++aten = torch.ops.aten
++FAMILIES = ('softmax', 'layer_norm', 'gelu', 'split')
++_FLOAT = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
++
++
++def _broadcast(emit, value, shape):
++    if tuple(value.shape) == tuple(shape):
++        return value
++    return emit(aten.expand.default, value, list(shape))
++
++
++def _cast(emit, value, dtype):
++    return value if value.dtype == dtype else emit(aten.to.dtype, value, dtype)
++
++
++def _contiguous(emit, value):
++    return value if value.is_contiguous() else emit(aten.contiguous.default, value)
++
++
++def _softmax(emit, op, values):
++    x, dim, option = values
++    if op in (aten._softmax.default, aten._log_softmax.default):
++        if option and (x.dtype != torch.float16 or x.device.type == 'cpu'):
++            return NotImplemented
++        dtype = torch.float32 if option else x.dtype
++    else:
++        dtype = option if option is not None else x.dtype
++    if dtype not in _FLOAT or not x.ndim or not -x.ndim <= dim < x.ndim or not x.numel():
++        return NotImplemented
++    axes = [dim % x.ndim]
++    y = _cast(emit, x, dtype)
++    if dtype in (torch.float16, torch.bfloat16):
++        y = _cast(emit, y, torch.float32)
++    largest = emit(aten.amax.default, y, axes, True)
++    shift = emit(aten.sub.Tensor, y, _broadcast(emit, largest, y.shape))
++    exp = emit(aten.exp.default, shift)
++    total = emit(aten.sum.dim_IntList, exp, axes, True)
++    if op in (aten.log_softmax.int, aten._log_softmax.default):
++        log_total = emit(aten.log.default, total)
++        result = emit(aten.sub.Tensor, shift, _broadcast(emit, log_total, y.shape))
++    else:
++        result = emit(aten.div.Tensor, exp, _broadcast(emit, total, y.shape))
++    return _contiguous(emit, _cast(emit, result, dtype))
++
++
++def _layer_norm(emit, op, values):
++    x, shape, weight, bias, eps = values[:5]
++    if (x.dtype not in (torch.float32, torch.float64) or not shape or len(shape) > x.ndim
++            or tuple(x.shape[-len(shape):]) != tuple(shape) or not x.numel()):
++        return NotImplemented
++    for param in (weight, bias):
++        if param is not None and (tuple(param.shape) != tuple(shape) or param.dtype != x.dtype
++                                  or param.layout != torch.strided or param.device != x.device):
++            return NotImplemented
++    axes = list(range(x.ndim-len(shape), x.ndim))
++    # Keep the two moments in a single reduction. E[x^2] - E[x]^2 loses
++    # precision for large offsets and near-constant inputs.
++    variance, mean = emit(aten.var_mean.correction, x, axes, correction=0, keepdim=True)
++    centered = emit(aten.sub.Tensor, x, _broadcast(emit, mean, x.shape))
++    invstd = emit(aten.rsqrt.default, emit(aten.add.Scalar, variance, eps))
++    result = emit(aten.mul.Tensor, centered, _broadcast(emit, invstd, x.shape))
++    if weight is not None:
++        result = emit(aten.mul.Tensor, result, _broadcast(emit, weight, x.shape))
++    if bias is not None:
++        result = emit(aten.add.Tensor, result, _broadcast(emit, bias, x.shape))
++    result = _contiguous(emit, result)
++    if op == aten.native_layer_norm.default:
++        return result, _contiguous(emit, mean), _contiguous(emit, invstd)
++    return result
++
++
++def _gelu(emit, op, values):
++    x, approximation = values
++    if x.dtype not in _FLOAT or approximation not in ('none', 'tanh'):
++        return NotImplemented
++    y = _cast(emit, x, torch.float32) if x.dtype in (torch.float16, torch.bfloat16) else x
++    if approximation == 'none':
++        curve = emit(aten.erf.default, emit(aten.mul.Scalar, y, math.sqrt(0.5)))
++    else:
++        cube = emit(aten.mul.Tensor, emit(aten.mul.Tensor, y, y), y)
++        inner = emit(aten.add.Tensor, y, emit(aten.mul.Scalar, cube, 0.044715))
++        curve = emit(aten.tanh.default, emit(aten.mul.Scalar, inner, math.sqrt(2 / math.pi)))
++    result = emit(aten.mul.Tensor, emit(aten.mul.Scalar, y, 0.5), emit(aten.add.Scalar, curve, 1.0))
++    return _cast(emit, result, x.dtype)
++
++
++def _split(emit, op, values):
++    x, parts, dim = values
++    if not x.ndim or not -x.ndim <= dim < x.ndim:
++        return NotImplemented
++    size = x.shape[dim]
++    if op in (aten.chunk.default, aten.split.Tensor):
++        if parts <= 0 or not size:
++            return NotImplemented
++        step = (size + parts - 1) // parts if op == aten.chunk.default else parts
++        lengths = [min(step, size-start) for start in range(0, size, step)]
++    else:
++        lengths = parts
++        if not lengths or any(n < 0 for n in lengths) or sum(lengths) != size:
++            return NotImplemented
++    start = 0
++    outputs = []
++    for length in lengths:
++        outputs.append(emit(aten.slice.Tensor, x, dim, start, start+length))
++        start += length
++    return outputs
++
++
++_RULES = {
++    aten.softmax.int: ('softmax', _softmax), aten._softmax.default: ('softmax', _softmax),
++    aten.log_softmax.int: ('softmax', _softmax), aten._log_softmax.default: ('softmax', _softmax),
++    aten.layer_norm.default: ('layer_norm', _layer_norm),
++    aten.native_layer_norm.default: ('layer_norm', _layer_norm),
++    aten.gelu.default: ('gelu', _gelu),
++    aten.chunk.default: ('split', _split), aten.split.Tensor: ('split', _split),
++    aten.split_with_sizes.default: ('split', _split),
++}
++
++
++def decompose(op, args, kwargs, emit, families=FAMILIES):
++    """Expand one ATen inference call, preserving public outputs and split views."""
++    if not isinstance(op, torch._ops.OpOverload):
++        return NotImplemented
++    entry = _RULES.get(op)
++    if entry is None or entry[0] not in families:
++        return NotImplemented
++    values = [args[i] if i < len(args) else kwargs.get(param.name, param.default_value)
++              for i, param in enumerate(op._schema.arguments)]
++    x = values[0]
++    if x.layout != torch.strided or x.is_quantized or x.is_nested:
++        return NotImplemented
++    return entry[1](emit, op, values)
++
++
++def p800_row_call(op, args, kwargs):
++    """A contracted implementation of a complete, single-output FP32 row operation."""
++    if op not in (aten.softmax.int, aten._softmax.default, aten.layer_norm.default):
++        return None
++    values = [args[i] if i < len(args) else kwargs.get(param.name, param.default_value)
++              for i, param in enumerate(op._schema.arguments)]
++    x = values[0]
++    if (x.device.type != 'cuda' or x.layout != torch.strided or x.dtype != torch.float32
++            or x.is_nested or not x.ndim or any(type(n) is not int or n <= 0 for n in x.shape)):
++        return None
++    from triton.experimental.graph_fusion._p800_inductor_gelu import _on_p800
++    if not _on_p800(x.device):
++        return None
++    if op == aten.layer_norm.default:
++        from triton.experimental.graph_fusion import _p800_model_layernorm  # register lowering
++        _, shape, weight, bias, eps, _ = values
++        return torch.ops.flagtree_p800.vendor_layernorm.default, (x, list(shape), weight, bias, eps)
++    _, dim, option = values
++    if (x.ndim < 2 or x.shape[-1] < 2 or dim not in (-1, x.ndim - 1)
++            or (op == aten._softmax.default and option is not False)
++            or (op == aten.softmax.int and option not in (None, torch.float32))):
++        return None
++    from triton.experimental.graph_fusion._p800_model_schedule import short_softmax_revision
++    return torch.ops.flagtree_p800.model_short_softmax.default, (x, dim, short_softmax_revision())
++
++
++def contract_row_region(graph, ops, operands, target, arguments):
++    """Replace a contiguous, private FX expansion; preserve every escaped intermediate."""
++    if not ops:
++        return None
++    first, last = ops[0], ops[-1]
++    members = set(ops)
++    if any(node in members for node in operands):
++        return None
++    for node, following in zip(ops, ops[1:]):
++        if node.next is not following or any(user not in members for user in node.users):
++            return None
++    with graph.inserting_before(first):
++        result = graph.call_function(target, arguments)
++    result.meta = dict(last.meta)
++    last.replace_all_uses_with(result)
++    for node in reversed(ops):
++        graph.erase_node(node)
++    return result
++
++
++def primitive_fission(families=FAMILIES):
++    """Return an inference dispatch mode for concrete shapes.
++
++    For a schedulable FX graph, enter this mode *inside* the callable traced
++    by make_fx. The enclosing tracer then records each emitted ATen primitive.
++    """
++    from torch.utils._python_dispatch import TorchDispatchMode
++
++    if isinstance(families, str):
++        families = (families,)
++    selected = frozenset(families)
++    if not selected.issubset(FAMILIES):
++        raise ValueError(f'Unknown fission families: {sorted(selected.difference(FAMILIES))}')
++
++    def execute(primitive, *args, **kwargs):
++        return primitive(*args, **kwargs)
++
++    class PrimitiveMode(TorchDispatchMode):
++        def __torch_dispatch__(self, op, types, args=(), kwargs=None):
++            kwargs = kwargs or {}
++            if op in _RULES and not torch.is_grad_enabled():
++                x = args[0] if args else kwargs['self' if 'self' in kwargs else 'input']
++                if all(type(dim) is int for dim in x.shape):
++                    result = decompose(op, args, kwargs, execute, selected)
++                    if result is not NotImplemented:
++                        return result
++            return op(*args, **kwargs)
++
++    return PrimitiveMode()
+--- a/python/triton/experimental/graph_fusion/_template_local_fusion.py
++++ b/python/triton/experimental/graph_fusion/_template_local_fusion.py
+@@ -13,6 +13,7 @@
+ import torch
+ from torch import fx
+ 
++from . import _scoring_templates as scoring
+ from ._patterns import FusionTemplate, Registry, default_registry, _pair, _bind, _quickgelu
+ from ._local_fusion import _ambient_supported, _p800_model, _signature
+ 
+@@ -27,8 +28,10 @@
+     Contiguous pure calls are replaced at their original last call. No outside
+     computation, mutation, or use may be moved across that boundary.
+     """
+-    registry = Registry((*default_registry(private_relu=True).templates,
++    registry = Registry((*default_registry(private_relu=True).templates, *scoring.TEMPLATES,
+                          FusionTemplate('quick_gelu', 2, 40, _quickgelu)))
++    if templates is not None and scoring.LABELS in templates:
++        registry.register(scoring.LABEL_TEMPLATE)
+     calls = [n for n in gm.graph.nodes if n.op.startswith('call_')]
+     position = {n:i for i,n in enumerate(calls)}
+     occupied, selected, rejected = set(), [], []
+@@ -81,6 +84,13 @@
+         row = dict(template=template.template_id, kind=match.kind,
+             nodes=[n.name for n in match.nodes], inputs=[n.name for n in inputs],
+             outputs=[n.name for n in outputs], options=dict(match.options))
++        if template.template_id in scoring.NAMES:
++            row['operands'] = [inputs.index(n) for n in match.inputs]
++            row['single_result'] = tuple(outputs) == (match.nodes[-1],)
++            if match.kind == scoring.LABELS:
++                pair = match.nodes[-2:]
++                row['result_order'] = ([pair.index(n) for n in outputs]
++                                       if set(outputs) == set(pair) else [])
+         record['regions'].append(row)
+         copied.add_module(name, make_region(region, row))
+         replacements[match.nodes[-1]] = (name, inputs, outputs)
+@@ -102,12 +112,13 @@
+     return copied
+ 
+ 
+-def _supported_args(args):
++def _supported_args(args, *, mask=False):
+     if not args or torch.is_grad_enabled() or not _ambient_supported():
+         return False
+     for x in args:
+         if (type(x) not in (torch.Tensor, torch.nn.Parameter) or x.device.type != 'cuda'
+-                or x.dtype not in (torch.float32, torch.float16, torch.bfloat16)
++                or (x.dtype not in (torch.float32, torch.float16, torch.bfloat16)
++                    and not (mask and x.dtype in (torch.bool, torch.int32, torch.int64)))
+                 or x.layout != torch.strided or not x.is_contiguous() or not x.numel()
+                 or x.requires_grad or x.storage_offset() != 0 or x.data_ptr() % 64
+                 or x.is_neg() or x.is_conj()):
+@@ -290,7 +301,15 @@
+         if hit is not None and hit[2](args):
+             return hit[1](*args)
+         owner = self._owner()
+-        if not _supported_args(args):
++        kind = self.row['kind']
++        specialized = kind in scoring.NAMES
++        if specialized:
++            operands = self.row['operands']
++            supported_outputs = self.row['result_order'] if kind == scoring.LABELS else self.row['single_result']
++            if (not supported_outputs or not _supported_args(args, mask=kind == 'masked_pool_l2')
++                    or not scoring.eligible(kind, tuple(args[i] for i in operands))):
++                return self.graph(*args)
++        elif not _supported_args(args):
+             return self.graph(*args)
+         signature = _key(args)
+         key = (self.graph.code, signature)
+@@ -300,9 +319,30 @@
+                 return self.graph(*args)
+             proof = dict(template=self.row['template'], kind=self.row['kind'],
+                          output_count=len(self.row['outputs']), row_options=owner.row_options)
+-            call = compile_region(self.graph, args, owner.buffer_bytes, proof)
++            if specialized:
++                from ._p800_inductor_gelu import _on_p800
++                if not _on_p800(args[0].device):
++                    return self.graph(*args)
++                resource = owner.row_options.get('scoring_resource', 'cluster')
++                call = scoring.bind(kind, operands, args, self.row['options'], proof, resource=resource,
++                                    result_order=self.row.get('result_order'))
++            else:
++                call = compile_region(self.graph, args, owner.buffer_bytes, proof)
++            try:
++                result = call(*args)
++            except RuntimeError as error:
++                detail = str(error)
++                if not (kind == scoring.LABELS and detail.startswith('PassManager::run failed')
++                        and 'pipeline event id' in detail and 'exceeds the limit' in detail):
++                    raise
++                owner.record.setdefault('shape_fallbacks', []).append(
++                    dict(template=kind, shapes=[list(x.shape) for x in args], reason=detail))
++                self.last = (signature, self.graph, _make_args_guard(args))
++                return self.graph(*args)
+             owner.bindings[key] = call
+             owner.record['compiled_regions'].append(proof)
++            self.last = (signature, call, _make_args_guard(args))
++            return result
+         self.last = (signature, call, _make_args_guard(args))
+         return call(*args)
+ 
+@@ -354,6 +394,12 @@
+     Shared columns require the out-of-place pure-region and no-alias runtime
+     guards above. Reordered sums remain separate complete-model candidates.
+     """
++    if set(templates) <= scoring.NAMES and templates:
++        if tuple(templates) == (scoring.LABELS,):
++            return [('sdnn_mma', None, {'scoring_resource': 'sdnn'})]
++        if tuple(templates) == ('standardized_linear_sigmoid',):
++            return [('rows', None, {}), ('sdnn_rows', None, {'scoring_resource': 'sdnn'})]
++        return [('rows', None, {})]
+     result = []
+     for size in buffer_sizes:
+         if size not in (512, 1024, 2048):
+@@ -377,7 +423,10 @@
+     return result
+ 
+ 
+-def template_local_candidate_routes(model, *, prepare, validation_inputs, record, buffer_sizes=(512, 1024)):
++def template_local_candidate_routes(model, *, prepare, validation_inputs, record, buffer_sizes=(512, 1024),
++                                    include_scoring=True):
++    from triton.compiler.errors import CompilationError
++    from triton.runtime.errors import OutOfResources
+     from ._whole_model_selection import ModelRoute
+     from ._model import enable_vendor_capture
+     from torch.utils._pytree import tree_leaves
+@@ -391,8 +440,21 @@
+     enable_vendor_capture()
+     discovery = []
+     def observer(gm, examples):
+-        selected, rejected = discover_regions(gm)
++        available = None if include_scoring else {t.template_id for t in default_registry().templates} | {'quick_gelu'}
++        selected, rejected = discover_regions(gm, available)
++        # Keep narrower existing candidates independently selectable when a
++        # larger scoring region overlaps one of them.
++        nested = []
++        if any(t.template_id in scoring.NAMES for t, _, _ in selected):
++            base, _ = discover_regions(gm, {t.template_id for t in default_registry().templates})
++            nested = [t.template_id for t, _, _ in base]
++        extra = []
++        if any(t.template_id == 'standardized_linear_sigmoid' for t, _, _ in selected):
++            labeled, _ = discover_regions(gm, (scoring.LABELS,))
++            if any(set(outputs) == set(match.nodes[-2:]) for _, match, outputs in labeled):
++                extra.append(scoring.LABELS)
+         discovery.append(dict(graph_code=gm.code, rejected=rejected,
++            nested_templates=nested, additional_templates=extra,
+             regions=[dict(template=t.template_id, kind=m.kind, nodes=[n.name for n in m.nodes],
+                           outputs=[n.name for n in out]) for t,m,out in selected]))
+         return gm.forward
+@@ -407,12 +469,15 @@
+         record.update(state='capture_unsupported', error=str(exc), implementations={})
+         return {}
+     families = sorted({r['template'] for g in discovery for r in g['regions']} - {'quick_gelu'})
++    individual = sorted(set(families) | {t for g in discovery for k in ('nested_templates','additional_templates')
++                                         for t in g[k]})
+     quick = any(r['template']=='quick_gelu' for g in discovery for r in g['regions'])
+     record.update(state='proposed' if families or quick else 'no_supported_regions', discovery=discovery,
+-        registry_templates=[t.template_id for t in default_registry().templates] + ['quick_gelu'],
++        registry_templates=[t.template_id for t in default_registry().templates] + ['quick_gelu'] + (
++            sorted(scoring.NAMES) if include_scoring else []),
+         capture_source='original_dtype', implementations={}, rejected_implementations=[],
+         scope='contiguous pure registry regions; live intermediates retained as extra outputs')
+-    plans = [(family, (family,)) for family in families]
++    plans = [(family, (family,)) for family in individual]
+     if len(families)>1:
+         plans.append(('all', tuple(families)))
+     if families and quick:
+@@ -434,6 +499,16 @@
+             except (_NoCompiledRegion, torch._dynamo.exc.Unsupported) as exc:
+                 record['rejected_implementations'].append(dict(name=name, reason=str(exc), audit=audit))
+                 continue
++            except (CompilationError, OutOfResources, RuntimeError) as exc:
++                # The P800 MLIR bindings surface a failed pass as RuntimeError.
++                # Reject this optional candidate while allowing execution errors
++                # (including device errors) to propagate.
++                compiler_failure = isinstance(exc, (CompilationError, OutOfResources)) or str(exc).startswith(
++                    ('PassManager::run failed', 'compiled resource metadata does not match request'))
++                if row_options.get('scoring_resource') != 'sdnn' or not compiler_failure:
++                    raise
++                record['rejected_implementations'].append(dict(name=name, reason=str(exc), audit=audit))
++                continue
+             routes[name] = ModelRoute(call)
+             record['implementations'][name] = audit
+     return routes
+--- a/python/triton/experimental/graph_fusion/_captured_candidates.py
++++ b/python/triton/experimental/graph_fusion/_captured_candidates.py
+@@ -224,7 +224,7 @@
+     from ._template_local_fusion import template_local_candidate_routes
+     template_record = record['local_templates'] = {}
+     template_routes = template_local_candidate_routes(model, prepare=prepare,
+-        validation_inputs=validation_inputs, record=template_record)
++        validation_inputs=validation_inputs, record=template_record, include_scoring=False)
+     for name, route in template_routes.items():
+         assert name not in routes
+         routes[name] = route

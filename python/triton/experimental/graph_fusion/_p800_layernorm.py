@@ -60,11 +60,6 @@ def kl3_quarter_bf(a, bias, weight, shift, out, first, rows, eps, affine):
     ...
 
 
-@tle.raw.dialect('xpu3', file='_p800_layernorm.xpu')
-def kl3_bf_quarter_packed(a, bias, out, first, rows, eps):
-    ...
-
-
 @triton.jit
 def _row_layernorm(A, B, W, SHIFT, OUT, N: tl.constexpr, SEGMENT: tl.constexpr,
                    EPS: tl.constexpr, AFFINE: tl.constexpr, ROWS: tl.constexpr, M: tl.constexpr = None, FINAL_ONLY: tl.constexpr = False):
@@ -75,9 +70,7 @@ def _row_layernorm(A, B, W, SHIFT, OUT, N: tl.constexpr, SEGMENT: tl.constexpr,
     dtype_code = 2 if A.dtype.element_ty == tl.bfloat16 else A.dtype.element_ty == tl.float16
     if FINAL_ONLY:
         dtype_code = dtype_code + 2
-    if N == 2048 and SEGMENT == 512 and A.dtype.element_ty == tl.bfloat16 and FINAL_ONLY and not AFFINE:
-        tle.raw.call(kl3_bf_quarter_packed, (A, B, OUT, first, count, tl.full((), EPS, tl.float32)))
-    elif N == 2048 and SEGMENT == 512:
+    if N == 2048 and SEGMENT == 512:
         args = (A, B, W, SHIFT, OUT, first, count, tl.full((), EPS, tl.float32),
                 tl.full((), AFFINE, tl.int32))
         if A.dtype.element_ty == tl.float32:

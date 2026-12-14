@@ -10,7 +10,7 @@ from triton.experimental.graph_fusion import _model_inductor as models
 from triton.experimental.graph_fusion import _operator_precision as precision
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def vendor():
     # Stock Torch CI has no P800 operator. A CPU-only fragment suffices to
     # exercise discovery and the fake ABI without requiring accelerator kernels.
@@ -19,6 +19,10 @@ def vendor():
     else:
         lib = torch.library.Library('_dynamo_workaround', 'FRAGMENT')
         lib.define('linear(Tensor input, Tensor weight, Tensor? bias=None) -> Tensor')
+        # FX may keep an OpOverloadPacket after this test returns.
+        # Keep its schema alive for the lifetime of this test module.
+        global _linear_test_schema
+        _linear_test_schema = lib
         yield torch.ops._dynamo_workaround.linear
 
 

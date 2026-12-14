@@ -1,0 +1,59 @@
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp
+@@ -337,8 +337,10 @@
+         // Keep natural exp distinct from base-two exp in LLVM IR. The KL3
+         // LLVM pass consumes this exact packet type before code generation.
+         if (xpuArch == 3 && !vectorTy.isScalable() && vectorTy.getRank() == 1 &&
+-            vectorTy.getNumElements() == 16 && vectorTy.getElementType().isF32()) {
+-          calculatedVals.push_back(rewriter.create<LLVM::ExpOp>(loc, vectorTy, input));
++            vectorTy.getNumElements() == 16 &&
++            vectorTy.getElementType().isF32()) {
++          calculatedVals.push_back(
++              rewriter.create<LLVM::ExpOp>(loc, vectorTy, input));
+           continue;
+         }
+       }
+--- a/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/KL3GroupedExp.cpp
++++ b/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/KL3GroupedExp.cpp
+@@ -37,13 +37,13 @@
+     slots.push_back(slot);
+     builder.CreateAlignedStore(call->getArgOperand(0), slot, PacketAlign, true);
+     for (unsigned lane = 0; lane < Lanes; ++lane)
+-      code << "loadli.w $" << lane << ", " << (i * Lanes + lane) * 4
+-           << "($" << Lanes << ")\n";
++      code << "loadli.w $" << lane << ", " << (i * Lanes + lane) * 4 << "($"
++           << Lanes << ")\n";
+     for (unsigned lane = 0; lane < Lanes; ++lane)
+       code << "exp.f.rn $" << lane << ", $" << lane << "\n";
+     for (unsigned lane = 0; lane < Lanes; ++lane)
+-      code << "storeli.w $" << lane << ", " << (i * Lanes + lane) * 4
+-           << "($" << Lanes << ")\n";
++      code << "storeli.w $" << lane << ", " << (i * Lanes + lane) * 4 << "($"
++           << Lanes << ")\n";
+   }
+   code << "mfence { lm }";
+ 
+@@ -97,7 +97,8 @@
+ }
+ } // namespace
+ 
+-PreservedAnalyses KL3GroupedExpPass::run(Module &module, ModuleAnalysisManager &) {
++PreservedAnalyses KL3GroupedExpPass::run(Module &module,
++                                         ModuleAnalysisManager &) {
+   auto *exp = module.getFunction("llvm.exp.v16f32");
+   if (!exp || exp->use_empty() ||
+       Triple(module.getTargetTriple()).getArchName() != "xpu3")
+--- a/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/PassPlugin.cpp
++++ b/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/PassPlugin.cpp
+@@ -7,8 +7,9 @@
+ #endif
+ 
+ // The standalone plugin and FlagTree's built-in pipeline run the same pass.
+-extern "C" LLVM_ATTRIBUTE_WEAK LLVM_EXTERNAL_VISIBILITY llvm::PassPluginLibraryInfo
+-llvmGetPassPluginInfo() {
++extern "C" LLVM_ATTRIBUTE_WEAK
++    LLVM_EXTERNAL_VISIBILITY llvm::PassPluginLibraryInfo
++    llvmGetPassPluginInfo() {
+   return {LLVM_PLUGIN_API_VERSION, "KL3GroupedExp", LLVM_VERSION_STRING,
+           [](llvm::PassBuilder &builder) {
+             builder.registerPipelineParsingCallback(

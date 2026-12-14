@@ -5,6 +5,8 @@ add_triton_library(TritonXPUTransforms
   KL3Storage.cpp
   CreateGM2LM.cpp
   DtypeConvert.cpp
+  SDNNRounding.cpp
+  SDNNRowContracts.cpp
   Legalize.cpp
   TLEDtypeConvert.cpp
   TLELegalize.cpp
@@ -17,6 +19,8 @@ add_triton_library(TritonXPUTransforms
   Mask.cpp
   OffsetAnalysis.cpp
   ScalarAnalysis.cpp
+  SDNNActivation.cpp
+  KL3Elementwise.cpp
   TileAnalysisPass.cpp
   TileDecidePass.cpp
   VectorizabilityAnalysisPass.cpp

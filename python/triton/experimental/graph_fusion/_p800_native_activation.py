@@ -316,6 +316,7 @@ def restore_relu(mod, directory):
 def retune_gelu(mod, metadata):
     """Preserve the native 512-entry ABI, refine the GELU interpolation grid."""
     from triton._C.libtriton import xpu
+    from ._p800_tables import _function_name
     with tempfile.TemporaryDirectory(prefix='gelu-lut-', dir=os.environ['TRITON_CACHE_DIR']) as directory:
         text = serialize(mod, directory, 'before_gelu_lut_refinement')
         records = []
@@ -335,8 +336,9 @@ def retune_gelu(mod, metadata):
         assert len(records) == 1
         result = parse(mod, changed, Path(directory) / 'gelu-lut-refined.mlir')
         info = xpu.get_lut_info(result)
-        assert list(info) == ['tt.gelu']
-        gelu = info['tt.gelu']
+        gelus = [value for key, value in info.items() if _function_name(key) == 'tt.gelu']
+        assert len(gelus) == 1, 'unknown native GELU table set'
+        gelu = gelus[0]
         assert (gelu.dtype, gelu.mode, gelu.size, gelu.min, gelu.interval) == (0, 1, 512, -8.0, 0.015625)
         metadata['native_gelu_lut_refinement'] = json.dumps(records)
         return result
@@ -368,6 +370,27 @@ def install_stage(native):
     if not (len(repairs) == repair_count == capture_count <= 1):
         raise RuntimeError('unknown rank-1 wrap capture/repair pipeline')
 
+    # Backend versions can normalize the requested range before registering
+    # passes. Match the pass boundary, independently of the range variable.
+    def registers(stmt, name):
+        return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                and ast.unparse(stmt.value.func) == 'xpu.passes.ttsdnnir.' + name
+                and len(stmt.value.args) > 0 and ast.unparse(stmt.value.args[0]) == 'pm')
+
+    fuse = 'add_tritonsdnn_fuse_relu_activation_pass'
+    table = 'add_tritonsdnn_ew_act_table_pass'
+    boundaries = []
+    for parent in ast.walk(tree):
+        for _, block in ast.iter_fields(parent):
+            if not isinstance(block, list):
+                continue
+            for prior, choice in zip(block, block[1:]):
+                if (registers(prior, fuse) and isinstance(choice, ast.If) and choice.orelse
+                        and all(registers(branch[-1], table) for branch in (choice.body, choice.orelse))):
+                    boundaries.append(choice)
+    if len(boundaries) != 1 or sum(registers(n, table) for n in ast.walk(tree)) != 2:
+        raise RuntimeError('unknown native SDNN activation pipeline')
+
     class InsertStage(ast.NodeTransformer):
         count = 0
         table_count = 0
@@ -380,7 +403,7 @@ def install_stage(native):
                 late.body = [node]
                 return late
             self.generic_visit(node)
-            if ast.unparse(node.test) == "opt.exp_range != ':0'":
+            if node is boundaries[0]:
                 self.table_count += 1
                 return [node] + ast.parse(
                     "if metadata.get('native_exact_gelu', '[]') != '[]':\n    pm.run(mod, 'after_native_activation_table')\n    mod = _native_retune_gelu(mod, metadata)\n    pm = ir.pass_manager(mod.context)\n    pm.enable_debug()"

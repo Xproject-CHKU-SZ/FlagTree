@@ -608,16 +608,21 @@ def compute_cache_key(kernel_key_cache, specialization, options, constexprs=None
         else:
             spec = str(_replace_callables(specialization))
             break
-    # Look the memoized key up under the options dict itself rather than its repr:
-    # `str(options)` costs ~0.5us and this runs on every launch. Two dicts that
-    # differ only in insertion order get separate entries, which only duplicates a
-    # cache line, never returns the wrong kernel.
-    key = (spec, tuple(options.items()))
-    try:
-        cache_key = kernel_key_cache.get(key, None)
-    except TypeError:  # an option value that is not hashable (e.g. a list)
+    # A warm lookup must select exactly the same key as a cold one.
+    # Tuple equality would conflate e.g. True and 1, also inside options.
+    # Keep the common XPU launch allocation-light. Its field order is fixed
+    # and all its values have distinct, unambiguous types.
+    if len(options) == 3 and tuple(options) == ("debug", "instrumentation_mode", "grid"):
+        debug, mode, grid = options.values()
+        if (type(debug) is bool and type(mode) is str and type(grid) is tuple and 1 <= len(grid) <= 3
+                and type(grid[0]) is int and (len(grid) == 1 or type(grid[1]) is int)
+                and (len(grid) < 3 or type(grid[2]) is int)):
+            key = (spec, (debug, mode, grid))
+        else:
+            key = (spec, str(options))
+    else:
         key = (spec, str(options))
-        cache_key = kernel_key_cache.get(key, None)
+    cache_key = kernel_key_cache.get(key)
     if cache_key is not None:
         return cache_key
 

@@ -1012,14 +1012,14 @@ struct TritonXPUCoreTilingPass
 
   // A short pointwise row must not be assigned one logical column to each
   // of 64 cores: columns beyond its arange extent would still execute memory
-  // operations. For rectangular FP32 computation with enough rows, use one
+  // operations. For rectangular floating-point computation with enough rows, use one
   // row per core via the existing grouping transformation. Do not change
   // explicit groups, reductions, scans, matrix operations or mixed widths.
   void groupShortPointwiseRows(ModuleOp &mod) {
     if (this->groupsPerCluster != 1 || this->tritonAutoCoreTiling)
       return;
     int64_t columns = 0, maxRows = 0;
-    bool incompatible = false, fp32 = false;
+    bool incompatible = false, floating = false;
     auto inspect = [&](Type type) {
       auto t = dyn_cast<RankedTensorType>(type);
       if (!t)
@@ -1034,7 +1034,8 @@ struct TritonXPUCoreTilingPass
         incompatible = true;
       columns = t.getShape()[1];
       maxRows = std::max(maxRows, t.getShape()[0]);
-      fp32 |= t.getElementType().isF32();
+      Type dt = t.getElementType();
+      floating |= dt.isF32() || dt.isF16() || dt.isBF16();
     };
     mod.walk([&](Operation *op) {
       if (isa<triton::ReduceOp, triton::ScanOp, triton::DotOp>(op))
@@ -1044,7 +1045,7 @@ struct TritonXPUCoreTilingPass
       for (Value operand : op->getOperands())
         inspect(operand.getType());
     });
-    if (!incompatible && fp32 && columns > 1 && columns < this->coreNum &&
+    if (!incompatible && floating && columns > 1 && columns < this->coreNum &&
         maxRows >= this->coreNum && maxRows % this->coreNum == 0)
       this->groupsPerCluster = this->coreNum;
   }

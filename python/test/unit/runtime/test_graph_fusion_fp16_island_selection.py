@@ -151,9 +151,8 @@ def test_public_compile_model_with_declared_fp16_output_on_cpu(form):
     x = torch.full((2, 8), 2048, dtype=torch.float16)
     model = Model().eval()
     log = []
-    # CPU kernels are synchronous; the P800 benchmark timer calls this hook.
-    # Dynamo, native Inductor, candidate compilation, and validation all run.
-    with torch.no_grad(), patch.object(torch.cuda, 'synchronize', lambda: None):
+    # Synchronous CPU selection must keep the FP32 oracle and avoid CUDA.
+    with torch.no_grad(), patch.object(torch.cuda, 'synchronize', side_effect=AssertionError):
         run = compile_model(model, tolerance=EXACT, audit=log, fullgraph=True, vendor_capture=False)
         result = run(x)
         assert model(x).count_nonzero().item() == 0

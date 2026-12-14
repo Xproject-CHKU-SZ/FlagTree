@@ -295,7 +295,7 @@ def end_to_end(fn, inputs, count=31):
     return samples
 
 
-def paired_end_to_end(functions, inputs, *, count=128, seed=6103, warmup=24, before_call=None):
+def paired_end_to_end(functions, inputs, *, count=128, seed=6103, warmup=24, before_call=None, synchronous=False):
     """Ordinary-call wall latency; randomized forward/reverse pairs.
 
     Output release and completion synchronization are included; pre-sync and
@@ -309,7 +309,8 @@ def paired_end_to_end(functions, inputs, *, count=128, seed=6103, warmup=24, bef
             if before_call is not None:
                 before_call(name)
             fn(*inputs)
-    torch.cuda.synchronize()
+    if not synchronous:
+        torch.cuda.synchronize()
     result = {name: [] for name in functions}
     names = list(functions)
     rng = random.Random(seed)
@@ -320,10 +321,12 @@ def paired_end_to_end(functions, inputs, *, count=128, seed=6103, warmup=24, bef
             for name in direction:
                 if before_call is not None:
                     before_call(name)
-                torch.cuda.synchronize()
+                if not synchronous:
+                    torch.cuda.synchronize()
                 start = time.perf_counter_ns()
                 functions[name](*inputs)
-                torch.cuda.synchronize()
+                if not synchronous:
+                    torch.cuda.synchronize()
                 result[name].append((time.perf_counter_ns() - start) / 1000)
     return result
 

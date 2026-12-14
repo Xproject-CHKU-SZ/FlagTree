@@ -1200,6 +1200,15 @@ def sinh(arg0, _semantic=None):
 
 @core.extern
 def tanh(arg0, _semantic=None):
+    value = _semantic.to_tensor(arg0)
+    if value.dtype == core.bfloat16:
+        # No native overload for this width. Match explicit FP32 evaluation
+        # and round once at the original operation's result, before reuse.
+        wide = _semantic.cast(value, core.float32)
+        result = core.extern_elementwise(
+            "", "", [wide], {(core.float32, ): ("_ZN3xpu5tanhfEf", core.float32)},
+            is_pure=True, _semantic=_semantic)
+        return _semantic.cast(result, value.dtype)
     return core.extern_elementwise(
         "", "", [arg0], {
             (core.dtype("fp16"), ): ("_ZN3xpu5htanhEDF16_", core.dtype("fp16")),
@@ -1457,6 +1466,15 @@ def cyl_bessel_i1(arg0, _semantic=None):
 
 @core.extern
 def erf(arg0, _semantic=None):
+    value = _semantic.to_tensor(arg0)
+    if value.dtype in (core.float16, core.bfloat16):
+        # No native overload for this width. Match explicit FP32 evaluation
+        # and round once at the original operation's result, before reuse.
+        wide = _semantic.cast(value, core.float32)
+        result = core.extern_elementwise(
+            "", "", [wide], {(core.float32, ): ("_ZN3xpu3erfEf", core.float32)},
+            is_pure=True, _semantic=_semantic)
+        return _semantic.cast(result, value.dtype)
     return core.extern_elementwise(
         "", "", [arg0], {
             (core.dtype("fp32"), ): ("_ZN3xpu3erfEf", core.dtype("fp32")),

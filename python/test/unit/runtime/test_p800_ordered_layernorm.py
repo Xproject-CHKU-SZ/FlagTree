@@ -1,4 +1,4 @@
-"""The KL3 rounding order matters when Add + LayerNorm sees a large common offset."""
+"""P800 Add + LayerNorm precision and launch coverage, including high offsets."""
 import pytest
 import torch
 
@@ -13,6 +13,22 @@ def p800():
     from triton.experimental.graph_fusion import _p800_layernorm as kernel
     assert kernel.toolchain_available()
     return kernel
+
+
+def _ordered_pre_grad(graph):
+    from triton.experimental.graph_fusion._p800_fp32_region import rewrite_native
+    from triton.experimental.graph_fusion._p800_inductor_layernorm import rewrite
+    rewrite_native(graph)
+    rewrite(graph)
+
+
+def _wide_reference(a, b, w=None, h=None, eps=.001):
+    # Keep the actual device FP32 add. The SDK's default FP32 second moment
+    # loses the variance at high offsets, so recompute only LayerNorm in FP64.
+    residual = (a.float() + b.float()).cpu().double()
+    weight = w.cpu().double() if w is not None else None
+    shift = h.cpu().double() if h is not None else None
+    return torch.nn.functional.layer_norm(residual, (2048,), weight, shift, eps).float()
 
 
 @pytest.mark.parametrize("m,n,dtype", [(64, 1024, torch.float32), (512, 1024, torch.float16),
@@ -33,8 +49,8 @@ def test_conditioned_layernorm(p800, m, n, dtype):
         return torch.nn.functional.layer_norm(x + b, (n,), w, h, .001)
 
     with torch.no_grad():
-        expected = operation(a, bias, weight, shift)
-        compiled = torch.compile(operation, fullgraph=True, dynamic=False)
+        compiled = torch.compile(operation, fullgraph=True, dynamic=False,
+                                 options={'pre_grad_custom_pass': _ordered_pre_grad})
         actual, code = run_and_get_code(compiled, a, bias, weight, shift)
         assert any('tle.raw.call(kl3_add_layernorm' in unit for unit in code)
         dt = str(dtype).removeprefix('torch.')
@@ -44,9 +60,13 @@ def test_conditioned_layernorm(p800, m, n, dtype):
         cluster = torch.empty_like(a)
         p800._row_layernorm[((m + rows - 1) // rows,)](a, bias, weight, shift, cluster, n, width, .001, True, rows, m, num_warps=4)
         tol = .0003 if dtype == torch.float32 else .003
-        wide = operation(a.float(), bias.float(), weight.float(), shift.float()).to(dtype)
+        if n == 2048:
+            wide = _wide_reference(a, bias, weight, shift).to(dtype)
+        else:
+            wide = operation(a.float(), bias.float(), weight.float(), shift.float()).to(dtype)
         torch.testing.assert_close(actual.cpu(), wide.cpu(), atol=tol, rtol=tol, equal_nan=True)
-        # Direct invocation of the dtype-specific vendor compatibility primitive.
+        # Direct FP16/BF16 kernels still follow the SDK's narrow arithmetic.
+        expected = wide if dtype == torch.float32 else operation(a, bias, weight, shift)
         torch.testing.assert_close(cluster.cpu(), expected.cpu(), atol=tol, rtol=tol, equal_nan=True)
 
 
@@ -95,8 +115,59 @@ def test_full_tile_launcher_without_extent(p800):
         rows = p800.rows_per_program(m)
         width = p800.segment_width(m, n, 'float32')
         p800._row_layernorm[(m // rows,)](a, b, b, b, y, n, width, .001, False, rows, num_warps=4)
-        expected = torch.nn.functional.layer_norm(a + b, (n,), eps=.001)
-        torch.testing.assert_close(y.cpu(), expected.cpu(), rtol=.0003, atol=.0003, equal_nan=True)
+        expected = _wide_reference(a, b)
+        torch.testing.assert_close(y.cpu(), expected, rtol=.0003, atol=.0003)
+
+
+@pytest.mark.parametrize("m,rows", [(1025, 96), (2047, 176)])
+def test_wide_affine_layernorm_centered_variance(p800, m, rows):
+    from triton.experimental.graph_fusion import _p800_reduce
+
+    n = 2048
+    spec = dict(kind='add_layernorm_affine', m=m, n=n, dtype='float32', eps=1e-5,
+                keepdim=False, nparam=2)
+    gen = torch.Generator().manual_seed(1200 + m)
+    x, b, w, h = [torch.randn(shape, generator=gen).cuda() for shape in [(m, n), (n,), (n,), (n,)]]
+    x.mul_(.05).add_(50.)
+    b.mul_(.05)
+    run, proof = _p800_reduce.compile(spec, (x, b, w, h))
+    # Zero within-half variance, nonzero between-half variance, constant tail.
+    split = torch.full_like(x, 50.)
+    split[:-1, :n // 2].fill_(48.)
+    split[:-1, n // 2:].fill_(52.)
+    for a, bias in [(x, b), (split, torch.zeros_like(b))]:
+        actual, = run((a, bias, w, h))
+        expected = _wide_reference(a, bias, w, h, spec['eps'])
+        torch.testing.assert_close(actual.cpu(), expected, atol=.0003, rtol=.0003)
+    assert proof['resource_verified'] and proof['route'] == 'ordered_layernorm'
+    assert proof['tiles']['rows'] == rows
+
+
+@pytest.mark.parametrize("m,dtype,rows,segment", [
+    (129, torch.bfloat16, 11, 512), (192, torch.bfloat16, 16, 512), (256, torch.bfloat16, 22, 512),
+    (257, torch.bfloat16, 64, 768), (257, torch.float16, 64, 768),
+])
+def test_promoted_layernorm_rounds_only_at_output(p800, m, dtype, rows, segment):
+    from triton.experimental.graph_fusion import _p800_reduce
+
+    n = 2048
+    spec = dict(kind='add_layernorm', m=m, n=n, dtype=str(dtype).removeprefix('torch.'),
+                eps=1e-5, final_round_only=True,
+                keepdim=False, nparam=0)
+    gen = torch.Generator().manual_seed(1200 + m)
+    a, b = [torch.randn(shape, generator=gen).to(dtype).cuda() for shape in [(m, n), (n,)]]
+    run, proof = _p800_reduce.compile(spec, (a, b))
+    for x in (a, (16. + .5 * a.float()).to(dtype)):
+        actual, = run((x, b))
+        assert proof['resource_verified'] and proof['route'] == 'ordered_layernorm'
+        assert proof['tiles'] == {'rows': rows, 'segment': segment}
+        # Use the same reduction order, with the sole cast outside the kernel.
+        expected = torch.empty_like(x, dtype=torch.float32)
+        bias = b.float()
+        grid = ((m + rows - 1) // rows,)
+        p800._row_layernorm[grid](x.float(), bias, bias, bias, expected, n, segment, spec['eps'],
+                                   False, rows, m, num_warps=4, num_stages=1)
+        torch.testing.assert_close(actual.cpu(), expected.to(dtype).cpu(), rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("m,n", [(64, 1024), (512, 1024), (2048, 2048)])

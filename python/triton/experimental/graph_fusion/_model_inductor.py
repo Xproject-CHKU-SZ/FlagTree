@@ -44,6 +44,7 @@ def expose_fp32_patterns(gm):
     across masks or other mutations is performed. Inductor may choose multiple
     kernels when a supported reduction schedule is more profitable.
     """
+    from ._patterns import _quickgelu
     graph = gm.graph
     records = []
     for node in list(graph.nodes):
@@ -90,24 +91,9 @@ def expose_fp32_patterns(gm):
             node.replace_all_uses_with(result)
             graph.erase_node(node)
             graph.erase_node(add)
-        elif _is_call(node, (operator.mul, torch.mul, torch.ops.aten.mul.Tensor)):
-            if len(node.args) != 2 or node.kwargs:
-                continue
-            x, sig = node.args
-            if not _is_call(sig, (torch.sigmoid, torch.ops.aten.sigmoid.default)):
-                x, sig = sig, x
-            if (not _is_call(sig, (torch.sigmoid, torch.ops.aten.sigmoid.default))
-                    or len(sig.args) != 1 or sig.kwargs):
-                continue
-            scale = sig.args[0]
-            # Inner operations must also be pure. Replacing an out= call
-            # would discard its write even when the return has one user.
-            if (not _is_call(scale, (operator.mul, torch.mul, torch.ops.aten.mul.Tensor))
-                    or len(scale.args) != 2 or scale.kwargs):
-                continue
-            if not ((scale.args[0] is x and scale.args[1] == 1.702) or
-                    (scale.args[1] is x and scale.args[0] == 1.702)):
-                continue
+        elif (match := _quickgelu(node)) is not None:
+            x, = match.inputs
+            scale, sig, _ = match.nodes
             if len(scale.users) != 1 or len(sig.users) != 1 or scale.next is not sig or sig.next is not node:
                 continue
             value = _value(x)
@@ -758,13 +744,14 @@ class _SelectGraph:
         for name, fn in valid.items():
             canonical.setdefault(id(fn), name)
         distinct = {name: valid[name] for name in canonical.values()}
+        timer = {'synchronous': True} if self.record.get('cpu_only') else {}
         if writes:
             samples = list(args)
             def reset(_):
                 samples[:] = private_args()
-            measured = paired_end_to_end(distinct, samples, count=32, warmup=5, seed=719, before_call=reset)
+            measured = paired_end_to_end(distinct, samples, count=32, warmup=5, seed=719, before_call=reset, **timer)
         else:
-            measured = paired_end_to_end(distinct, args, count=32, warmup=5, seed=719)
+            measured = paired_end_to_end(distinct, args, count=32, warmup=5, seed=719, **timer)
         timing = {name: measured[canonical[id(fn)]] for name, fn in valid.items()}
         self.record['timing_aliases'] = {name: canonical[id(fn)] for name, fn in valid.items()
                                          if name != canonical[id(fn)]}
@@ -805,6 +792,8 @@ def compile_native_inductor(graph, examples, *, on_p800, config_patches=None, ve
     lm_scope = nullcontext()
     checked_embedding = False
     if on_p800:
+        from ._p800_model_schedule import preserve_masked_mean_sums
+        preserve_masked_mean_sums(captured)
         if fp16_lm_audit is not None:
             # M58 is a distinct schedule of the same arithmetic graph. Never
             # reuse the stock AOT wrapper for this temporary codegen policy.
@@ -860,6 +849,23 @@ def compile_native_inductor(graph, examples, *, on_p800, config_patches=None, ve
         return compile_fx(captured, examples, **options)
 
 
+def _cpu_only_graph(graph, examples):
+    """Dispatch on the captured tensors even if an accelerator is visible."""
+    tensors = [x for x in examples if isinstance(x, torch.Tensor)]
+    if not tensors or any(t.device.type != 'cpu' for t in tensors):
+        return False
+    if any(t.device.type != 'cpu' for t in (*graph.parameters(), *graph.buffers())):
+        return False
+    for node in graph.graph.nodes:
+        device = node.kwargs.get('device')
+        if device is not None and (not isinstance(device, (str, torch.device)) or torch.device(device).type != 'cpu'):
+            return False
+        value = node.meta.get('example_value', node.meta.get('val'))
+        if isinstance(value, torch.Tensor) and value.device.type != 'cpu':
+            return False
+    return True
+
+
 def native_inductor_backend(*, audit, environment_key, dynamic=False, discover_fp16_islands=False, vendor_fp16_linear=False,
                             vendor_fp16_gelu=False, vendor_fp16_norm=False, vendor_fp16_softmax=False, engine_schedule=False,
                             fp16_lm=False):
@@ -903,7 +909,7 @@ def native_inductor_backend(*, audit, environment_key, dynamic=False, discover_f
         if norms:
             if discover_fp16_islands:
                 record.setdefault('precision_proposals', []).append(FP16_NORM_ROUTE)
-            if vendor_fp16_norm or engine_schedule:
+            if vendor_fp16_norm or vendor_fp16_softmax or engine_schedule:
                 record.update(route=FP16_NORM_ROUTE, regions=sites + norms)
         if matrices:
             if discover_fp16_islands:
@@ -918,16 +924,21 @@ def native_inductor_backend(*, audit, environment_key, dynamic=False, discover_f
                 record.update(route=FP16_SOFTMAX_ROUTE, regions=sites + norms + softmax)
         lm = _fp16_lm_regions(graph) if on_p800 and (discover_fp16_islands or fp16_lm) else []
         if discover_fp16_islands and (linears or norms or lm):
-            record.setdefault('precision_proposals', []).extend(_fp16_combinations(linears, norms, lm))
+            record.setdefault('precision_proposals', []).extend(_fp16_combinations(linears, norms, lm, softmax))
         if fp16_lm or (vendor_fp16_linear and vendor_fp16_norm):
             enabled = dict(vendor_fp16_linear=bool(vendor_fp16_linear and linears),
+                           vendor_fp16_softmax=bool(vendor_fp16_softmax and softmax),
                            vendor_fp16_norm=bool(vendor_fp16_norm and norms), fp16_lm=bool(fp16_lm and lm))
+            if vendor_fp16_softmax and not softmax and norms:
+                enabled['vendor_fp16_norm'] = True
             # A task tower can contain only a subset of the original sites.
             # Attribute only the options actually applied in this graph.
             route_options = {k: True for k, v in enabled.items() if v}
             for name, flags in FP16_SCHEDULE_ROUTES.items():
                 if flags == route_options:
-                    regions = (linears if vendor_fp16_linear else []) + (sites + norms if vendor_fp16_norm else [])
+                    regions = (linears if vendor_fp16_linear else []) + (sites + norms if vendor_fp16_norm or vendor_fp16_softmax else [])
+                    if vendor_fp16_softmax:
+                        regions += softmax
                     record.update(route=name, regions=regions + (lm if fp16_lm else []))
                     break
         try:
@@ -979,12 +990,13 @@ FP16_SCHEDULE_ROUTES = {
     FP16_NORM_ROUTE + '_lm': dict(vendor_fp16_norm=True, fp16_lm=True),
     FP16_LINEAR_NORM_ROUTE: dict(vendor_fp16_linear=True, vendor_fp16_norm=True),
     FP16_LINEAR_NORM_ROUTE + '_lm': dict(vendor_fp16_linear=True, vendor_fp16_norm=True, fp16_lm=True),
+    FP16_SOFTMAX_ROUTE + '_lm': dict(vendor_fp16_softmax=True, fp16_lm=True),
 }
 
 
-def _fp16_combinations(linears, norms, lm):
+def _fp16_combinations(linears, norms, lm, softmax=()):
     available = {k for k, sites in (('vendor_fp16_linear', linears), ('vendor_fp16_norm', norms),
-                                     ('fp16_lm', lm)) if sites}
+                                     ('fp16_lm', lm), ('vendor_fp16_softmax', softmax)) if sites}
     return [key for key, flags in FP16_SCHEDULE_ROUTES.items() if flags.keys() <= available]
 
 
@@ -1085,16 +1097,22 @@ def _append_fp16_norm_and_schedule(candidates, graph, examples, record, wanted):
         return
     norms = _fp16_norm_regions(graph)
     matrices = _fp16_engine_regions(graph) if wanted is None or FP16_ENGINE_ROUTE in wanted else []
-    softmax = _fp16_softmax_regions(graph) if wanted is None or FP16_SOFTMAX_ROUTE in wanted else []
+    need_softmax = (wanted is None or FP16_SOFTMAX_ROUTE in wanted
+                    or any(flags.get('vendor_fp16_softmax') for name, flags in FP16_SCHEDULE_ROUTES.items()
+                           if name in wanted))
+    softmax = _fp16_softmax_regions(graph) if need_softmax else []
     gelu = _fp16_gelu_regions(graph)
     if wanted is None or not wanted.isdisjoint(FP16_SCHEDULE_ROUTES):
         linears, lm = _fp16_linear_regions(graph), _fp16_lm_regions(graph)
-        for route in _fp16_combinations(linears, norms, lm):
+        for route in _fp16_combinations(linears, norms, lm, softmax):
             if wanted is not None and route not in wanted:
                 continue
             options = dict(FP16_SCHEDULE_ROUTES[route])
             regions = list(linears) if options.get('vendor_fp16_linear') else []
-            if options.get('vendor_fp16_norm'):
+            if options.get('vendor_fp16_softmax'):
+                regions += softmax
+                options['vendor_fp16_norm'] = bool(norms)
+            if options.get('vendor_fp16_norm') or options.get('vendor_fp16_softmax'):
                 options['vendor_fp16_gelu'] = bool(gelu)
                 regions += gelu + norms
             if options.pop('fp16_lm', False):
@@ -1576,6 +1594,17 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         raise ValueError('Expected a nonempty set of candidates for FP32 reference selection')
 
     def backend(gm, example_inputs, *, retry_record=None, attention_retry_audit=None):
+        cpu_only = _cpu_only_graph(gm, example_inputs)
+        if (cpu_only and requested is None and resource_policy == 'auto' and precision_policy == 'fp32_reference'
+                and _cost_graph_observer is None and _execution_plans is None and _prepare_tuned_graph is None
+                and retry_record is None):
+            # A declared low-precision output or an internal rounding point can
+            # require the FP32 oracle even on a synchronous host.
+            from ._explicit_rounding import explicit_narrowings
+            low_inputs = any(isinstance(t, torch.Tensor) and t.dtype in (torch.float16, torch.bfloat16)
+                             for t in example_inputs)
+            if not tolerance or (not low_inputs and not any(explicit_narrowings(gm))):
+                return native_inductor_backend(audit=audit, environment_key=environment_key)(gm, example_inputs)
         from torch._inductor.compile_fx import compile_fx
         from torch._inductor.lowering import make_fallback
         # XPU's embedding bounds assertion currently has no __assert_fail device
@@ -1814,6 +1843,9 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
             if on_p800 and linear_schedule == 'inductor' and precision_policy == 'fuse_fp32_internals':
                 from ._p800_model_schedule import expose_embedding_mask_floor
                 fp32_regions += expose_embedding_mask_floor(protected)
+            elif on_p800:
+                from ._p800_model_schedule import preserve_masked_mean_sums
+                fp32_regions += preserve_masked_mean_sums(protected)
             precision = preserve_native_compute(protected)
             exposed = []
             if linear_schedule in ('inductor', 'grouped'):
@@ -2060,6 +2092,8 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                       regions=[], rejected=[], candidate_regions={
                           'original': [], 'inductor': linear, 'inductor_f06': linear + patterns},
                       graph_code=optimized.code, vendor_norm_fallbacks=vendor_norms)
+        if cpu_only:
+            record['cpu_only'] = True
         if writes:
             record['calibration_writable_inputs'] = writes
         record['graph_cleanup'] = {}

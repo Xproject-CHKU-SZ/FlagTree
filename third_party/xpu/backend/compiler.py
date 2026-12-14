@@ -481,6 +481,15 @@ class XPUBackend(BaseBackend):
         TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
         TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
 
+        exp_window = opt.exp_range
+        if opt.arch == 3 and not metadata["is_tle"]:
+            xpu.preserve_kl3_words(mod)
+            if metadata["is_sdnn"]:
+                lo, hi = parse_floating_range_string(exp_window) or (None, None)
+                broad = lo is None or hi is None or hi - lo > 31 or not lo <= 0 <= hi
+                if xpu.normalize_kl3_exponentials(mod, broad):
+                    exp_window = "-1.75:1.5"
+
         if opt.isClusterOneCoreActOnly and TTXPU_F_OHTER_VALUE_SIM:
             assert 0, "isClusterOneCoreActOnly and TRITONXPU_OTHER_SIM can't act simultaneously"
 
@@ -492,6 +501,10 @@ class XPUBackend(BaseBackend):
             if xpu.prepare_kl3_storage(mod, metadata["is_sdnn"]):
                 metadata["kl3_storage"] = True
                 passes.common.add_canonicalizer(pm)
+        if opt.arch == 3 and metadata["is_sdnn"] and not metadata["is_tle"]:
+            if xpu.canonicalize_kl3_activations(mod):
+                passes.common.add_canonicalizer(pm)
+                passes.common.add_cse(pm)
         if metadata["is_tle"]:
             # TLE path: independent IR pipeline, skip all normcopy optimization passes.
             # TritonToTritonXPU adds ClusterLayout encoding needed for type conversion.
@@ -557,7 +570,12 @@ class XPUBackend(BaseBackend):
             passes.common.add_cse(pm)
             passes.common.add_symbol_dce(pm)
         elif metadata["is_sdnn"]:
-            xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
+            if opt.arch == 3:
+                xpu.round_kl3_sdnn_to_bf16(mod)
+            # The legacy pass erases every function whose name contains
+            # "conv", including ordinary KL3 kernels such as convert_dtype.
+            if opt.arch != 3:
+                xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
             if opt.arch < 4:
                 if metadata["use_int4_w4a8"]:
                     xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
@@ -603,10 +621,12 @@ class XPUBackend(BaseBackend):
                     xpu.passes.ttsdnnir.add_tritonsdnn_remove_ds_op_pass(pm, opt.arch)
             xpu.passes.ttsdnnir.add_tritonsdnn_dsa_copy_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_bufferize_pass(pm, opt.arch)
+            if opt.arch == 3:
+                xpu.passes.ttsdnnir.add_sdnn_row_contracts_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_mx_scale_layout_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
-            if opt.exp_range != ":0":
-                res = parse_floating_range_string(opt.exp_range)
+            if exp_window != ":0":
+                res = parse_floating_range_string(exp_window)
                 xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
             else:
                 xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
@@ -628,6 +648,8 @@ class XPUBackend(BaseBackend):
             if opt.arch == 5 and not TTSDNN_F_SINGLE_CODE_MODE:
                 xpu.passes.ttsdnnir.add_tritonsdnn_event_coloring_pass(pm, 0)
             xpu.passes.ttsdnnir.add_tritonsdnn_lower_rc_subview_pass(pm, opt.arch)
+            if opt.arch == 3:
+                xpu.passes.ttsdnnir.add_sdnn_event_order_pass(pm)
             passes.common.add_symbol_dce(pm)
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)
@@ -789,7 +811,7 @@ class XPUBackend(BaseBackend):
 
         lut_info_str = ""
         for fn, info in lut_info.items():
-            lut_info_str += f"{fn}-{info.dtype}-{info.mode}-{info.size}-{info.min},"
+            lut_info_str += f"{fn}-{info.dtype}-{info.mode}-{info.size}-{info.min}-{info.interval},"
         key = hashlib.sha256(lut_info_str.encode()).hexdigest()
         name = "ewtable.dat"
         cache = get_cache_manager(key)
@@ -797,7 +819,8 @@ class XPUBackend(BaseBackend):
         if cache_path is None:
             k, b = b'', b''
             for fn, info in lut_info.items():
-                table = get_range_table(fn, info.dtype, info.mode, info.size, info.min, info.interval)
+                # A function can own multiple numbered lookup windows.
+                table = get_range_table(fn.split("@")[0], info.dtype, info.mode, info.size, info.min, info.interval)
                 mid = len(table) // 2
                 k += table[:mid]
                 b += table[mid:]

@@ -1,0 +1,140 @@
+--- a/python/triton/experimental/graph_fusion/_resource_codegen.py
++++ b/python/triton/experimental/graph_fusion/_resource_codegen.py
+@@ -27,6 +27,12 @@
+         return None
+     cls = type(driver)
+     if cls.__module__ != "triton.backends.xpu.driver" or cls.__name__ != "XPUDriver":
++        return None
++    # The XMLIR driver can be selected even with no visible devices.
++    # Do not query model properties for a nonexistent ordinal, but keep
++    # failures from a visible device observable to its caller.
++    import torch
++    if torch.cuda.device_count() == 0:
+         return None
+     target = driver.get_current_target()
+     if type(target.arch) is not int or target.arch not in (2, 3, 4, 5):
+--- a/python/test/unit/runtime/test_graph_fusion_p800_compiler.py
++++ b/python/test/unit/runtime/test_graph_fusion_p800_compiler.py
+@@ -14,6 +14,20 @@
+     def setUpClass(cls):
+         super().setUpClass()
+         cls.codegen = _load_module('_resource_codegen')
++
++    def test_driver_without_visible_devices_has_no_target(self):
++        import triton
++        driver = type('XPUDriver', (), {'__module__': 'triton.backends.xpu.driver'})()
++        driver.get_current_target = mock.Mock(side_effect=RuntimeError('visible device failed'))
++        runtime = types.SimpleNamespace(driver=types.SimpleNamespace(active=driver))
++        with mock.patch.object(triton, 'runtime', runtime):
++            with mock.patch.object(torch.cuda, 'device_count', return_value=0):
++                self.assertIsNone(self.codegen.baidu_target())
++                driver.get_current_target.assert_not_called()
++            with mock.patch.object(torch.cuda, 'device_count', return_value=1):
++                with self.assertRaisesRegex(RuntimeError, 'visible device failed'):
++                    self.codegen.baidu_target()
++                driver.get_current_target.assert_called_once()
+ 
+     def test_native_tracing_marks_only_materialized_low_precision_boundary(self):
+         from torch._inductor import config
+--- a/python/test/unit/runtime/test_graph_fusion_model_inductor.py
++++ b/python/test/unit/runtime/test_graph_fusion_model_inductor.py
+@@ -8,6 +8,12 @@
+ from torch import fx
+ from torch.fx.passes.shape_prop import ShapeProp
+ from triton.experimental.graph_fusion._model_inductor import expose_fp32_patterns, expose_linear, _fp32_reference
++
++
++# XMLIR implements Linear in Python. Preserve its real target while
++# tracing, without passing an FX proxy into the vendor tensor-state API.
++_trace_linear = F.linear
++fx.wrap('_trace_linear')
+ 
+ 
+ def trace(model, args):
+@@ -1569,10 +1575,10 @@
+     from triton.experimental.graph_fusion._p800_model_gemm import grouped_projection_candidate, GroupedProjectionPack
+ 
+     def fn(x, q, k, v, a, b, c):
+-        query = F.linear(input=x, weight=q, bias=a)
++        query = _trace_linear(input=x, weight=q, bias=a)
+         side = F.relu(torch.add(input=x, other=1.), False)
+-        key = F.linear(x, weight=k, bias=b)
+-        value = F.linear(input=x, weight=v, bias=c)
++        key = _trace_linear(x, weight=k, bias=b)
++        value = _trace_linear(input=x, weight=v, bias=c)
+ 
+         def heads(y):
+             return y.view(2, 7, 2, 6).transpose(1, 2)
+--- a/python/test/unit/runtime/test_graph_fusion_scoring_templates.py
++++ b/python/test/unit/runtime/test_graph_fusion_scoring_templates.py
+@@ -9,6 +9,12 @@
+ 
+ from triton.experimental.graph_fusion import _scoring_templates as scoring
+ from triton.experimental.graph_fusion import _template_local_fusion as local
++
++
++# XMLIR implements Linear in Python. Preserve its real target while
++# tracing, without passing an FX proxy into the vendor tensor-state API.
++_trace_linear = F.linear
++fx.wrap('_trace_linear')
+ 
+ 
+ class Pool(nn.Module):
+@@ -34,7 +40,7 @@
+ class Traditional(nn.Module):
+     def forward(self, x, mean, scale, weight, bias):
+         standardized = (x - mean) * scale
+-        scores = torch.sigmoid(F.linear(standardized, weight, bias))
++        scores = torch.sigmoid(_trace_linear(standardized, weight, bias))
+         return scores, scores >= 0.5
+ 
+ 
+@@ -78,7 +84,7 @@
+ class ScoringTests(unittest.TestCase):
+     def test_mma_region_preserves_live_probability_and_label_order(self):
+         def swapped(x, mean, scale, weight, bias):
+-            p = torch.sigmoid(F.linear((x - mean) * scale, weight, bias))
++            p = torch.sigmoid(_trace_linear((x - mean) * scale, weight, bias))
+             return p >= 0.5, p
+ 
+         args = ml_fixture(64)
+@@ -91,11 +97,11 @@
+             torch.testing.assert_close(fused(*args), model(*args))
+ 
+         def other_threshold(x, mean, scale, weight, bias):
+-            p = torch.sigmoid(F.linear((x - mean) * scale, weight, bias))
++            p = torch.sigmoid(_trace_linear((x - mean) * scale, weight, bias))
+             return p, p >= 0.25
+ 
+         def strict(x, mean, scale, weight, bias):
+-            p = torch.sigmoid(F.linear((x - mean) * scale, weight, bias))
++            p = torch.sigmoid(_trace_linear((x - mean) * scale, weight, bias))
+             return p, p > 0.5
+ 
+         for fn in (other_threshold, strict):
+@@ -141,6 +147,16 @@
+         self.assertEqual(local._template_schedules(('masked_pool_l2',), (512,)), [('rows', None, {})])
+         both = ('masked_pool_l2', 'standardized_linear_sigmoid')
+         self.assertEqual(local._template_schedules(both, (512,)), [('rows', None, {})])
++
++    def test_original_search_does_not_enable_unmeasured_score_kernels(self):
++        record = {}
++        with torch.no_grad(), patch.object(local, '_p800_model', return_value=True), \
++                patch.object(local._Pipeline, 'prepare_examples', lambda *args: None):
++            plans = local.template_local_candidate_routes(
++                Traditional().eval(), prepare=lambda *args: (args, {}), validation_inputs=[(ml_fixture(64), {})],
++                record=record, include_scoring=False)
++        self.assertTrue(scoring.NAMES.isdisjoint(record['registry_templates']))
++        self.assertFalse(any('standardized' in key for key in plans))
+ 
+     def test_optional_sdnn_lowering_failure_keeps_cluster(self):
+         model = Traditional().eval()
+@@ -214,7 +230,7 @@
+         def mutated(x, m, scale, w, b):
+             centered = x - m
+             x.add_(1)
+-            return torch.sigmoid(F.linear(centered * scale, w, b))
++            return torch.sigmoid(_trace_linear(centered * scale, w, b))
+         selected, rejected = local.discover_regions(fx.symbolic_trace(mutated))
+         self.assertEqual(selected, [])
+         self.assertEqual(rejected[0]['reason'], 'intervening_computation_or_side_effect')

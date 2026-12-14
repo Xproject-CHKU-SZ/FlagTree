@@ -34,6 +34,12 @@ def model_candidate_routes(model, **kwargs):
     return prepare(model, **kwargs)
 
 
+def primitive_fission(families=None):
+    """Explicitly decompose selected composite operations during capture."""
+    from ._primitive_fission import FAMILIES, primitive_fission as mode
+    return mode(FAMILIES if families is None else families)
+
+
 def p800_inductor_options():
     """Enable P800 FP32 region arithmetic and the native inference templates."""
     from torch._inductor import config
@@ -59,6 +65,7 @@ __all__ = [
     "select_model_routes",
     "model_candidate_routes",
     "p800_inductor_options",
+    "primitive_fission",
     "composition_candidates",
     "cross_call_candidate",
     "default_registry",

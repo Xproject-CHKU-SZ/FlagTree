@@ -78,17 +78,9 @@ Value payload(OpBuilder &b, Value v) {
   return arith::SelectOp::create(b, sel.getLoc(), sel.getCondition(), yes, no);
 }
 
-bool lowerStorage(FuncOp fn) {
-  if (!fn.isPublic() || !llvm::hasSingleElement(fn.getBody()))
-    return false;
-  SmallVector<Value> pointers;
+bool lowerStorageGroup(FuncOp fn, SmallVector<Value> pointers) {
   SmallVector<LoadOp> loads;
   SmallVector<StoreOp> stores;
-  for (auto arg : fn.getArguments()) {
-    auto ptr = dyn_cast<PointerType>(arg.getType());
-    if (ptr && ptr.getAddressSpace() == 1 && ptr.getPointeeType().isBF16())
-      pointers.push_back(arg);
-  }
   // Prove all uses before changing any type. A dot, reduction, atomic, call
   // or other computation leaves the original lowering untouched.
   for (size_t i = 0; i < pointers.size(); ++i) {
@@ -141,6 +133,28 @@ bool lowerStorage(FuncOp fn) {
     }
   }
   return true;
+}
+
+bool lowerStorage(FuncOp fn) {
+  if (!fn.isPublic() || !llvm::hasSingleElement(fn.getBody()))
+    return false;
+  SmallVector<Value> pointers;
+  for (auto arg : fn.getArguments()) {
+    auto ptr = dyn_cast<PointerType>(arg.getType());
+    if (ptr && ptr.getAddressSpace() == 1 && ptr.getPointeeType().isBF16())
+      pointers.push_back(arg);
+  }
+  // A descriptor copy can join two parameters. Prove those chains
+  // together first. An unrelated arithmetic argument must not prevent an
+  // independent constant store from preserving its BF16 payload.
+  if (lowerStorageGroup(fn, pointers))
+    return true;
+  if (pointers.size() < 2)
+    return false;
+  bool changed = false;
+  for (Value arg : pointers)
+    changed |= lowerStorageGroup(fn, {arg});
+  return changed;
 }
 } // namespace
 

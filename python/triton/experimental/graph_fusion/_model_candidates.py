@@ -279,17 +279,40 @@ def model_candidate_routes(model, *, prepare, output_template, validation_inputs
                            validate, record, tolerance, max_trials=128,
                            max_profiles=2, max_compiled_trials=64, progress=None,
                            linear_schedules=None,
-                           pointwise_policies=('generated', 'native_mul', 'native'),
+                           pointwise_policies=None,
                            resource_policy='auto', pruning='none',
-                           capture_source='original_dtype', source_tensors=None,
+                           capture_source=None, source_tensors=None,
                            source_prepare=None, precision_score=None):
     """Search the original execution graph; FP32 validation stays external.
 
+    Without validation, tolerances or explicit policy choices, return a single
+    original-dtype pipeline. Explicit and validated searches retain all candidates.
     The P800 cold preflight selects FP32-only search when every compute node
     has a reviewed FP32 arithmetic contract. Otherwise the original precision
     boundaries remain the search origin. FP32 values come from explicit source
     bindings, never from widening a rounded checkpoint or a reference forward.
     """
+    if capture_source is None:
+        compare_routes = (validate is not None or bool(tolerance) or linear_schedules is not None or
+                          pointwise_policies is not None or
+                          resource_policy != 'auto' or pruning != 'none' or source_tensors is not None or
+                          source_prepare is not None or precision_score is not None)
+        if not compare_routes:
+            from ._model_pipeline import compile_pipeline
+            from ._whole_model_selection import ModelRoute
+            if model.training or torch.is_grad_enabled() or not validation_inputs:
+                raise ValueError('Use frozen inference with complete validation examples')
+            if any(p.requires_grad for p in model.parameters()):
+                raise ValueError('Candidate parameters must be frozen')
+            audit = []
+            call = compile_pipeline(model, prepare=prepare, output_template=output_template,
+                                    tolerance={}, audit=audit, _native_only=True)
+            record.update(state='captured_candidates', capture_source='original_dtype',
+                          candidate_policy='inductor_native', implementations={'inductor_native': dict(audit=audit)})
+            return {'inductor_native': ModelRoute(call)}
+        capture_source = 'original_dtype'
+    if pointwise_policies is None:
+        pointwise_policies = ('generated', 'native_mul', 'native')
     if capture_source == 'original_dtype':
         from ._captured_candidates import captured_model_candidate_routes
         return captured_model_candidate_routes(model, prepare=prepare,
@@ -380,7 +403,6 @@ def model_candidate_routes(model, *, prepare, output_template, validation_inputs
                 # present in the graph used to construct local cost probes.
                 args, kwargs = validation_inputs[0]
                 output = capture(*args, **kwargs)
-                import torch
                 if torch.cuda.is_available(): torch.cuda.synchronize()
                 del output, capture
                 record['pruning']['capture_seconds'] += time.perf_counter() - capture_started

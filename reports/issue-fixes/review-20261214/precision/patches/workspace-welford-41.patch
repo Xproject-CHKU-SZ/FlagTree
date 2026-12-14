@@ -1,0 +1,970 @@
+diff --git a/python/setup_tools/utils/xpu.py b/python/setup_tools/utils/xpu.py
+--- a/python/setup_tools/utils/xpu.py
++++ b/python/setup_tools/utils/xpu.py
+@@ -753,7 +753,7 @@
+     """Verify the env pybind11 ABI matches the prebuilt SDNN objects."""
+     scan_dir = None
+     try:
+-        scan_dir = Path(cache.get("xpu-sdnn-objects_v0.3.6.9.1"))
++        scan_dir = Path(cache.get("xpu-sdnn-objects_v0.3.6.9.2"))
+     except KeyError:
+         scan_dir = None
+     if scan_dir is None or not scan_dir.is_dir():
+@@ -1003,16 +1003,16 @@
+                 copy_src_path=f"{cache.dir_path}/{flagtree_backend}/xpu-device-libs",
+                 copy_dst_path=f"third_party/{flagtree_backend}/device")
+     cache.store(
+-        file="xpu-sdnn-objects_v0.3.6.9.1", condition=is_xpu,
+-        # v0.3.6.9.1: prebuilt SDNN objects (TritonSDNN dialect / conversions /
++        file="xpu-sdnn-objects_v0.3.6.9.2", condition=is_xpu,
++        # v0.3.6.9.2: prebuilt SDNN objects (TritonSDNN dialect / conversions /
+         # analysis) plus libTritonSharedForXPU.a, linked into libtriton at build
+         # time. libTritonSharedForXPU.a is a CMake IMPORTED target with no build
+         # rule of its own, so it must be present for a cold-cache build to link.
+-        url="https://klx-sdk-release-public.su.bcebos.com/XTriton/xpu-sdnn-objects_v0.3.6.9.1.tar.gz",
++        url="https://klx-sdk-release-public.su.bcebos.com/XTriton/xpu-sdnn-objects_v0.3.6.9.2.tar.gz",
+         # Only the first 8 hex chars of the digest are compared (see
+         # setup_helper.check_file). Use the file's md5, not BOS's multipart ETag
+         # (an ETag prefixed with '-' is not the file md5).
+-        md5_digest="bf4a67e0", version="v0.3.6.9.1",
++        md5_digest="7e28986d", version="v0.3.6.9.2",
+         post_hook=lambda path: install_sdnn_objects(path, cache.flagtree_dir))
+     cache.store(
+         file="xpu-python-impl-so_v0.3.6.9.2", condition=is_xpu,
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -601,7 +601,7 @@
+             xpu.passes.ttsdnnir.add_tritonsdnn_hoist_ds_pass(pm)
+             xpu.passes.ttsdnnir.add_tritonsdnn_transpose_mma_pass(pm)
+             xpu.passes.ttsdnnir.add_tritonsdnn_transpose_ew_pass(pm)
+-            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch)
++            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch, lower_broadcast=True)
+             # Wrap orphan linalg.generic into sdnn.core_specialize AFTER the
+             # combine-before fusion, so elementwise generics are first fused into a
+             # minimal number of ops (avoids fragmenting into many tiny
+diff --git a/third_party/xpu/include/triton/Analysis/NewAnalysis/StructuredIdAnalysis.h b/third_party/xpu/include/triton/Analysis/NewAnalysis/StructuredIdAnalysis.h
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/include/triton/Analysis/NewAnalysis/StructuredIdAnalysis.h
+@@ -0,0 +1,67 @@
++#ifndef TRITON_XPU_ANALYSIS_STRUCTUREDIDANALYSIS_H
++#define TRITON_XPU_ANALYSIS_STRUCTUREDIDANALYSIS_H
++
++#include "mlir/IR/Value.h"
++#include "mlir/Support/LogicalResult.h"
++
++namespace mlir::triton::sdnn {
++
++/// The three coefficients of `dst[i][j] = base + stepRow*i + stepCol*j`, as
++/// integer scalar SSA values.
++///
++/// The three coefficients form the whole content of an `sdnn.ew
++/// structured_ids` tile: `base` is the value at (0, 0), `stepCol` advances it
++/// along the innermost axis and `stepRow` along the outermost one.  They are
++/// integer values here -- the consumer converts them to the f32 the EW
++/// coefficient registers take.
++struct StructuredId {
++  Value base, stepRow, stepCol;
++};
++
++/// Prove that an integer tile is a 2-D affine function of index ramps.
++///
++/// Why: arch5 has no i32-to-float conversion path at all (an i32 DMA source is
++/// encoded as f32 and `dmaCfgDataType5` rejects a converting transfer), so a
++/// `arith.sitofp` over an index tile can only be *regenerated* on the EW
++/// engine, and only the affine part of a tile can be regenerated.  The proof
++/// therefore has to be total: a partial decode would emit a tile that looks
++/// right but silently drops one additive term.  Anything outside the
++/// whitelisted ops -- `divsi`, `remsi`, `tt.load`, `arith.select`, a block
++/// argument, an unrecognised op -- fails the whole tile.
++///
++/// How:
++///   - decode the tile into `constant + sum_d steps[d] * index_d` over the
++///     whitelisted ops (`tt.make_range`, `tt.splat`, `tt.expand_dims`,
++///     `tt.broadcast`, `tensor.expand_shape`, `arith.addi` / `subi` /
++///     `muli` with one constant side, `arith.constant`);
++///   - map dim 0 of a rank-2 tile onto `stepRow` and dim 1 onto `stepCol`;
++///   - treat a rank-1 tile as a single row, so its only step is `stepCol` and
++///     `stepRow` comes back as a literal zero.
++///
++/// The coefficients are materialised as `arith.constant` i32 ops, so a caller
++/// inside a rewrite pattern should build its op from them immediately; they
++/// live immediately before the tile's root op and are folded by CSE when they
++/// are literals.  See the note on the pass for why the frozen signature leaves
++/// no builder parameter.
++///
++/// \param tile the integer tile feeding an `arith.sitofp`.
++/// \param ids receives the three coefficients on success.
++/// \returns failure when any part of the tile is not a proven affine form.
++LogicalResult analyze(Value tile, StructuredId &ids);
++
++/// Ask the same question as `analyze` without touching the IR.
++///
++/// Why: a caller that has to decide *before* rewriting -- splitting an
++/// `arith.sitofp` across the `arith.select` that feeds it only pays off when
++/// both branches can be generated -- would otherwise have to run `analyze` and
++/// then hunt down the coefficients it materialised for the branch that did
++/// decode.  This probe runs the same decoder and erases everything it built,
++/// so a declined tile leaves the function byte for byte.
++///
++/// \param tile the integer tile a caller is about to hand to `analyze`.
++/// \returns true when `analyze` would succeed on it.
++bool isAffineIdTile(Value tile);
++
++} // namespace mlir::triton::sdnn
++
++#endif // TRITON_XPU_ANALYSIS_STRUCTUREDIDANALYSIS_H
+diff --git a/third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt b/third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt
+--- a/third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt
++++ b/third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt
+@@ -7,6 +7,7 @@
+   MaskAnalysis.cpp
+   OpFoldResultUtils.cpp
+   PtrAnalysis.cpp
++  StructuredIdAnalysis.cpp
+   UseAnalysis.cpp
+   Utility.cpp
+   ../ScalarAnalysis.cpp
+diff --git a/third_party/xpu/lib/Analysis/NewAnalysis/StructuredIdAnalysis.cpp b/third_party/xpu/lib/Analysis/NewAnalysis/StructuredIdAnalysis.cpp
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/lib/Analysis/NewAnalysis/StructuredIdAnalysis.cpp
+@@ -0,0 +1,537 @@
++#include "triton/Analysis/NewAnalysis/StructuredIdAnalysis.h"
++
++#include "mlir/Dialect/Arith/IR/Arith.h"
++#include "mlir/Dialect/Tensor/IR/Tensor.h"
++#include "mlir/IR/Builders.h"
++#include "mlir/IR/BuiltinAttributes.h"
++#include "mlir/IR/Matchers.h"
++#include "triton/Dialect/Triton/IR/Dialect.h"
++#include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/STLExtras.h"
++
++#include <cstdint>
++#include <optional>
++
++using namespace mlir;
++
++namespace mlir {
++namespace triton {
++namespace sdnn {
++
++namespace {
++
++/// One additive term of a decoded tile: an integer literal or an i32 scalar.
++///
++/// Why keep literals symbolic instead of materialising them on the spot: the
++/// two ramps of `offs_a[:, None] - offs_a[None, :]` are both literals, so 0 and
++/// 1 cancel out during the decode and a rejected tile leaves no
++/// `arith.constant` behind in the IR.  Only a term that a runtime scalar
++/// actually enters has to become an SSA value.
++///
++/// How:
++///   - `literal` is set when the term is known here and now;
++///   - otherwise `value` holds an i32 scalar (a block argument, a `tt.load`
++///     result, ...), which needs no proof because the EW coefficient slot takes
++///     an i32 SSA value as-is.
++struct Coeff {
++  std::optional<int64_t> literal;
++  Value value;
++
++  bool isLiteral() const { return literal.has_value(); }
++  bool isZero() const { return isLiteral() && *literal == 0; }
++};
++
++/// A tile decoded as an affine function of its own indices.
++///
++/// `value(x_0, ..., x_{r-1}) = constant + sum_d steps[d] * x_d`, where `r` is
++/// the rank of the decoded value (0 for a scalar).
++struct AffineTile {
++  Coeff constant;
++  SmallVector<Coeff, 2> steps;
++};
++
++static Coeff makeLiteral(int64_t value) { return Coeff{value, Value()}; }
++
++/// Read `v` as a scalar integer literal.
++static std::optional<int64_t> readIntLiteral(Value v) {
++  APInt bits;
++  if (!matchPattern(v, m_ConstantInt(&bits)))
++    return std::nullopt;
++  if (bits.getBitWidth() > 64)
++    return std::nullopt;
++  return bits.getSExtValue();
++}
++
++/// Read an integer literal attribute; `std::nullopt` when it is too wide.
++static std::optional<int64_t> readIntLiteral(APInt bits) {
++  if (bits.getBitWidth() > 64)
++    return std::nullopt;
++  return bits.getSExtValue();
++}
++
++/// Build the term for an existing SSA value, folding it when it is a literal.
++static Coeff makeCoeff(Value v) {
++  if (std::optional<int64_t> literal = readIntLiteral(v))
++    return Coeff{literal, Value()};
++  return Coeff{std::nullopt, v};
++}
++
++/// A tile whose every element is `constant`.
++static AffineTile splatTile(Coeff constant, int64_t rank) {
++  AffineTile tile;
++  tile.constant = constant;
++  tile.steps.assign(rank, makeLiteral(0));
++  return tile;
++}
++
++/// Tell whether `type` is a value this decoder models.
++///
++/// Why i32 only, and rank at most 2: every coefficient handed out is an i32
++/// scalar and the EW coefficient register is f32, so an i64 index chain would
++/// have to be narrowed first -- and nothing in the frontend produces one
++/// (`tt.make_range` is i32).  The rank bound is the generator's: `ssaux` walks
++/// one row per stream, so `verifyStructuredIdShape` rejects rank 0 and rank
++/// > 2.
++static bool isDecodableType(Type type) {
++  if (type.isInteger(32))
++    return true;
++  auto shaped = dyn_cast<RankedTensorType>(type);
++  if (!shaped || !shaped.hasStaticShape() || shaped.getRank() > 2)
++    return false;
++  return shaped.getElementType().isInteger(32);
++}
++
++/// True when `src` and `dst` differ only in extents that are 1 in `src`.
++static bool isBroadcastOf(ShapedType src, ShapedType dst) {
++  if (src.getRank() != dst.getRank())
++    return false;
++  for (auto [dim, extent] : llvm::enumerate(dst.getShape()))
++    if (src.getShape()[dim] != 1 && src.getShape()[dim] != extent)
++      return false;
++  return true;
++}
++
++/// Zero the steps of dims that only ever read index 0.
++///
++/// Why: a unit-extent dim contributes `step * 0` to every element, so the step
++/// is dead weight in the generated op -- and on a `[M, 1]` column it would make
++/// the tile look like it advances along the column axis when it does not.
++static void dropUnitDimSteps(AffineTile &tile, ArrayRef<int64_t> shape) {
++  for (auto [dim, extent] : llvm::enumerate(shape))
++    if (extent == 1)
++      tile.steps[dim] = makeLiteral(0);
++}
++
++/// Walk a whitelisted TTIR integer tile into `constant + sum_d steps[d] * x_d`.
++///
++/// Why a class rather than free functions: the decode needs a builder (to
++/// materialise coefficients), a location and a rollback list across a
++/// recursive walk, and every step has to report failure on its own so one
++/// unsupported op rejects the whole tile instead of half of it.
++///
++/// How:
++///   - `decode` dispatches on the defining op, one family at a time;
++///   - each family either folds into the affine form or fails;
++///   - `rollback` erases whatever the walk materialised when the tile is
++///     finally rejected, so a failure leaves the IR untouched.
++class TileDecoder {
++public:
++  TileDecoder(OpBuilder &builder, Location loc)
++      : builder_(builder), loc_(loc) {}
++
++  FailureOr<AffineTile> decode(Value tile);
++
++  /// Erase every op the walk created, innermost first.
++  void rollback();
++
++  /// Turn a term into an i32 scalar SSA value (one op per distinct literal).
++  Value materialize(Coeff coeff);
++
++private:
++  FailureOr<AffineTile> decodeShaped(Value tile);
++  FailureOr<AffineTile> decodeLeaf(Value tile, Operation *def);
++  FailureOr<AffineTile> decodeReshape(Value tile, Operation *def);
++  FailureOr<AffineTile> decodeArithmetic(Value tile, Operation *def);
++
++  FailureOr<AffineTile> decodeConstant(arith::ConstantOp op);
++  FailureOr<AffineTile> decodeMakeRange(triton::MakeRangeOp op);
++  FailureOr<AffineTile> decodeSplat(triton::SplatOp op);
++  FailureOr<AffineTile> decodeExpandDims(triton::ExpandDimsOp op);
++  FailureOr<AffineTile> decodeBroadcast(triton::BroadcastOp op);
++  FailureOr<AffineTile> decodeExpandShape(tensor::ExpandShapeOp op);
++
++  FailureOr<AffineTile> decodeAdd(arith::AddIOp op);
++  FailureOr<AffineTile> decodeSub(arith::SubIOp op);
++  FailureOr<AffineTile> decodeMul(arith::MulIOp op);
++
++  FailureOr<AffineTile> combineTiles(const AffineTile &lhs,
++                                     const AffineTile &rhs, bool isSub);
++  FailureOr<AffineTile> scaleTile(const AffineTile &tile, Coeff factor);
++  Coeff addCoeffs(Coeff lhs, Coeff rhs, bool isSub);
++  Coeff mulCoeffs(Coeff lhs, Coeff rhs);
++
++  OpBuilder &builder_;
++  Location loc_;
++  SmallVector<Operation *> materialized_;
++  llvm::DenseMap<int64_t, Value> literalCache_;
++};
++
++FailureOr<AffineTile> TileDecoder::decode(Value tile) {
++  if (!isDecodableType(tile.getType()))
++    return failure();
++  // A scalar is a uniform term whatever produced it: the coefficient slot
++  // takes an i32 SSA value, so there is nothing to prove about it.
++  if (!isa<ShapedType>(tile.getType()))
++    return splatTile(makeCoeff(tile), /*rank=*/0);
++  return decodeShaped(tile);
++}
++
++FailureOr<AffineTile> TileDecoder::decodeShaped(Value tile) {
++  Operation *def = tile.getDefiningOp();
++  if (!def)
++    return failure();
++  if (isa<arith::ConstantOp, triton::MakeRangeOp, triton::SplatOp>(def))
++    return decodeLeaf(tile, def);
++  if (isa<triton::ExpandDimsOp, triton::BroadcastOp, tensor::ExpandShapeOp>(
++          def))
++    return decodeReshape(tile, def);
++  if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp>(def))
++    return decodeArithmetic(tile, def);
++  // A tensor block argument, `divsi` / `remsi`, `tt.load`, `arith.select` or
++  // any op we do not know: none of them is affine by construction.
++  return failure();
++}
++
++FailureOr<AffineTile> TileDecoder::decodeLeaf(Value tile, Operation *def) {
++  if (auto op = dyn_cast<arith::ConstantOp>(def))
++    return decodeConstant(op);
++  if (auto op = dyn_cast<triton::MakeRangeOp>(def))
++    return decodeMakeRange(op);
++  if (auto op = dyn_cast<triton::SplatOp>(def))
++    return decodeSplat(op);
++  return failure();
++}
++
++FailureOr<AffineTile> TileDecoder::decodeReshape(Value tile, Operation *def) {
++  if (auto op = dyn_cast<triton::ExpandDimsOp>(def))
++    return decodeExpandDims(op);
++  if (auto op = dyn_cast<triton::BroadcastOp>(def))
++    return decodeBroadcast(op);
++  if (auto op = dyn_cast<tensor::ExpandShapeOp>(def))
++    return decodeExpandShape(op);
++  return failure();
++}
++
++FailureOr<AffineTile> TileDecoder::decodeArithmetic(Value tile,
++                                                    Operation *def) {
++  if (auto op = dyn_cast<arith::AddIOp>(def))
++    return decodeAdd(op);
++  if (auto op = dyn_cast<arith::SubIOp>(def))
++    return decodeSub(op);
++  if (auto op = dyn_cast<arith::MulIOp>(def))
++    return decodeMul(op);
++  return failure();
++}
++
++FailureOr<AffineTile> TileDecoder::decodeConstant(arith::ConstantOp op) {
++  auto shaped = dyn_cast<RankedTensorType>(op.getType());
++  if (!shaped)
++    return splatTile(makeCoeff(op.getResult()), /*rank=*/0);
++  // Only a splat: a dense ramp (`dense<[0, 1, 2, 3]>`) is a structured id too,
++  // but the frontend never emits one and accepting it would mean proving the
++  // literal against the affine form element by element.
++  auto dense = dyn_cast<DenseIntElementsAttr>(op.getValue());
++  if (!dense || !dense.isSplat())
++    return failure();
++  std::optional<int64_t> splat = readIntLiteral(dense.getSplatValue<APInt>());
++  if (!splat)
++    return failure();
++  return splatTile(Coeff{splat, Value()}, shaped.getRank());
++}
++
++FailureOr<AffineTile> TileDecoder::decodeMakeRange(triton::MakeRangeOp op) {
++  auto shaped = dyn_cast<RankedTensorType>(op.getType());
++  if (!shaped || shaped.getRank() != 1)
++    return failure();
++  // `getStart()` is generated as uint32_t; the attribute keeps the sign.
++  int64_t start = op.getStartAttr().getInt();
++  AffineTile tile;
++  tile.constant = makeLiteral(start);
++  tile.steps.push_back(makeLiteral(1));
++  return tile;
++}
++
++FailureOr<AffineTile> TileDecoder::decodeSplat(triton::SplatOp op) {
++  FailureOr<AffineTile> src = decode(op.getSrc());
++  if (failed(src))
++    return failure();
++  auto shaped = dyn_cast<RankedTensorType>(op.getType());
++  if (!shaped)
++    return failure();
++  return splatTile(src->constant, shaped.getRank());
++}
++
++FailureOr<AffineTile> TileDecoder::decodeExpandDims(triton::ExpandDimsOp op) {
++  FailureOr<AffineTile> src = decode(op.getSrc());
++  if (failed(src))
++    return failure();
++  int64_t axis = op.getAxis();
++  if (axis < 0 || axis > static_cast<int64_t>(src->steps.size()))
++    return failure();
++  AffineTile tile = *src;
++  tile.steps.insert(tile.steps.begin() + axis, makeLiteral(0));
++  return tile;
++}
++
++FailureOr<AffineTile> TileDecoder::decodeBroadcast(triton::BroadcastOp op) {
++  FailureOr<AffineTile> src = decode(op.getSrc());
++  if (failed(src))
++    return failure();
++  auto dstType = dyn_cast<RankedTensorType>(op.getType());
++  auto srcType = dyn_cast<RankedTensorType>(op.getSrc().getType());
++  if (!dstType || !srcType || !isBroadcastOf(srcType, dstType))
++    return failure();
++  AffineTile tile = *src;
++  for (auto [dim, extent] : llvm::enumerate(dstType.getShape()))
++    // The expanded dim only ever reads index 0 of the source, so its ramp
++    // contributes nothing along the new axis.
++    if (srcType.getShape()[dim] == 1)
++      tile.steps[dim] = makeLiteral(0);
++  return tile;
++}
++
++FailureOr<AffineTile> TileDecoder::decodeExpandShape(tensor::ExpandShapeOp op) {
++  FailureOr<AffineTile> src = decode(op.getSrc());
++  if (failed(src))
++    return failure();
++  auto dstType = dyn_cast<RankedTensorType>(op.getResult().getType());
++  if (!dstType)
++    return failure();
++  // `expand_shape` keeps one reassociation group per *source* dim, listing the
++  // destination dims it was split into.  A source index is the flattened
++  // destination index inside its group:
++  //   srcIndex = sum_m dstIndex(m) * prod_{l>m} extent(l)
++  // so every destination dim of the group carries the source step scaled by
++  // the extents that follow it.
++  // NOTE: `getReassociationIndices()` returns the groups *by value* in this
++  // MLIR, so an `ArrayRef` binding would dangle.
++  SmallVector<ReassociationIndices, 4> groups = op.getReassociationIndices();
++  if (groups.size() != src->steps.size())
++    return failure();
++  AffineTile tile;
++  tile.constant = src->constant;
++  tile.steps.assign(dstType.getRank(), makeLiteral(0));
++  for (auto [srcDim, group] : llvm::enumerate(groups)) {
++    int64_t stride = 1;
++    for (int64_t member = static_cast<int64_t>(group.size()) - 1; member >= 0;
++         --member) {
++      int64_t dstDim = group[member];
++      if (dstDim >= dstType.getRank())
++        return failure();
++      Coeff scaled = mulCoeffs(src->steps[srcDim], makeLiteral(stride));
++      tile.steps[dstDim] =
++          addCoeffs(tile.steps[dstDim], scaled, /*isSub=*/false);
++      stride *= dstType.getShape()[dstDim];
++    }
++  }
++  return tile;
++}
++
++FailureOr<AffineTile> TileDecoder::decodeAdd(arith::AddIOp op) {
++  FailureOr<AffineTile> lhs = decode(op.getLhs());
++  FailureOr<AffineTile> rhs = decode(op.getRhs());
++  if (failed(lhs) || failed(rhs))
++    return failure();
++  return combineTiles(*lhs, *rhs, /*isSub=*/false);
++}
++
++FailureOr<AffineTile> TileDecoder::decodeSub(arith::SubIOp op) {
++  FailureOr<AffineTile> lhs = decode(op.getLhs());
++  FailureOr<AffineTile> rhs = decode(op.getRhs());
++  if (failed(lhs) || failed(rhs))
++    return failure();
++  return combineTiles(*lhs, *rhs, /*isSub=*/true);
++}
++
++FailureOr<AffineTile> TileDecoder::decodeMul(arith::MulIOp op) {
++  FailureOr<AffineTile> lhs = decode(op.getLhs());
++  FailureOr<AffineTile> rhs = decode(op.getRhs());
++  if (failed(lhs) || failed(rhs))
++    return failure();
++  // One side has to be a constant: a product of two index-dependent tiles
++  // (`i * j`) is not affine, and decoding it partially would emit a tile that
++  // ignores one factor.
++  bool lhsIsConstant =
++      llvm::all_of(lhs->steps, [](const Coeff &step) { return step.isZero(); });
++  if (lhsIsConstant && lhs->constant.isLiteral())
++    return scaleTile(*rhs, lhs->constant);
++  bool rhsIsConstant =
++      llvm::all_of(rhs->steps, [](const Coeff &step) { return step.isZero(); });
++  if (rhsIsConstant && rhs->constant.isLiteral())
++    return scaleTile(*lhs, rhs->constant);
++  return failure();
++}
++
++FailureOr<AffineTile> TileDecoder::combineTiles(const AffineTile &lhs,
++                                                const AffineTile &rhs,
++                                                bool isSub) {
++  if (lhs.steps.size() != rhs.steps.size())
++    return failure();
++  AffineTile tile;
++  tile.constant = addCoeffs(lhs.constant, rhs.constant, isSub);
++  for (auto [dim, step] : llvm::enumerate(lhs.steps))
++    tile.steps.push_back(addCoeffs(step, rhs.steps[dim], isSub));
++  return tile;
++}
++
++FailureOr<AffineTile> TileDecoder::scaleTile(const AffineTile &tile,
++                                             Coeff factor) {
++  AffineTile scaled;
++  scaled.constant = mulCoeffs(tile.constant, factor);
++  for (const Coeff &step : tile.steps)
++    scaled.steps.push_back(mulCoeffs(step, factor));
++  return scaled;
++}
++
++Coeff TileDecoder::addCoeffs(Coeff lhs, Coeff rhs, bool isSub) {
++  if (lhs.isLiteral() && rhs.isLiteral())
++    return makeLiteral(isSub ? *lhs.literal - *rhs.literal
++                             : *lhs.literal + *rhs.literal);
++  if (rhs.isZero())
++    return lhs;
++  if (!isSub && lhs.isZero())
++    return rhs;
++  Value lhsValue = materialize(lhs);
++  Value rhsValue = materialize(rhs);
++  Operation *sum =
++      isSub ? builder_.create<arith::SubIOp>(loc_, lhsValue, rhsValue)
++            : builder_.create<arith::AddIOp>(loc_, lhsValue, rhsValue);
++  materialized_.push_back(sum);
++  return Coeff{std::nullopt, sum->getResult(0)};
++}
++
++Coeff TileDecoder::mulCoeffs(Coeff lhs, Coeff rhs) {
++  if (lhs.isLiteral() && rhs.isLiteral())
++    return makeLiteral(*lhs.literal * *rhs.literal);
++  if (lhs.isLiteral() && *lhs.literal == 1)
++    return rhs;
++  if (rhs.isLiteral() && *rhs.literal == 1)
++    return lhs;
++  if (lhs.isZero() || rhs.isZero())
++    return makeLiteral(0);
++  Value lhsValue = materialize(lhs);
++  Value rhsValue = materialize(rhs);
++  Operation *product = builder_.create<arith::MulIOp>(loc_, lhsValue, rhsValue);
++  materialized_.push_back(product);
++  return Coeff{std::nullopt, product->getResult(0)};
++}
++
++Value TileDecoder::materialize(Coeff coeff) {
++  if (!coeff.isLiteral())
++    return coeff.value;
++  auto cached = literalCache_.find(*coeff.literal);
++  if (cached != literalCache_.end())
++    return cached->second;
++  // NOTE: the cast is a wrap-around, matching what the i32 chain this replaces
++  // would have computed. A coefficient that does not fit 32 bits has already
++  // overflowed in the original IR, so there is no wider value to preserve.
++  auto constant = builder_.create<arith::ConstantOp>(
++      loc_, builder_.getI32IntegerAttr(static_cast<int32_t>(*coeff.literal)));
++  materialized_.push_back(constant);
++  literalCache_.insert({*coeff.literal, constant.getResult()});
++  return constant.getResult();
++}
++
++void TileDecoder::rollback() {
++  for (Operation *op : llvm::reverse(materialized_))
++    if (op->use_empty())
++      op->erase();
++  materialized_.clear();
++  literalCache_.clear();
++}
++
++/// The rank `sdnn.ew structured_ids` can write `tile` at, if any.
++///
++/// Why 1 and 2 only: `ssaux` walks one row per stream, so
++/// `verifyStructuredIdShape` rejects rank 0 and rank > 2.
++static std::optional<int64_t> getGeneratableTileRank(Value tile) {
++  auto tileType = dyn_cast<RankedTensorType>(tile.getType());
++  if (!tileType)
++    return std::nullopt;
++  int64_t rank = tileType.getRank();
++  if (rank != 1 && rank != 2)
++    return std::nullopt;
++  return rank;
++}
++
++/// Put `builder` where a coefficient of `tile` has to be materialised.
++///
++/// Why before the root op: the coefficients are `arith.constant` i32 ops, and
++/// placing them there makes them dominate both the tile and its consumer.
++static void setInsertionPointForCoeffs(OpBuilder &builder, Value tile) {
++  if (Operation *root = tile.getDefiningOp())
++    builder.setInsertionPoint(root);
++  else
++    builder.setInsertionPointToStart(tile.getParentBlock());
++}
++
++} // namespace
++
++namespace detail {
++
++LogicalResult analyze(Value tile, StructuredId &ids) {
++  std::optional<int64_t> rank = getGeneratableTileRank(tile);
++  if (!rank)
++    return failure();
++
++  // The coefficients are materialised as `arith.constant` i32 ops just before
++  // the tile's root op, so they dominate both the tile and its consumer.
++  OpBuilder builder(tile.getContext());
++  setInsertionPointForCoeffs(builder, tile);
++
++  TileDecoder decoder(builder, tile.getLoc());
++  FailureOr<AffineTile> decoded = decoder.decode(tile);
++  if (failed(decoded) || static_cast<int64_t>(decoded->steps.size()) != *rank) {
++    decoder.rollback();
++    return failure();
++  }
++
++  dropUnitDimSteps(*decoded, cast<RankedTensorType>(tile.getType()).getShape());
++
++  ids.base = decoder.materialize(decoded->constant);
++  ids.stepCol =
++      decoder.materialize(*rank == 1 ? decoded->steps[0] : decoded->steps[1]);
++  // A rank-1 tile is a single row: nothing advances it along a row axis.
++  ids.stepRow =
++      decoder.materialize(*rank == 1 ? makeLiteral(0) : decoded->steps[0]);
++  return success();
++}
++
++} // namespace detail
++
++LogicalResult analyze(Value tile, StructuredId &ids) {
++  return detail::analyze(tile, ids);
++}
++
++bool isAffineIdTile(Value tile) {
++  std::optional<int64_t> rank = getGeneratableTileRank(tile);
++  if (!rank)
++    return false;
++
++  OpBuilder builder(tile.getContext());
++  setInsertionPointForCoeffs(builder, tile);
++
++  TileDecoder decoder(builder, tile.getLoc());
++  FailureOr<AffineTile> decoded = decoder.decode(tile);
++  bool isAffine = succeeded(decoded) &&
++                  static_cast<int64_t>(decoded->steps.size()) == *rank;
++  // Unconditionally: the probe answers a question, it does not rewrite.  No
++  // coefficient slot was materialised, so every op the decode built for an
++  // intermediate sum or product is dead and `rollback` erases all of them.
++  decoder.rollback();
++  return isAffine;
++}
++
++} // namespace sdnn
++} // namespace triton
++} // namespace mlir
+diff --git a/third_party/xpu/lib/Dialect/TritonSDNN/Transforms/CMakeLists.txt b/third_party/xpu/lib/Dialect/TritonSDNN/Transforms/CMakeLists.txt
+--- a/third_party/xpu/lib/Dialect/TritonSDNN/Transforms/CMakeLists.txt
++++ b/third_party/xpu/lib/Dialect/TritonSDNN/Transforms/CMakeLists.txt
+@@ -5,22 +5,33 @@
+   ${CMAKE_CURRENT_SOURCE_DIR}/DSACopy.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/EWActTable.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/Legalize.cpp.o
++  ${CMAKE_CURRENT_SOURCE_DIR}/LegalizePatterns.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/MergeExternEW.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/CombinePatterns.cpp.o
++  ${CMAKE_CURRENT_SOURCE_DIR}/CombinePatternsArch5.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/CombineBefore.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/ResolveLayoutConflict.cpp.o
+   # sync source d116bdf4: Combine.cpp removed; new Transforms added
++  # sync source 031faee1: 7 Transforms added (LegalizePatterns,
++  #   CombinePatternsArch5, HoistIfBuffer, EventColoring, StructuredIds,
++  #   FusePtrBitcastRetype, SdnnArchSpecArch3) -- present in the
++  #   xpu-sdnn-objects v0.3.6.9.2 bundle, so xpu_check_object_file_list
++  #   requires them here
+   ${CMAKE_CURRENT_SOURCE_DIR}/FlattenMxScale.cpp.o
++  ${CMAKE_CURRENT_SOURCE_DIR}/FusePtrBitcastRetype.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/LowerDotScaled.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/MxTmLayout.cpp.o
++  ${CMAKE_CURRENT_SOURCE_DIR}/SdnnArchSpecArch3.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/WrapFallbackCompute.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/HoistDS.cpp.o
++  ${CMAKE_CURRENT_SOURCE_DIR}/HoistIfBuffer.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/TransposeMMA.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/TransposeEW.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/LoopGrid.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/LoopUnroll.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/CoprocessorInterleaving.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/Pipeline.cpp.o
++  ${CMAKE_CURRENT_SOURCE_DIR}/EventColoring.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/EWLiteScheduling.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/MultipleBuffer.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/HoistLoopInvariantDma.cpp.o
+@@ -34,6 +45,7 @@
+   ${CMAKE_CURRENT_SOURCE_DIR}/SchedulePrintOp.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/RemoveDsOp.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/StripAllOp.cpp.o
++  ${CMAKE_CURRENT_SOURCE_DIR}/StructuredIds.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/InjectDMAFormat.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/MxScaleLayout.cpp.o
+ 
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
+@@ -144,7 +144,169 @@
+   }
+ }
+ 
++// Match the point-sample form of a masked Welford combine. In particular,
++// do not change reductions merging arbitrary moments or non-unit weights.
++namespace {
++bool isFloatConstant(Value value, double expected) {
++  auto op = value.getDefiningOp<arith::ConstantOp>();
++  if (!op)
++    return false;
++  if (auto fp = dyn_cast<FloatAttr>(op.getValue()))
++    return fp.getValueAsDouble() == expected;
++  auto dense = dyn_cast<DenseFPElementsAttr>(op.getValue());
++  return dense && dense.isSplat() &&
++         dense.getSplatValue<APFloat>().convertToDouble() == expected;
++}
++bool isPointCombine(ReduceOp reduce) {
++  if (reduce.getNumOperands() != 3 || reduce.getAxis() != 1)
++    return false;
++  auto ty = dyn_cast<RankedTensorType>(reduce.getOperand(0).getType());
++  if (!ty || ty.getRank() != 2 || !ty.hasStaticShape() ||
++      ty.getDimSize(0) < 1 || ty.getDimSize(1) < 2 ||
++      ty.getDimSize(1) > (1 << 24) || !ty.getElementType().isF32() ||
++      ty.getEncoding() || reduce.getOperand(1).getType() != ty ||
++      reduce.getOperand(2).getType() != ty ||
++      !isFloatConstant(reduce.getOperand(1), 0))
++    return false;
++  auto x = reduce.getOperand(0).getDefiningOp<arith::SelectOp>();
++  auto w = reduce.getOperand(2).getDefiningOp<arith::SelectOp>();
++  if (!x || !w || x.getCondition() != w.getCondition() ||
++      !isFloatConstant(x.getFalseValue(), 0) ||
++      !isFloatConstant(w.getTrueValue(), 1) ||
++      !isFloatConstant(w.getFalseValue(), 0))
++    return false;
++  Block &block = reduce.getCombineOp().front();
++  if (block.getNumArguments() != 6 || block.getOperations().size() != 13)
++    return false;
++  auto it = block.begin();
++  auto next = [&](StringRef name, Value a, Value b) -> Value {
++    Operation *op = &*it++;
++    if (op->getName().getStringRef() != name || !a || !b ||
++        op->getOperand(0) != a || op->getOperand(1) != b)
++      return {};
++    return op->getResult(0);
++  };
++  auto args = block.getArguments();
++  Value d = next(arith::SubFOp::getOperationName(), args[3], args[0]);
++  Value n = next(arith::AddFOp::getOperationName(), args[2], args[5]);
++  auto cmp = dyn_cast<arith::CmpFOp>(&*it++);
++  if (!d || !n || !cmp || cmp.getPredicate() != arith::CmpFPredicate::OEQ ||
++      cmp.getLhs() != n || !isFloatConstant(cmp.getRhs(), 0))
++    return false;
++  Value r = next(arith::DivFOp::getOperationName(), args[5], n);
++  auto select = dyn_cast<arith::SelectOp>(&*it++);
++  if (!select || select.getCondition() != cmp.getResult() ||
++      !isFloatConstant(select.getTrueValue(), 0) || select.getFalseValue() != r)
++    return false;
++  auto mul = [&](Value a, Value b) {
++    return next(arith::MulFOp::getOperationName(), a, b);
++  };
++  auto add = [&](Value a, Value b) {
++    return next(arith::AddFOp::getOperationName(), a, b);
++  };
++  Value ratio = select.getResult();
++  Value mean = add(args[0], mul(d, ratio));
++  Value m2 = add(args[1], args[4]);
++  Value delta = mul(mul(mul(d, d), args[2]), ratio);
++  m2 = add(m2, delta);
++  auto ret = dyn_cast<ReduceReturnOp>(&*it);
++  return ret && mean && m2 && ret->getNumOperands() == 3 &&
++         ret->getOperand(0) == mean && ret->getOperand(1) == m2 &&
++         ret->getOperand(2) == n;
++}
++} // namespace
++
++// SDNN only implements scalar reductions. Keep the mask at both reductions,
++// clamp only the empty divisor and return its true (zero) count to consumers.
++static void lowerRowMoments(ModuleOp module) {
++  SmallVector<ReduceOp> work;
++  module.walk([&](ReduceOp op) {
++    if (isPointCombine(op))
++      work.push_back(op);
++  });
++  for (ReduceOp op : work) {
++    OpBuilder b(op);
++    auto loc = op.getLoc();
++    auto sum = [&](Value x) -> Value {
++      auto reduce = ReduceOp::create(b, loc, ValueRange{x}, 1);
++      OpBuilder::InsertionGuard guard(b);
++      auto *block = b.createBlock(&reduce.getCombineOp(), {},
++                                  {b.getF32Type(), b.getF32Type()}, {loc, loc});
++      auto added = arith::AddFOp::create(b, loc, block->getArgument(0),
++                                         block->getArgument(1));
++      ReduceReturnOp::create(b, loc, ValueRange{added.getResult()});
++      return reduce->getResult(0);
++    };
++    auto row = [&](Value v) -> Value {
++      return ExpandDimsOp::create(b, loc, v, 1);
++    };
++    Value x = op.getOperand(0);
++    auto ty = cast<RankedTensorType>(x.getType());
++    // Scale by a power of two before the first sum. The naive unscaled
++    // mean overflows even on rows of identical finite high-exponent values.
++    double scale = 1;
++    for (int64_t n = 1; n < ty.getDimSize(1); n *= 2)
++      scale *= 0.5;
++    auto splat = [&](RankedTensorType t, double value) -> Value {
++      return arith::ConstantOp::create(
++          b, loc, DenseElementsAttr::get(t, b.getF32FloatAttr(value)));
++    };
++    Value total = sum(arith::MulFOp::create(b, loc, x, splat(ty, scale)));
++    // A mask used only by a column reduction can be selected in the
++    // transposed layout while its row/column limits are still logical.
++    // Keep it in the same elementwise path as the samples before reducing.
++    // All entries are zero or one. A power of two is exact through the
++    // entire sum (the bound above limits it to 2^24 unit samples).
++    Value weights =
++        arith::MulFOp::create(b, loc, op.getOperand(2), splat(ty, scale));
++    auto rowType = cast<RankedTensorType>(total.getType());
++    Value count =
++        arith::MulFOp::create(b, loc, sum(weights), splat(rowType, 1. / scale));
++    Value denom = arith::MaxNumFOp::create(b, loc, count, splat(rowType, 1));
++    Value scaled = arith::MulFOp::create(b, loc, denom, splat(rowType, scale));
++    Value initial = arith::DivFOp::create(b, loc, total, scaled);
++    auto values = x.getDefiningOp<arith::SelectOp>();
++    Value mask = values.getCondition();
++    auto broadcast = [&](Value v) -> Value {
++      return BroadcastOp::create(b, loc, ty, row(v));
++    };
++    auto sub = [&](Value tensor, Value offset) -> Value {
++      Value delta = arith::SubFOp::create(b, loc, tensor, broadcast(offset));
++      return arith::SelectOp::create(b, loc, mask, delta, op.getOperand(1));
++    };
++    Value shifted = sub(x, initial);
++    Value correction = arith::DivFOp::create(b, loc, sum(shifted), denom);
++    Value d = sub(shifted, correction);
++    Value m2 = sum(arith::MulFOp::create(b, loc, d, d));
++    // Reuse a compensated deviation only for the identical sample under
++    // the same mask. Unmasked consumers must retain their original lanes.
++    SmallVector<arith::SubFOp> users;
++    for (auto expand : op->getResult(0).getUsers())
++      if (isa<ExpandDimsOp>(expand))
++        for (auto bc : expand->getResult(0).getUsers())
++          if (isa<BroadcastOp>(bc) && bc->getResult(0).getType() == ty)
++            for (auto consumer : bc->getResult(0).getUsers())
++              if (auto s = dyn_cast<arith::SubFOp>(consumer))
++                if (s.getRhs() == bc->getResult(0) &&
++                    (s.getLhs() == x || s.getLhs() == values.getTrueValue()) &&
++                    cast<ExpandDimsOp>(expand).getAxis() == 1)
++                  users.push_back(s);
++    for (auto s : users) {
++      Value shifted =
++          arith::SubFOp::create(b, loc, s.getLhs(), broadcast(initial));
++      Value delta =
++          arith::SubFOp::create(b, loc, shifted, broadcast(correction));
++      s.getResult().replaceAllUsesWith(delta);
++      s.erase();
++    }
++    Value mean = arith::AddFOp::create(b, loc, initial, correction);
++    op->replaceAllUsesWith(ValueRange{mean, m2, count});
++    op.erase();
++  }
++}
++
+ void roundKL3SDNNToBF16(ModuleOp module) {
++  lowerRowMoments(module);
+   normalizeRowRsqrt(module);
+   canonicalizeRowGuards(module);
+   normalizeSharedBF16(module);
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py b/third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py
+@@ -0,0 +1,77 @@
++"""Check the three outputs of a masked, unit-weight Welford reduction on KL3."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++from triton._C import libtriton
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(),
++                                reason="requires a visible XPU")
++
++
++@triton.jit
++def _merge(a, m2a, n, b, m2b, k):
++    delta = b - a
++    count = n + k
++    ratio = tl.where(count == 0., 0., k / count)
++    return a + delta * ratio, m2a + m2b + delta * delta * n * ratio, count
++
++
++@triton.jit
++def _row_moments(xp, yp, zp, cp, M: tl.constexpr, N: tl.constexpr, B: tl.constexpr, R: tl.constexpr,
++                 NORMALIZE: tl.constexpr):
++    row = tl.program_id(0) * R + tl.arange(0, R)
++    col = tl.arange(0, B)
++    mask = (row[:, None] < M) & (col[None, :] < N)
++    idx = row[:, None] * B + col[None, :]
++    x = tl.load(xp + idx, mask, other=0.).to(tl.float32)
++    values = tl.where(mask, x, 0.)
++    weights = tl.where(mask, 1., 0.)
++    var0 = tl.full((R, B), 0., tl.float32)
++    mean, m2, count = tl.reduce((values, var0, weights), 1, _merge)
++    if NORMALIZE:
++        d = x - mean[:, None]
++        tl.store(yp + idx, d * tl.rsqrt(m2[:, None] / count[:, None] + 0.001), mask)
++    else:
++        tl.store(yp + row, mean)
++        tl.store(zp + row, m2)
++        tl.store(cp + row, count)
++
++
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("height,width,rows,block", [(3, 255, 1, 256), (17, 205, 8, 256), (13, 256, 8, 256),
++                                                     (9, 257, 4, 512), (5, 2048, 1, 2048)])
++@pytest.mark.parametrize("normalize", [False, True])
++def test_sdnn_masked_unit_moments(dtype, height, width, rows, block, normalize):
++    grid = triton.cdiv(height, rows) + 1
++    capacity = grid * rows
++    g = torch.Generator().manual_seed(517)
++    for bias in (0, 128):
++        x = (torch.randn((capacity, block), generator=g) + bias).to(dtype)
++        ref = x[:height, :width].double()
++        args = [x.cuda()]
++        buffers = [torch.full((capacity * block + 128,), -997., dtype=torch.float32, device="cuda")
++                   for _ in range(3)]
++        _row_moments[(grid,)](*args, *buffers, height, width, block, rows, normalize,
++                               is_sdnn=True, num_warps=8, num_stages=1)
++        mean = ref.mean(dim=1, keepdim=True)
++        centered = ref - mean
++        m2 = centered.square().sum(dim=1)
++        y, z, count = (t.cpu() for t in buffers)
++        if normalize:
++            out = y[:capacity * block].view(capacity, block)
++            assert (out[height:] == -997.).all() and (out[:height, width:] == -997.).all()
++            assert (y[capacity * block:] == -997.).all()
++            expected = centered * torch.rsqrt(m2[:, None] / width + 0.001)
++            values = args[0][:height, :width].contiguous().float()
++            delta = values - values.mean(1, keepdim=True)
++            eager = delta * torch.rsqrt(delta.square().mean(1, keepdim=True) + 0.001)
++            torch.testing.assert_close(out[:height, :width].double(), expected, rtol=3e-4, atol=3e-4)
++            torch.testing.assert_close(out[:height, :width], eager.cpu(), rtol=3e-4, atol=3e-4)
++        else:
++            torch.testing.assert_close(y[:height].double(), mean.flatten(), rtol=3e-4, atol=3e-4)
++            torch.testing.assert_close(z[:height].double(), m2, rtol=3e-4, atol=3e-4)
++            assert count[:height].tolist() == [width] * height
++            for t in (y, z, count):
++                assert (t[height:capacity] == 0).all()
++                assert (t[capacity:] == -997.).all()

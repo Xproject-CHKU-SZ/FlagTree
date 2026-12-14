@@ -283,13 +283,113 @@ def _row_host_bench(tuner, launcher, *args, with_profiler=False, **kwargs):
     return measured
 
 
+def _sum_over_tokens(node):
+    """Resolve static dim-1 aliases, retaining output dtype and keepdim."""
+    if not isinstance(node, torch.fx.Node):
+        return
+    native = torch.ops.aten.sum.dim_IntList
+    if ((node.op, node.target) not in (('call_method', 'sum'), ('call_function', torch.sum),
+                                      ('call_function', native))):
+        return
+    names = ('input' if node.target == torch.sum else 'self', 'dim', 'keepdim')
+    if (len(node.args) > len(names) or set(node.kwargs) - {*names, 'dtype'}
+            or set(node.kwargs).intersection(names[:len(node.args)])):
+        return
+    args = dict(zip(names, node.args), **node.kwargs)
+    dim = args.get('dim')
+    if isinstance(dim, (list, tuple)) and len(dim) == 1:
+        dim = dim[0]
+    source = args.get(names[0])
+    keep = args.get('keepdim', False)
+    dtype = args.get('dtype')
+    if (type(dim) is int and dim in (1, -2) and isinstance(source, torch.fx.Node)
+            and type(keep) is bool and dtype in (None, torch.float16, torch.float32, torch.bfloat16)):
+        return source, keep, dtype
+
+
+def preserve_masked_mean_sums(gm):
+    """Preserve both original sums when the KL3 fused schedule can mix rows.
+
+    Only isolate reductions. In particular keep the input, cast, multiply,
+    denominator floor and division in their original precision and order.
+    """
+    import operator
+    from ._model_inductor import _value
+    from ._operator_precision import _lower_direct, _native_schema
+
+    def call(n, methods, functions):
+        return isinstance(n, torch.fx.Node) and ((n.op == 'call_method' and n.target in methods)
+                or (n.op == 'call_function' and n.target in functions))
+
+    float_types = (torch.float16, torch.bfloat16, torch.float32)
+    aten = torch.ops.aten
+    records = []
+    for div in gm.graph.nodes:
+        if (not call(div, ('div', 'true_divide'), (operator.truediv, torch.div, torch.true_divide,
+                                                  torch.divide, aten.div.Tensor))
+                or len(div.args) != 2 or div.kwargs):
+            continue
+        top, bottom = div.args
+        if call(bottom, ('clamp', 'clamp_min'), (torch.clamp, torch.clamp_min, aten.clamp.default,
+                                                  aten.clamp_min.default)):
+            if not bottom.args or 'out' in bottom.kwargs:
+                continue
+            bottom = bottom.args[0]
+        num, den = _sum_over_tokens(top), _sum_over_tokens(bottom)
+        if not num or not den or top is bottom or num[1] != den[1]:
+            continue
+        product, cast = num[0], den[0]
+        if (not call(product, ('mul',), (torch.mul, torch.multiply, operator.mul, aten.mul.Tensor))
+                or len(product.args) != 2 or product.kwargs or cast not in product.args):
+            continue
+        if (not call(cast, ('to', 'float', 'half', 'bfloat16'), (aten._to_copy.default, aten.to.dtype))
+                or not cast.args):
+            continue
+        mask, value = _value(cast.args[0]), _value(product)
+        if (not isinstance(mask, torch.Tensor) or not isinstance(value, torch.Tensor)
+                or mask.device.type != 'cuda' or value.device != mask.device
+                or mask.ndim != 3 or value.ndim != 3 or value.dtype not in float_types
+                or mask.dtype not in (torch.bool, torch.int32, torch.int64)
+                or any(type(d) is not int or d <= 0 for d in (*mask.shape, *value.shape))
+                or mask.shape != value.shape or type(mask.stride(2)) is not int or mask.stride(2) != 0):
+            continue
+        size = mask.shape[1]
+        if size <= 64 and size & (size - 1) == 0:
+            continue
+        # The short rows can silently mix lanes. Long rows can fail in
+        # UnrollControl. Both need the same two native reduction boundaries.
+        converted = _value(cast)
+        dtype = getattr(converted, 'dtype', None)
+        if dtype is None:
+            dtype = {'float': torch.float32, 'half': torch.float16, 'bfloat16': torch.bfloat16}.get(cast.target)
+            if dtype is None:
+                dtype = cast.kwargs.get('dtype', cast.args[1] if len(cast.args) > 1 else None)
+        if dtype not in float_types:
+            continue
+        native = aten.sum.dim_IntList
+        opaque = _native_schema(native)
+        _lower_direct(opaque, native)
+        for reduction, (source, keep, dest) in ((top, num), (bottom, den)):
+            reduction.op, reduction.target = 'call_function', opaque
+            reduction.args = (source, [1], keep)
+            reduction.kwargs = {} if dest is None else {'dtype': dest}
+        records.append(dict(kind='fp32_masked_mean_native_sums' if value.dtype == dtype == torch.float32
+                            else 'mixed_masked_mean_native_sums', node=div.name, product=str(value.dtype),
+                            mask=str(dtype), result_dtypes=[str(num[2] or value.dtype), str(den[2] or dtype)],
+                            length=size))
+    if records:
+        gm.graph.lint()
+        gm.recompile()
+    return records
+
+
 def expose_embedding_mask_floor(gm):
     """Keep the verified FP32 masked-mean denominator inside the row reduction."""
     import operator
     from ._model_inductor import _value
-    from ._operator_precision import _lower_direct, _minmax_call, _native_schema
+    from ._operator_precision import _minmax_call
 
-    records = []
+    records = preserve_masked_mean_sums(gm)
     for node in gm.graph.nodes:
         call = _minmax_call(node)
         if call is None or call[0] != torch.ops.aten.clamp.default:
@@ -312,26 +412,6 @@ def expose_embedding_mask_floor(gm):
         mask = _value(cast.args[0])
         if (not isinstance(mask, torch.Tensor) or mask.dtype != torch.int64 or mask.device.type != 'cuda'
                 or mask.ndim != 3 or any(type(n) is not int for n in mask.shape)):
-            continue
-        if mask.shape[1] > 64 and mask.stride(2) == 0:
-            # KL3 UnrollControl cannot narrow a hoisted non-splat in the
-            # long, strided pair. Keep the two original dim-1 sums opaque.
-            numerator = divide.args[0]
-            if (not isinstance(numerator, torch.fx.Node) or numerator.op != 'call_function'
-                    or numerator.target is not torch.sum or numerator.args[1:] != (1,) or numerator.kwargs):
-                continue
-            product = numerator.args[0]
-            if (not isinstance(product, torch.fx.Node) or product.kwargs or cast not in product.args
-                    or (product.op, product.target) not in (('call_function', operator.mul), ('call_method', 'mul'))
-                    or getattr(_value(product), 'dtype', None) != torch.float32):
-                continue
-            native = torch.ops.aten.sum.dim_IntList
-            opaque = _native_schema(native)
-            _lower_direct(opaque, native)
-            for reduction in (numerator, summed):
-                reduction.op, reduction.target = 'call_function', opaque
-                reduction.args = (reduction.args[0], [1], False)
-            records.append(dict(kind='fp32_masked_mean_native_sums', node=node.name))
             continue
         if division != ('call_function', operator.truediv) or tuple(mask.shape) != (10, 54, 384):
             continue

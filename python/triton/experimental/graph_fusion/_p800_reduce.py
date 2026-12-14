@@ -56,13 +56,10 @@ _DTYPES = ('float32', 'float16')
 _KIND = {'mul_sum': 1, 'add_softmax': 2, 'add_layernorm': 3, 'add_layernorm_affine': 4}
 
 
-def _name(node):
-    return getattr(getattr(node, 'target', None), '__name__', '')
-
-
 def _is(node, targets, names):
-    target = getattr(node, 'target', None)
-    return target in targets or _name(node) in names
+    if node.op == 'call_method':
+        return node.target in names
+    return node.op == 'call_function' and node.target in targets
 
 
 def _is_last_dim(dim, rank=2):
@@ -79,32 +76,16 @@ def _arg(node, name, index):
 
 
 def _output_nodes(gm):
+    from ._p800_match_inputs import only_result
+    return only_result(gm)
+
+
+def _add_feeding(value, inputs):
     import torch
-    out = next((n for n in gm.graph.nodes if n.op == 'output'), None)
-    if out is None or not out.args:
-        return frozenset()
-    value = out.args[0]
-    if isinstance(value, torch.fx.Node):
-        return frozenset((value,))
-    if isinstance(value, (tuple, list)):
-        return frozenset(item for item in value if isinstance(item, torch.fx.Node))
-    return frozenset()
-
-
-def _placeholder_operands(node):
-    import torch
-    return (len(node.args) >= 2
-            and all(isinstance(item, torch.fx.Node) and item.op == 'placeholder'
-                    for item in node.args[:2]))
-
-
-def _add_feeding(value, add_targets):
-    import torch
-    if not isinstance(value, torch.fx.Node) or not _is(value, add_targets, 'add'):
-        return None
-    if len(value.args) != 2 or value.kwargs.keys() - {'alpha'} or value.kwargs.get('alpha', 1) != 1:
-        return None
-    return value if _placeholder_operands(value) else None
+    from ._p800_flat import _add_operands
+    operands = _add_operands(value)
+    return (operands and all(isinstance(v, torch.fx.Node) for v in operands)
+            and len(inputs) == 2 and set(operands) == set(inputs))
 
 
 def match(gm, inputs):
@@ -112,12 +93,11 @@ def match(gm, inputs):
     import torch
     import torch.nn.functional as F
 
-    add_targets = (torch.add, operator.add, torch.ops.aten.add.Tensor, torch.ops.aten.add.default, 'add')
-    mul_targets = (torch.mul, operator.mul, torch.ops.aten.mul.Tensor)
+    from ._p800_match_inputs import arguments, product_of
+    mul_targets = (torch.mul, torch.multiply, operator.mul, torch.ops.aten.mul.Tensor)
     sum_targets = (torch.sum, torch.ops.aten.sum.dim_IntList, torch.ops.aten.sum.default)
     softmax_targets = (torch.softmax, F.softmax, torch.ops.aten._softmax.default, torch.ops.aten.softmax.int, 'softmax')
-    layernorm_targets = (F.layer_norm, torch.ops.aten.native_layer_norm.default,
-                         torch.ops.aten.layer_norm.default)
+    layernorm_targets = (F.layer_norm, torch.layer_norm, torch.ops.aten.layer_norm.default)
 
     tensors = [x for x in inputs if isinstance(x, torch.Tensor)]
     if len(tensors) < 2:
@@ -145,11 +125,14 @@ def match(gm, inputs):
         return None
 
     nodes = [x for x in gm.graph.nodes if x.op != 'output']
+    ordered = arguments(nodes, tensors, 2)
+    if not ordered or len(inputs) != len(tensors):
+        return None
     mul = sum_node = softmax = layernorm = None
     for node in nodes:
         if node.op not in ('call_function', 'call_method'):
             continue
-        if mul is None and _is(node, mul_targets, ('mul',)):
+        if mul is None and _is(node, mul_targets, ('mul', 'multiply')):
             mul = node
         elif sum_node is None and _is(node, sum_targets, ('sum',)):
             sum_node = node
@@ -167,40 +150,42 @@ def match(gm, inputs):
 
     if softmax is None and (swapped or m == 0 or n == 0):
         return None
-    if dt == 'bfloat16' and softmax is None:
-        from ._p800_layernorm import segment_width, toolchain_available
-        from ._p800_vector_rows import configuration
-        ordered_norm = layernorm is not None and segment_width(m, n, dt) is not None and toolchain_available()
-        vector_kind = 'add_softmax' if softmax is not None else 'mul_sum' if sum_node is not None else None
-        if not ordered_norm and configuration(vector_kind, dt, m, n) is None:
-            return None
-
     if softmax is not None:
         from ._p800_softmax_schema import softmax_args
         args = softmax_args(softmax)
-        if args is None or not _is_last_dim(args[1]) or _add_feeding(args[0], add_targets) is None:
+        if (args is None or not _is_last_dim(args[1]) or not _add_feeding(args[0], ordered[:2])
+                or any(arg.users for arg in ordered[2:])):
             return None
         return dict(kind='add_softmax', m=m, n=n, dtype=dt, eps=0.0, swapped_inputs=swapped)
 
     if layernorm is not None:
-        if _add_feeding(layernorm.args[0] if layernorm.args else None, add_targets) is None:
+        from ._patterns import _bind
+        names = ('input', 'normalized_shape', 'weight', 'bias', 'eps')
+        if layernorm.target is not F.layer_norm:
+            names += ('cudnn_enable',)
+        bound = _bind(layernorm, names, {'weight': None, 'bias': None, 'eps': 1e-5, 'cudnn_enable': True})
+        if not bound or not _add_feeding(bound['input'], ordered[:2]):
             return None
-        shape = _arg(layernorm, 'normalized_shape', 1)
+        shape = bound['normalized_shape']
         if isinstance(shape, int):
             shape = (shape,)
-        if not isinstance(shape, (tuple, list)) or tuple(int(x) for x in shape) != (n,):
+        if (not isinstance(shape, (tuple, list)) or len(shape) != 1
+                or type(shape[0]) is not int or shape[0] != n or type(bound['eps']) not in (int, float)):
             return None
-        args = layernorm.args
-        kwargs = layernorm.kwargs
-        weight = args[2] if len(args) > 2 else kwargs.get('weight')
-        bias = args[3] if len(args) > 3 else kwargs.get('bias')
+        weight, bias = bound['weight'], bound['bias']
         affine = weight is not None or bias is not None
-        eps = float(args[4]) if len(args) > 4 else float(kwargs.get('eps', 1e-5))
-        nparam = len([t for t in tensors[2:] if isinstance(t, torch.Tensor)])
-        if affine and (weight is None or bias is None or nparam != 2
+        eps = float(bound['eps'])
+        nparam = len(tensors) - 2
+        if not affine and nparam:
+            return None
+        if affine and (nparam != 2 or weight is not ordered[2] or bias is not ordered[3]
                        or any(t.shape != (n,) or t.dtype != a.dtype or t.device != a.device
                               or not t.is_contiguous() for t in tensors[2:])):
             return None
+        if dt == 'bfloat16':
+            from ._p800_layernorm import segment_width, toolchain_available
+            if segment_width(m, n, dt) is None or not toolchain_available():
+                return None
         if _decline_layernorm(m, n, dt) and (a.device.type != 'cuda' or not (0 < n <= 2048 and m*n <= 0x7fffffff)):
             return None
         return dict(kind='add_layernorm_affine' if affine else 'add_layernorm',
@@ -218,12 +203,16 @@ def match(gm, inputs):
         return None
     if not _is_last_dim(_arg(sum_node, 'dim', 1)):
         return None
-    if (not _placeholder_operands(mul) or set(mul.args[:2]) != {n for n in nodes if n.op == 'placeholder'}
+    if (not product_of(mul, ordered) or len(sum_node.args) > 3
             or sum_node.kwargs.get('dtype') is not None):
         return None
     kd = sum_node.kwargs.get('keepdim')
     if kd is None and len(sum_node.args) > 2:
         kd = sum_node.args[2]
+    if dt == 'bfloat16':
+        from ._p800_vector_rows import configuration
+        if configuration('mul_sum', dt, m, n) is None:
+            return None
     if _decline_mulsum(m, n, dt):
         if a.device.type != 'cuda':
             return None

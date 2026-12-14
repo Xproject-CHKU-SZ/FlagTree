@@ -1,0 +1,379 @@
+diff --git a/third_party/xpu/CMakeLists.txt b/third_party/xpu/CMakeLists.txt
+index 29785b71a60732c63b74bfb8ff59d18ed3d02aea..aed126d6b46a7abe7bb1114f2c3ae210fd922755 100644
+--- a/third_party/xpu/CMakeLists.txt
++++ b/third_party/xpu/CMakeLists.txt
+@@ -176,6 +176,7 @@ target_link_libraries(TritonShareForXPU INTERFACE
+ if(TRITON_BUILD_PYTHON_MODULE)
+     add_triton_plugin(TritonXPU
+       ${CMAKE_CURRENT_SOURCE_DIR}/triton_xpu.cc
++      ${CMAKE_CURRENT_SOURCE_DIR}/lib/Target/LLVMXPU/GroupedExp/KL3GroupedExp.cpp
+ 
+       DEPENDS
+       MLIRXPUConversionsIncGen        # triton/Dialect/LLVMXPU/IR/*.h.inc
+diff --git a/third_party/xpu/include/triton/Target/LLVMIR/KL3GroupedExp.h b/third_party/xpu/include/triton/Target/LLVMIR/KL3GroupedExp.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..56a73ff3346677b5137566a9dad93a3c138f8359
+--- /dev/null
++++ b/third_party/xpu/include/triton/Target/LLVMIR/KL3GroupedExp.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++#include "llvm/IR/PassManager.h"
++
++namespace llvm {
++class KL3GroupedExpPass : public PassInfoMixin<KL3GroupedExpPass> {
++public:
++  PreservedAnalyses run(Module &module, ModuleAnalysisManager &);
++};
++} // namespace llvm
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp
+index d47d3923ac633efd74f2ecd59f8c2c9a6903f2a6..e7368d417ebf34408fd0d098d2a14355e9be1939 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp
+@@ -329,11 +329,22 @@ struct UnaryOpConversion : public ConvertOpToLLVMPattern<SrcOp>,
+ 
+     auto valueElems = unpackLLElements(loc, llvalue, rewriter);
+ 
++    auto vectorTy = cast<VectorType>(convertVectorType(resultElemTy));
+     SmallVector<Value> calculatedVals;
+-    for (size_t vecStart = 0; vecStart < numElems; vecStart += 1) {
+-      Value vexpOp = rewriter.create<DstOp>(
+-          loc, convertVectorType(resultElemTy), valueElems[vecStart]);
+-      calculatedVals.push_back(vexpOp);
++    for (unsigned i = 0; i < numElems; ++i) {
++      Value input = valueElems[i];
++      if constexpr (std::is_same_v<SrcOp, triton::xpu::VExpFOp>) {
++        // Keep natural exp distinct from base-two exp in LLVM IR. The KL3
++        // LLVM pass consumes this exact packet type before code generation.
++        if (xpuArch == 3 && !vectorTy.isScalable() && vectorTy.getRank() == 1 &&
++            vectorTy.getNumElements() == 16 &&
++            vectorTy.getElementType().isF32()) {
++          calculatedVals.push_back(
++              rewriter.create<LLVM::ExpOp>(loc, vectorTy, input));
++          continue;
++        }
++      }
++      calculatedVals.push_back(rewriter.create<DstOp>(loc, vectorTy, input));
+     }
+ 
+     Type llvmResultStructTy = getTypeConverter()->convertType(resultTy);
+diff --git a/third_party/xpu/lib/Target/LLVMXPU/CMakeLists.txt b/third_party/xpu/lib/Target/LLVMXPU/CMakeLists.txt
+index ddf84ed2cf254dfa4e71a5c92f10c4ed17c82fb2..d4a87422e933f5cd16e1a581c8f2d5eea4fe63cd 100644
+--- a/third_party/xpu/lib/Target/LLVMXPU/CMakeLists.txt
++++ b/third_party/xpu/lib/Target/LLVMXPU/CMakeLists.txt
+@@ -18,3 +18,5 @@ add_triton_library(MLIRLLVMXPUToLLVMIRTranslation
+ add_xpu_sdnn_object(MLIRLLVMXPUToLLVMIRTranslationSDNN
+   ${CMAKE_CURRENT_SOURCE_DIR}/XPUToIRTranslationForSDNN.cpp.o
+ )
++
++add_subdirectory(GroupedExp)
+diff --git a/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/CMakeLists.txt b/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/CMakeLists.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..f44bc7b0904af962ece5969dbc9d552386b531d8
+--- /dev/null
++++ b/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/CMakeLists.txt
+@@ -0,0 +1,32 @@
++# Build against the same LLVM as the intended opt or clang. FlagTree also
++# links KL3GroupedExp.cpp directly into its in-process LLVM pipeline.
++cmake_minimum_required(VERSION 3.20)
++if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
++  project(KL3GroupedExpPlugin LANGUAGES C CXX)
++  find_package(LLVM REQUIRED CONFIG)
++endif()
++
++add_library(KL3GroupedExp MODULE KL3GroupedExp.cpp PassPlugin.cpp)
++target_include_directories(KL3GroupedExp PRIVATE
++  ${LLVM_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../include)
++target_compile_features(KL3GroupedExp PRIVATE cxx_std_17)
++if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
++  target_compile_options(KL3GroupedExp PRIVATE -fno-rtti)
++endif()
++target_link_libraries(KL3GroupedExp PRIVATE "$<$<PLATFORM_ID:Darwin>:-undefined dynamic_lookup>")
++set_target_properties(KL3GroupedExp PROPERTIES PREFIX "")
++if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
++  set_target_properties(KL3GroupedExp PROPERTIES EXCLUDE_FROM_ALL ON)
++endif()
++
++set(KL3_OPT "${LLVM_TOOLS_BINARY_DIR}/opt" CACHE FILEPATH "XPU-enabled opt matching this LLVM")
++set(fixture "${CMAKE_CURRENT_SOURCE_DIR}/../../../../test/kl3-grouped-exp.ll")
++add_custom_target(check-kl3-grouped-exp
++  COMMAND "${KL3_OPT}" -load-pass-plugin=$<TARGET_FILE:KL3GroupedExp>
++          -passes=kl3-grouped-exp,kl3-grouped-exp,verify -S "${fixture}" -o kl3-exp.ll
++  COMMAND "${LLVM_TOOLS_BINARY_DIR}/FileCheck" "${fixture}" --input-file=kl3-exp.ll
++  COMMAND "${KL3_OPT}" -mtriple=xpu2-baidu-none-gnu -load-pass-plugin=$<TARGET_FILE:KL3GroupedExp>
++          -passes=kl3-grouped-exp,verify -S "${fixture}" -o kl2-exp.ll
++  COMMAND "${LLVM_TOOLS_BINARY_DIR}/FileCheck" "${fixture}" --input-file=kl2-exp.ll
++          --check-prefix=KL2 "--implicit-check-not=asm sideeffect"
++  DEPENDS KL3GroupedExp VERBATIM)
+diff --git a/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/KL3GroupedExp.cpp b/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/KL3GroupedExp.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ab6b97c382ff718595b44fb41267ac52efecda5
+--- /dev/null
++++ b/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/KL3GroupedExp.cpp
+@@ -0,0 +1,119 @@
++#include "triton/Target/LLVMIR/KL3GroupedExp.h"
++#include "llvm/ADT/STLExtras.h"
++#include "llvm/IR/IRBuilder.h"
++#include "llvm/IR/InlineAsm.h"
++#include "llvm/IR/IntrinsicInst.h"
++#include "llvm/IR/Module.h"
++#include "llvm/Support/raw_ostream.h"
++#include "llvm/TargetParser/Triple.h"
++
++using namespace llvm;
++
++namespace {
++constexpr unsigned Lanes = 16;
++constexpr unsigned MaxPackets = 4;
++constexpr Align PacketAlign = Align::Constant<64>();
++
++IntrinsicInst *matchExp(Instruction &inst, FixedVectorType *packet) {
++  auto *call = dyn_cast<IntrinsicInst>(&inst);
++  if (!call || call->getIntrinsicID() != Intrinsic::exp ||
++      call->getType() != packet || call->isMustTailCall() ||
++      call->hasOperandBundles())
++    return nullptr;
++  return call;
++}
++
++// The pointer must remain live while all 16 scalar registers are overwritten.
++// Each packet makes one round trip between the vector file and core-private LM.
++void lowerBatch(ArrayRef<IntrinsicInst *> calls, AllocaInst *scratch) {
++  IRBuilder<> builder(calls.front());
++  Type *packet = calls.front()->getType();
++  SmallVector<Value *, MaxPackets> slots;
++  std::string instructions;
++  raw_string_ostream code(instructions);
++  code << "mfence { lm }\n";
++  for (auto [i, call] : enumerate(calls)) {
++    auto *slot = builder.CreateConstGEP1_32(packet, scratch, i);
++    slots.push_back(slot);
++    builder.CreateAlignedStore(call->getArgOperand(0), slot, PacketAlign, true);
++    for (unsigned lane = 0; lane < Lanes; ++lane)
++      code << "loadli.w $" << lane << ", " << (i * Lanes + lane) * 4 << "($"
++           << Lanes << ")\n";
++    for (unsigned lane = 0; lane < Lanes; ++lane)
++      code << "exp.f.rn $" << lane << ", $" << lane << "\n";
++    for (unsigned lane = 0; lane < Lanes; ++lane)
++      code << "storeli.w $" << lane << ", " << (i * Lanes + lane) * 4 << "($"
++           << Lanes << ")\n";
++  }
++  code << "mfence { lm }";
++
++  SmallVector<Type *, Lanes> outputs(Lanes, builder.getInt32Ty());
++  auto *resultTy = StructType::get(builder.getContext(), outputs);
++  auto *asmTy = FunctionType::get(resultTy, {scratch->getType()}, false);
++  std::string constraints;
++  for (unsigned lane = 0; lane < Lanes; ++lane)
++    constraints += "=&r,";
++  constraints += "r,~{memory}";
++  auto *grouped = InlineAsm::get(asmTy, instructions, constraints, true);
++  builder.CreateCall(grouped, {scratch});
++  for (auto [call, slot] : zip(calls, slots)) {
++    builder.SetCurrentDebugLocation(call->getDebugLoc());
++    auto *loaded = builder.CreateAlignedLoad(packet, slot, PacketAlign, true);
++    call->replaceAllUsesWith(loaded);
++  }
++  for (auto *call : calls)
++    call->eraseFromParent();
++}
++
++bool lowerFunction(Function &function, FixedVectorType *packet) {
++  AllocaInst *scratch = nullptr;
++  for (auto &block : function) {
++    auto it = block.begin();
++    while (it != block.end()) {
++      auto *first = matchExp(*it++, packet);
++      if (!first)
++        continue;
++      SmallVector<IntrinsicInst *, MaxPackets> batch{first};
++      // Only group consecutive, independent calls. A dependent exp must see
++      // the first group's reloaded result and execute in the next group.
++      while (it != block.end() && batch.size() < MaxPackets) {
++        auto *next = matchExp(*it, packet);
++        if (!next || is_contained(batch, next->getArgOperand(0)))
++          break;
++        batch.push_back(next);
++        ++it;
++      }
++      if (!scratch) {
++        IRBuilder<> entry(&function.getEntryBlock(),
++                          function.getEntryBlock().getFirstInsertionPt());
++        scratch = entry.CreateAlloca(packet, entry.getInt32(MaxPackets),
++                                     "kl3.exp.scratch");
++        scratch->setAlignment(PacketAlign);
++      }
++      lowerBatch(batch, scratch);
++    }
++  }
++  return scratch != nullptr;
++}
++} // namespace
++
++PreservedAnalyses KL3GroupedExpPass::run(Module &module,
++                                         ModuleAnalysisManager &) {
++  auto *exp = module.getFunction("llvm.exp.v16f32");
++  if (!exp || exp->use_empty() ||
++      Triple(module.getTargetTriple()).getArchName() != "xpu3")
++    return PreservedAnalyses::all();
++  auto *packet =
++      FixedVectorType::get(Type::getFloatTy(module.getContext()), Lanes);
++  bool changed = false;
++  for (auto &function : module) {
++    if (function.isDeclaration() ||
++        (function.hasFnAttribute("target-features") &&
++         function.getFnAttribute("target-features")
++             .getValueAsString()
++             .contains("+cdnn")))
++      continue;
++    changed |= lowerFunction(function, packet);
++  }
++  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
++}
+diff --git a/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/PassPlugin.cpp b/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/PassPlugin.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb83e4d3d230d1dbf9d8f1c9d4d9e0555d5b9d23
+--- /dev/null
++++ b/third_party/xpu/lib/Target/LLVMXPU/GroupedExp/PassPlugin.cpp
+@@ -0,0 +1,28 @@
++#include "triton/Target/LLVMIR/KL3GroupedExp.h"
++#include "llvm/Passes/PassBuilder.h"
++#if LLVM_VERSION_MAJOR >= 22
++#include "llvm/Plugins/PassPlugin.h"
++#else
++#include "llvm/Passes/PassPlugin.h"
++#endif
++
++// The standalone plugin and FlagTree's built-in pipeline run the same pass.
++extern "C" LLVM_ATTRIBUTE_WEAK
++    LLVM_EXTERNAL_VISIBILITY llvm::PassPluginLibraryInfo
++    llvmGetPassPluginInfo() {
++  return {LLVM_PLUGIN_API_VERSION, "KL3GroupedExp", LLVM_VERSION_STRING,
++          [](llvm::PassBuilder &builder) {
++            builder.registerPipelineParsingCallback(
++                [](llvm::StringRef name, llvm::ModulePassManager &passes,
++                   llvm::ArrayRef<llvm::PassBuilder::PipelineElement>) {
++                  if (name != "kl3-grouped-exp")
++                    return false;
++                  passes.addPass(llvm::KL3GroupedExpPass());
++                  return true;
++                });
++            builder.registerPipelineStartEPCallback(
++                [](llvm::ModulePassManager &passes, llvm::OptimizationLevel) {
++                  passes.addPass(llvm::KL3GroupedExpPass());
++                });
++          }};
++}
+diff --git a/third_party/xpu/python/src/llvm.cc b/third_party/xpu/python/src/llvm.cc
+index e9dd638333d4cd48699b8f59ae9d2be195d157f5..1526d506b31387a5da20288df2f2ed2f5cdcae3c 100644
+--- a/third_party/xpu/python/src/llvm.cc
++++ b/third_party/xpu/python/src/llvm.cc
+@@ -2,6 +2,7 @@
+ #include "mlir/Target/LLVMIR/LLVMTranslationInterface.h"
+ #include "mlir/Target/LLVMIR/ModuleTranslation.h"
+ #include "triton/Target/LLVMIR/IntrinsicAttrTable.h"
++#include "triton/Target/LLVMIR/KL3GroupedExp.h"
+ #include "triton/Tools/Sys/GetEnv.hpp"
+ #include "llvm/ADT/SmallVector.h"
+ #include "llvm/Analysis/LoopInfo.h"
+@@ -962,8 +963,12 @@ void init_triton_llvm(py::module &&m) {
+       [](llvm::Module *mod, const llvm::OptimizationLevel &opt,
+          std::string arch, std::string features, std::vector<std::string> flags,
+          bool enable_fp_fusion) {
+-        if (mlir::triton::tools::getBoolEnv("DISABLE_LLVM_OPT"))
++        if (mlir::triton::tools::getBoolEnv("DISABLE_LLVM_OPT")) {
++          // KL3 exp lowering is part of instruction selection even at -O0.
++          llvm::ModuleAnalysisManager analyses;
++          llvm::KL3GroupedExpPass().run(*mod, analyses);
+           return;
++        }
+         auto options = llvm::cl::getRegisteredOptions();
+         // Hack for the 3.6 release only. Vectorization of copyable elements
+         // exposed a bug in ptxas. Manually disable it by modifying the command
+@@ -1153,6 +1158,7 @@ void init_triton_llvm(py::module &&m) {
+         pb.crossRegisterProxies(lam, fam, cgam, mam);
+ 
+         ModulePassManager mpm;
++        mpm.addPass(llvm::KL3GroupedExpPass());
+         pb.registerPipelineStartEPCallback(
+             [](ModulePassManager &PM, OptimizationLevel) {
+ #if TRITON_HAVE_XPU_PRINTF_ASSERT
+diff --git a/third_party/xpu/test/kl3-grouped-exp.ll b/third_party/xpu/test/kl3-grouped-exp.ll
+new file mode 100644
+index 0000000000000000000000000000000000000000..87fc3f25146352968525dcf8f02c0d46b69507d9
+--- /dev/null
++++ b/third_party/xpu/test/kl3-grouped-exp.ll
+@@ -0,0 +1,73 @@
++; RUN: opt -load-pass-plugin=%plugin -passes=kl3-grouped-exp,kl3-grouped-exp,verify -S %s | FileCheck %s
++; RUN: opt -mtriple=xpu2-baidu-none-gnu -load-pass-plugin=%plugin -passes=kl3-grouped-exp,verify -S %s | FileCheck %s --check-prefix=KL2 --implicit-check-not="asm sideeffect"
++target triple = "xpu3-baidu-none-gnu"
++
++declare <16 x float> @llvm.exp.v16f32(<16 x float>)
++declare <8 x float> @llvm.exp.v8f32(<8 x float>)
++declare <16 x float> @llvm.exp2.v16f32(<16 x float>)
++
++; CHECK-LABEL: define void @batch(
++; CHECK: [[S:%[^ ]+]] = alloca <16 x float>, i32 4, align 64
++; CHECK-NOT: alloca
++; CHECK: store volatile <16 x float> %a
++; CHECK: store volatile <16 x float> %b
++; CHECK: store volatile <16 x float> %c
++; CHECK: store volatile <16 x float> %d
++; CHECK: asm sideeffect "mfence { lm }
++; CHECK-SAME: loadli.w $15, 252($16)
++; CHECK-SAME: storeli.w $15, 252($16)
++; CHECK: load volatile <16 x float>
++; CHECK: store volatile <16 x float> %e
++; CHECK: asm sideeffect "mfence { lm }
++; CHECK-SAME: storeli.w $15, 60($16)
++; CHECK-NOT: asm sideeffect
++; CHECK: ret void
++; KL2-LABEL: define void @batch(
++; KL2-COUNT-5: call <16 x float> @llvm.exp.v16f32
++define void @batch(ptr %out, <16 x float> %a, <16 x float> %b, <16 x float> %c, <16 x float> %d, <16 x float> %e) {
++  %a1 = call <16 x float> @llvm.exp.v16f32(<16 x float> %a)
++  %b1 = call <16 x float> @llvm.exp.v16f32(<16 x float> %b)
++  %c1 = call <16 x float> @llvm.exp.v16f32(<16 x float> %c)
++  %d1 = call <16 x float> @llvm.exp.v16f32(<16 x float> %d)
++  %e1 = call <16 x float> @llvm.exp.v16f32(<16 x float> %e)
++  store volatile <16 x float> %a1, ptr %out
++  store volatile <16 x float> %b1, ptr %out
++  store volatile <16 x float> %c1, ptr %out
++  store volatile <16 x float> %d1, ptr %out
++  store volatile <16 x float> %e1, ptr %out
++  ret void
++}
++
++; CHECK-LABEL: define <16 x float> @dependent(
++; CHECK: asm sideeffect
++; CHECK: [[PREV:%[^ ]+]] = load volatile <16 x float>
++; CHECK: store volatile <16 x float> [[PREV]],
++; CHECK: asm sideeffect
++; CHECK: ret
++define <16 x float> @dependent(<16 x float> %x) {
++  %a = call <16 x float> @llvm.exp.v16f32(<16 x float> %x)
++  %b = call <16 x float> @llvm.exp.v16f32(<16 x float> %a)
++  ret <16 x float> %b
++}
++
++; CHECK-LABEL: define <16 x float> @base_two(
++; CHECK-NEXT: %r = call <16 x float> @llvm.exp2.v16f32
++define <16 x float> @base_two(<16 x float> %x) {
++  %r = call <16 x float> @llvm.exp2.v16f32(<16 x float> %x)
++  ret <16 x float> %r
++}
++
++; CHECK-LABEL: define <8 x float> @narrow(
++; CHECK-NEXT: %r = call <8 x float> @llvm.exp.v8f32
++define <8 x float> @narrow(<8 x float> %x) {
++  %r = call <8 x float> @llvm.exp.v8f32(<8 x float> %x)
++  ret <8 x float> %r
++}
++
++; CHECK-LABEL: define <16 x float> @sdnn(
++; CHECK-NEXT: %r = call <16 x float> @llvm.exp.v16f32
++define <16 x float> @sdnn(<16 x float> %x) #0 {
++  %r = call <16 x float> @llvm.exp.v16f32(<16 x float> %x)
++  ret <16 x float> %r
++}
++attributes #0 = { "target-features"="+cdnn3" }

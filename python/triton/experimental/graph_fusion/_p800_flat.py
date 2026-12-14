@@ -31,16 +31,8 @@ _TLE_DTYPES = ('float32', 'float16')
 
 
 def _output_nodes(gm):
-    import torch
-    out = next((n for n in gm.graph.nodes if n.op == 'output'), None)
-    if out is None or not out.args:
-        return frozenset()
-    value = out.args[0]
-    if isinstance(value, torch.fx.Node):
-        return frozenset((value,))
-    if isinstance(value, (tuple, list)):
-        return frozenset(item for item in value if isinstance(item, torch.fx.Node))
-    return frozenset()
+    from ._p800_match_inputs import only_result
+    return only_result(gm)
 
 
 def _add_operands(node):
@@ -65,35 +57,31 @@ def _activation_operand(node):
         from ._patterns import _bind
         args = _bind(node, ('self',))
         return args['self'] if args else None
-    if node.target is torch.ops.aten.silu.out or 'out' in node.kwargs:
+    from ._patterns import _bind
+    if node.op == 'call_method' and node.target == 'relu':
+        return node.args[0] if len(node.args) == 1 and not node.kwargs else None
+    if node.op != 'call_function':
         return None
-    if node.args:
-        return node.args[0]
     if node.target in (F.silu, F.relu):
-        if node.kwargs.get('inplace', False) is not False or node.kwargs.keys() - {'input', 'inplace'}:
-            return None
-    elif node.target is not torch.relu or set(node.kwargs) != {'input'}:
-        return None
-    return node.kwargs.get('input')
+        args = _bind(node, ('input', 'inplace'), {'inplace': False})
+        return args['input'] if args and args['inplace'] is False else None
+    if node.target is torch.relu:
+        args = _bind(node, ('input',))
+        return args['input'] if args else None
+    return None
 
 
 def match(gm, inputs):
-    """Return a spec for ``act(a + b)`` regions, else None."""
+    """Return a spec for pure act(a + b) regions with exactly one public tensor."""
     import torch
     import torch.nn.functional as F
-
-    act_targets = {
-        'silu': (F.silu, torch.nn.functional.silu, torch.ops.aten.silu.default,
-                 torch.nn.SiLU, torch.ops.aten.silu.out),
-        'relu': (F.relu, torch.relu, torch.relu_, torch.ops.aten.relu.default, 'relu'),
-        'gelu_tanh': (torch.ops.aten.gelu.default,),
-        'gelu_exact': (torch.ops.aten.gelu.default,),
-    }
+    from ._p800_match_inputs import arguments
     nodes = [n for n in gm.graph.nodes if n.op != 'output']
     if not nodes or not isinstance(inputs, (tuple, list)):
         return None
     tensors = [x for x in inputs if isinstance(x, torch.Tensor)]
-    if len(tensors) < 2:
+    if (len(tensors) != 2 or len(inputs) != 2 or not arguments(nodes, tensors, 2)
+            or tensors[0].device != tensors[1].device):
         return None
     a, b = tensors[0], tensors[1]
     if a.dim() != 2 or b.dim() != 1:
@@ -114,27 +102,17 @@ def match(gm, inputs):
         return None
     if not b.is_contiguous() or int(b.stride(-1)) != 1:
         return None
-    act_node = None
-    act = None
-    for node in nodes:
-        if node.op not in ('call_function', 'call_method'):
-            continue
-        name = getattr(getattr(node, 'target', None), '__name__', '')
-        if node.target is torch.ops.aten.gelu.default or name == 'gelu':
-            # GELU(tanh) now uses the sigmoid identity x*sigmoid(2*sqrt(2/pi)*
-            # (x+0.044715x^3)); only the exact (erf) variant keeps the wide-
-            # XBLOCK guard that used to disable both.
-            approx = str(node.kwargs.get('approximate', 'none'))
-            act = 'gelu_tanh' if approx == 'tanh' else 'gelu_exact'
-            act_node = node
-            break
-        elif node.target in act_targets['silu'] or name == 'silu':
-            act, act_node = 'silu', node
-        elif node.target in act_targets['relu'] or name in ('relu', 'relu_'):
-            act, act_node = 'relu', node
-        if act_node is not None:
-            break
-    if act_node is None or _output_nodes(gm) != {act_node}:
+    outputs = _output_nodes(gm)
+    if len(outputs) != 1:
+        return None
+    act_node, = outputs
+    if act_node.target in (F.gelu, torch.ops.aten.gelu, torch.ops.aten.gelu.default):
+        act = 'gelu_tanh' if act_node.kwargs.get('approximate') == 'tanh' else 'gelu_exact'
+    elif act_node.target in (F.silu, torch.ops.aten.silu.default):
+        act = 'silu'
+    elif act_node.target in (F.relu, torch.relu, torch.ops.aten.relu.default, 'relu'):
+        act = 'relu'
+    else:
         return None
     if dt == 'bfloat16' and act in ('relu', 'silu') and m * n > 65536:
         from ._p800_vector_rows import configuration

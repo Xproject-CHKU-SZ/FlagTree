@@ -1,0 +1,45 @@
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+index 7406404c58160ffa5a120ba290bfc829aa0c6a68..c1e1f38b3323619c35afacaaa2efc6b407582281 100644
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -635,6 +635,7 @@ class XPUBackend(BaseBackend):
+                 "math.log": np.log,
+                 "math.rsqrt": lambda x: 1.0 / np.sqrt(x),
+                 "tt.gelu": np_gelu,
++                "tt.silu": lambda x: x / (1.0 + np.exp(-x)),
+             }[fn]
+             dtype = {0: np.float32, 1: np.float16}[dtype]
+             table = [0.0] * size * 2
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_silu_lut.py b/third_party/xpu/python/test/unit/language/test_sdnn_silu_lut.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c7bf3ae2e49775668838ee0c0ddafb09defa3c47
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_silu_lut.py
+@@ -0,0 +1,27 @@
++import pytest
++import torch
++
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _silu_kernel(src, dst, BLOCK: tl.constexpr):
++    offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    x = tl.load(src + offsets)
++    tl.store(dst + offsets, x / (1.0 + tl.exp(-x)))
++
++
++def test_sdnn_silu_lut():
++    if not torch.cuda.is_available():
++        pytest.skip("requires a P800")
++    target = triton.runtime.driver.active.get_current_target()
++    if (target.arch, target.warp_size) != (3, 1):
++        pytest.skip("requires a KL3 target")
++
++    x = torch.linspace(-3.0, 3.0, 65536, dtype=torch.float32, device="cuda")
++    out = torch.full_like(x, float("nan"))
++    _silu_kernel[(8, )](x, out, BLOCK=8192, num_warps=8, num_stages=1, is_sdnn=True)
++    torch.cuda.synchronize()
++    max_abs_error = (out - torch.nn.functional.silu(x)).abs().max().item()
++    assert max_abs_error < 3e-4, max_abs_error

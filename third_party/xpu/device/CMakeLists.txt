@@ -29,8 +29,8 @@ function(add_xpu_libdevice OUTPUT SRC ARCH)
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/libLLVM-15.so ${XPU3_LIB_DIR}/../so
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/libclang-cpp.so.15 ${XPU3_LIB_DIR}/../so
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/libxpujitc.so ${XPU3_LIB_DIR}/../so
-    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/libdevice-xpu3s.bc ${XPU3_LIB_DIR}
-    DEPENDS ${SRC}
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/xpu3/libdevice-xpu3s.bc ${XPU3_LIB_DIR}
+    DEPENDS ${SRC} ${CMAKE_CURRENT_SOURCE_DIR}/xpu3/libdevice-xpu3s.bc
     COMMENT "Building libdevice-${ARCH} ..."
     VERBATIM
   )

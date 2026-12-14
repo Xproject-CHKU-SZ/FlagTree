@@ -291,46 +291,70 @@ static __device__ inline void one_core(const _global_ptr_ IO *a, const _global_p
     }
 }
 
+// Each core owns half a row. Keep x - pivot in LM, so normalizing a
+// near-constant row never requires rounding its large mean back to FP32.
+struct HalfStats { float pivot, delta, variance; };
+
+static __device__ inline HalfStats center_half(float *tile, const _shared_ptr_ float *bias) {
+    #pragma clang fp contract(off)
+    float pivot = tile[0] + bias[0];
+    float32x16_t sum0 = {}, sum1 = {};
+    #pragma clang loop unroll_count(2)
+    for (int i = 0; i < 1024; i += 32) {
+        Pair v = add_shared(tile + i, bias + i);
+        v.lo = svadd_float32x16(-pivot, v.lo);
+        v.hi = svadd_float32x16(-pivot, v.hi);
+        write_pair(tile + i, v);
+        sum0 += v.lo;
+        sum1 += v.hi;
+    }
+    mfence_lm();
+    float delta = fold(sum0 + sum1) / 1024;
+    float32x16_t q0 = {}, q1 = {};
+    #pragma clang loop unroll_count(2)
+    for (int i = 0; i < 1024; i += 32) {
+        Pair v = read_pair(tile + i);
+        auto lo = svadd_float32x16(-delta, v.lo);
+        auto hi = svadd_float32x16(-delta, v.hi);
+        q0 = __builtin_elementwise_fma(lo, lo, q0);
+        q1 = __builtin_elementwise_fma(hi, hi, q1);
+    }
+    return {pivot, delta, fold(q0 + q1) / 1024};
+}
+
 template<bool Affine, class IO=float>
 static __device__ inline void wide_float(const _global_ptr_ IO *a, const _global_ptr_ IO *bias,
         const _global_ptr_ IO *weight, const _global_ptr_ IO *shift, _global_ptr_ IO *out,
         int first, int rows, float eps) {
     #pragma clang fp contract(off)
     __shared__ __simd__ float b[2048], w[2048], s[2048];
-    __shared__ float sums[128], squares[128];
-    __simd__ float tile[1280];
+    __shared__ float pivots[128], deltas[128], variances[128];
+    __simd__ float tile[1024];
     stage_vectors<Affine>(bias, weight, shift, b, w, s, 2048);
-    const int cid = core_id(), side = cid & 1;
-    const int start = side * 768, count = side ? 1280 : 768;
+    const int cid = core_id(), start = (cid & 1) * 1024;
     for (int group = 0; group < rows; group += core_num() / 2) {
         // Alternate partial buffers. The next ready barrier also retires the
         // previous buffer; only the last wave needs a separate exit barrier.
         int slot = ((group / (core_num() / 2)) & 1) * 64 + cid;
         int row = group + cid / 2, base = (first + row) * 2048 + start;
         if (row < rows) {
-            stage_row(a + base, tile, count);
-            // Keep all 2048 rounded values across two local memories. Eager
-            // adds the last 512 to the middle 768 before adding the first 768.
-            Moments partial;
-            if (side) {
-                Moments tail = moments(tile + 768, b + 1536, 512);
-                Moments middle = moments(tile, b + 768, 768);
-                partial = {tail.sum + middle.sum, tail.squares + middle.squares};
-            } else {
-                partial = moments(tile, b, 768);
-            }
-            sums[slot] = partial.sum;
-            squares[slot] = partial.squares;
+            stage_row(a + base, tile, 1024);
+            HalfStats local = center_half(tile, b + start);
+            pivots[slot] = local.pivot;
+            deltas[slot] = local.delta;
+            variances[slot] = local.variance;
         }
-        // All cores reach both barriers, including an incomplete final wave.
         mfence();
         sync_cluster();
         if (row < rows) {
-            int even = slot & ~1;
-            float mean = (sums[even + 1] + sums[even]) / 2048;
-            float variance = (squares[even + 1] + squares[even]) / 2048 - mean * mean;
+            // Parallel variance merge for two equally sized populations.
+            // half_diff is the offset from this half's mean to the row mean.
+            int peer = slot ^ 1;
+            float half_diff = .5f * ((pivots[peer] - pivots[slot]) + (deltas[peer] - deltas[slot]));
+            float variance = .5f * (variances[slot] + variances[peer]) + half_diff * half_diff;
             float inv = 1.f / __builtin_sqrtf(variance + eps);
-            normalize_output<float, Affine>(tile, out + base, w + start, s + start, count, mean, inv);
+            normalize_output<float, Affine>(tile, out + base, w + start, s + start, 1024,
+                                            deltas[slot] + half_diff, inv);
         }
         if (group + core_num() / 2 >= rows) sync_cluster();
     }
@@ -547,34 +571,6 @@ template<class IO, bool Affine> static __device__ inline void apply_packed(IO *t
 
 // Keep one native-width input row in each core's LM. Use logical column
 // order for FP32 moments and packed lane order for pointwise writeback.
-// Keep the 2048 BF16 operands packed in LM/SM. The four FP32
-// moment partials must be folded in the original ascending column order.
-extern "C" __device__ void kl3_bf_quarter_packed(const _global_ptr_ int16_t *a,
-        const _global_ptr_ int16_t *bias, _global_ptr_ int16_t *out,
-        int first, int rows, float eps) {
-#pragma clang fp contract(off)
-    __shared__ __simd__ int16_t b[2048];
-    __simd__ int16_t tile[2048];
-    if (core_id() == 0) GM2SM_ASYNC(bias, b, 2048 * sizeof(int16_t));
-    mfence_sm_gm();
-    sync_cluster();
-    for (int row = core_id(); row < rows; row += core_num()) {
-        int base = (first + row) * 2048;
-        GM2LM(a + base, tile, 2048 * sizeof(int16_t));
-        float sum = 0.f, squares = 0.f;
-        for (int part = 0; part < 4; ++part) {
-            Moments m = moments<PackedInput>(tile + part * 512, b + part * 512, 512);
-            sum += m.sum;
-            squares += m.squares;
-        }
-        float mean = sum / 2048;
-        float inv = 1.f / __builtin_sqrtf((squares / 2048 - mean * mean) + eps);
-        apply_packed<int16_t, false>(tile, b, b, b, 2048, mean, inv);
-        mfence_lm();
-        LM2GM(tile, out + base, 2048 * sizeof(int16_t));
-    }
-}
-
 template<class IO, bool Affine>
 static __device__ inline void packed_row_norm(const _global_ptr_ IO *a, const _global_ptr_ IO *bias,
         const _global_ptr_ IO *weight, const _global_ptr_ IO *shift, _global_ptr_ IO *out,

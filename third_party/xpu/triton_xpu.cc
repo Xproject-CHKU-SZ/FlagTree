@@ -16,6 +16,7 @@
 
 #include "llvm/ADT/SmallVector.h" // llvm::SmallVector
 #include "llvm/IR/CallingConv.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Constants.h"    // llvm::ConstantInt
 #include "llvm/IR/LLVMContext.h"  // llvm::LLVMContext
 
@@ -407,6 +408,110 @@ std::tuple<int, bool, bool> planDenseActivation(ModuleOp);
 bool emitDenseActivation(llvm::Module &, int, bool, bool);
 }
 
+namespace mlir::triton {
+void roundKL3SDNNToBF16(ModuleOp);
+} // namespace mlir::triton
+
+// KL3 SDNN emits logical signal numbers starting at 2. A loop-carried
+// credit numbered 64 can interfere with the final barrier on slot zero.
+// Allocate the low slots after lowering, when setup, feedback and drain
+// calls are all explicit, and keep 0 and 1 for the runtime.
+static void packKL3SDNNEvents(llvm::Function &fn) {
+  struct Event {
+    llvm::SmallVector<llvm::CallInst *, 2> sends, waits;
+    bool single() const { return sends.size() == 1 && waits.size() == 1; }
+  };
+  constexpr unsigned limit = 64;
+  std::map<unsigned, Event> events;
+  bool counting = false;
+  for (auto &block : fn) {
+    for (auto &inst : block) {
+      auto *call = llvm::dyn_cast<llvm::CallInst>(&inst);
+      if (!call)
+        continue;
+      auto *callee = call->getCalledFunction();
+      if (!callee)
+        return;
+      auto name = callee->getName();
+      auto constant = [&](unsigned i) -> llvm::ConstantInt * {
+        return i < call->arg_size()
+                   ? llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(i))
+                   : nullptr;
+      };
+      if (name == "llvm.xpu.xsignal_mode_cfg") {
+        // The kernel restores mode zero after the terminal wait.
+        if (constant(0) && constant(0)->isZero())
+          continue;
+        if (!constant(0) || !constant(0)->isOne() ||
+            call->getParent() != &fn.getEntryBlock() || counting)
+          return;
+        counting = true;
+        continue;
+      }
+      bool send = name == "llvm.xpu.xsignal";
+      if (!send && name != "llvm.xpu.xwait")
+        continue;
+      auto *id = constant(0);
+      if (!id || !id->getType()->isIntegerTy(32) || id->isNegative() ||
+          !constant(1) || !constant(1)->isZero())
+        return;
+      auto &event = events[id->getZExtValue()];
+      (send ? event.sends : event.waits).push_back(call);
+    }
+  }
+  if (!counting || events.empty() || events.rbegin()->first < limit)
+    return;
+
+  llvm::SmallVector<unsigned> free, high;
+  for (unsigned i = 2; i < limit; ++i)
+    if (!events.count(i))
+      free.push_back(i);
+  for (auto &[i, e] : events)
+    if (i >= limit)
+      high.push_back(i);
+
+  // If A and B are signalled together, a consumer that has already
+  // waited for B need not wait for A later in the same basic block.
+  // Require unique, adjacent posts and a single matching wait each.
+  // This excludes seeded credits, cross-branch paths and repeated posts.
+  llvm::SmallVector<unsigned> redundant;
+  for (auto &[i, a] : events) {
+    if (free.size() >= high.size())
+      break;
+    if (i < 2 || i >= limit || !a.single())
+      continue;
+    for (auto &[j, b] : events) {
+      if (j < 2 || !b.single() ||
+          a.sends.front()->getNextNode() != b.sends.front())
+        continue;
+      auto *first = b.waits.front();
+      auto *later = a.waits.front();
+      if (first->getParent() != later->getParent() ||
+          !first->comesBefore(later))
+        continue;
+      free.push_back(i);
+      redundant.push_back(i);
+      break;
+    }
+  }
+  if (free.size() < high.size())
+    throw std::runtime_error("KL3 SDNN has more independent signal/wait "
+                             "pairs than available synchronization slots");
+  for (auto id : redundant) {
+    events[id].sends.front()->eraseFromParent();
+    events[id].waits.front()->eraseFromParent();
+  }
+  for (auto id : high) {
+    auto *value = llvm::ConstantInt::get(llvm::Type::getInt32Ty(fn.getContext()),
+                                         free.pop_back_val());
+    auto &e = events[id];
+    for (auto *post : e.sends)
+      post->setArgOperand(0, value);
+    for (auto *wait : e.waits)
+      wait->setArgOperand(0, value);
+  }
+}
+
 void init_triton_xpu_llvm(py::module &&m) {
   m.def("plan_dense_activation", &mlir::triton::xpu::planDenseActivation);
   m.def("emit_dense_activation", &mlir::triton::xpu::emitDenseActivation);
@@ -480,6 +585,9 @@ void init_triton_xpu_llvm(py::module &&m) {
         mlir::triton::xpu::amendLLVMFunc(&func, it->second, xpu_arch);
       }
       if (isSdnnKernel) {
+        if (xpu_arch == 3 && it != XPUMetadata.end() && it->second.isKernel &&
+            !func.isDeclaration())
+          packKL3SDNNEvents(func);
         auto targetFeat = std::string("+cdnn") + std::to_string(xpu_arch);
         func.addFnAttr("target-features", targetFeat);
       }
@@ -537,7 +645,21 @@ bool markKL3Descriptors(ModuleOp);
 bool prepareKL3Storage(ModuleOp, bool);
 } // namespace mlir::triton
 
+namespace mlir::triton {
+bool canonicalizeKL3Activations(ModuleOp);
+void preserveKL3Words(ModuleOp);
+bool normalizeKL3Exponentials(ModuleOp, bool);
+} // namespace mlir::triton
+
+namespace mlir::triton::xpu {
+std::unique_ptr<mlir::Pass> createSDNNRowContractsPass();
+std::unique_ptr<mlir::Pass> createSDNNEventOrderPass();
+}
 void init_triton_xpu(py::module &&m) {
+  m.def("preserve_kl3_words", &mlir::triton::preserveKL3Words);
+  m.def("normalize_kl3_exponentials", &mlir::triton::normalizeKL3Exponentials);
+  m.def("canonicalize_kl3_activations",
+        &mlir::triton::canonicalizeKL3Activations);
   m.def("mark_kl3_descriptors", &mlir::triton::markKL3Descriptors);
   m.def("prepare_kl3_storage", &mlir::triton::prepareKL3Storage);
   m.doc() = "Python bindings to the XPU Triton backend";
@@ -547,6 +669,13 @@ void init_triton_xpu(py::module &&m) {
   init_triton_xpu_passes_transform(passes.def_submodule("ttxpuir"));
   init_triton_sdnn_passes_conversion(passes.def_submodule("ttsdnnir"));
   init_triton_sdnn_passes_transform(passes.def_submodule("ttsdnnir"));
+  passes.def_submodule("ttsdnnir")
+      .def("add_sdnn_event_order_pass", [](mlir::PassManager &pm) {
+        pm.addPass(mlir::triton::xpu::createSDNNEventOrderPass());
+      })
+      .def("add_sdnn_row_contracts_pass", [](mlir::PassManager &pm) {
+        pm.addPass(mlir::triton::xpu::createSDNNRowContractsPass());
+      });
   auto ttxpuir = passes.def_submodule("ttxpuir");
   ttxpuir.def("add_tritonxpu_reconcile_layouts_pass", [](mlir::PassManager &pm) {
     pm.addPass(mlir::triton::xpu::createTritonXPUReconcileLayouts());
@@ -598,6 +727,7 @@ void init_triton_xpu(py::module &&m) {
     return hasTLEOp;
   });
 
+  m.def("round_kl3_sdnn_to_bf16", &mlir::triton::roundKL3SDNNToBF16);
   m.def("get_tensor_args", [](mlir::ModuleOp &mod,
                               std::vector<int64_t> &tensorArgs) {
     mod.walk([&](mlir::triton::FuncOp funcOp) {

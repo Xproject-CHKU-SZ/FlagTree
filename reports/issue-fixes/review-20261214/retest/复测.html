@@ -1,0 +1,505 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlagTree · 当前改动与官方主干复测</title>
+<style>*{box-sizing:border-box}body{background:#eff4f7;margin:0;color:#15354b;font:16px/1.74 "Noto Sans CJK SC","Microsoft YaHei",sans-serif}main{max-width:1190px;margin:auto;background:#fff;padding:20px 35px 60px;overflow-wrap:anywhere}
+nav{background:#123247;color:#fff;padding:12px 4%;display:flex;gap:20px;overflow:auto;position:sticky;top:0;white-space:nowrap;font-size:14px}nav a{color:white}a{color:#00665d;text-underline-offset:4px}p{margin:14px 0}strong{color:#00665d}h2,h3{line-height:1.4;scroll-margin-top:85px}h2{margin:30px 0 12px;border-top:2px solid #dae5eb;padding-top:17px}h1{line-height:1.4;margin:14px 0 12px}h1+p{color:#5a7080;font-size:14px}img{display:block;width:100%;height:auto}section{overflow:auto;border:1px solid #d7e3e8;border-radius:8px}table{border-collapse:collapse;width:100%;min-width:720px;font-size:14px;font-variant-numeric:tabular-nums}tr:nth-child(even){background:#f7fafb}td,th{padding:11px 14px;text-align:left;vertical-align:top;min-width:102px;border-bottom:1px solid #e1e9ed}th{background:#eaf2f6}tr:last-child td{border:0}code{font-size:14px}main>p>a{font-weight:550}@media(max-width:720px){main{padding:10px 15px 45px}h1{font-size:26px}h2{font-size:21px}nav{gap:15px}}</style><body><nav><b>P800 · 复测</b><a href="#t0">五个 PR</a><a href="#t2">SiLU</a><a href="#t3">取模读取</a><a href="#t4">广播与 BF16</a><a href="#t5">指数性能</a><a href="#t6">依赖与测试</a></nav><main><h1>FlagTree 官方主干与当前改动复测</h1>
+<p>2026 年 12 月 14 日　·　P800 KL3　·　Torch 2.9.0　·　<a href="https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875">官方 c85deb785</a>　·　<a href="../%E5%AE%A1%E6%A0%B8.html">返回 PR 审核表</a></p>
+<p><strong>5 份移植补丁的专项用例逐项通过，叠加后 Python 测试 143/143。当前工作区用指定依赖重编后 141/143，SiLU 有实质错值，另有一项取模读取的拒绝预期不符。</strong> GitHub 上的五个原分支均未合并。原 XPU 工作流等待批准到期，以下结论来自独立构建与实机复测。</p>
+<p><img src="%E5%A4%8D%E6%B5%8B.svg" alt="官方与本地对照" /></p>
+<p><a href="%E7%BB%93%E6%9E%9C.json">完整结果 JSON</a>　·　<a href="%E5%9B%9E%E6%89%A7.zip">原始回执及复现输入</a>　·　<a href="5-pr.patch">五项合并补丁</a>　·　<a href="check-n01.sh">LLVM 验证脚本</a>　·　<a href="../%E6%9B%B4%E6%96%B0%E8%8D%89%E7%A8%BF.md">逐项更新草稿</a></p>
+<h2 id="t0">哪些结果可以用于审核</h2>
+<section><table>
+<thead>
+<tr>
+<th>原 Issue / PR</th>
+<th>复测项</th>
+<th>实际验证</th>
+<th>合入前还要看什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/flagos-ai/FlagTree/issues/1458">#1458</a> / <a href="https://github.com/flagos-ai/FlagTree/pull/1465">#1465</a></td>
+<td>F21 一维取模读取 <a href="../patches/PR-1465-F21.patch">补丁</a></td>
+<td>原版在周期 7、17、32 分别错 12、2、0 个值。单项与五项组合均归零，均通过编译 108/108、设备 24/24，三个公开示例都通过。</td>
+<td>在 #1465 保留主干的类型转换顺序。接受无掩码写法的扩展和对应测试单独审。</td>
+</tr>
+<tr>
+<td><a href="https://github.com/flagos-ai/FlagTree/issues/1640">#1640</a> / <a href="https://github.com/flagos-ai/FlagTree/pull/1641">#1641</a></td>
+<td>F22 广播常量折叠 <a href="../patches/PR-1641-F22.patch">补丁</a></td>
+<td>官方原版的原始 IR 和缩减 IR 都通过输入校验，随后在共享内存分配触发 resizeSplat。单项和五项组合的两份输出 IR 均通过校验。</td>
+<td>优先审 #1641 的元素类型判断。保留两份 IR 和按版本区分的复现记录。</td>
+</tr>
+<tr>
+<td><a href="https://github.com/flagos-ai/FlagTree/issues/1642">#1642</a> / <a href="https://github.com/flagos-ai/FlagTree/pull/1643">#1643</a></td>
+<td>F24 BF16 舍入与写回 <a href="../patches/PR-1643-F24.patch">补丁</a></td>
+<td>官方原版 1/9。单项和五项组合的 KL3 cluster 测试均为 9/9，覆盖 1024、2048、4096、8192 四个块大小。</td>
+<td>按 #1643 审核两处冲突处理，保留主干的尾项索引和行窗口步长。SDNN 另跟踪。</td>
+</tr>
+<tr>
+<td><a href="https://github.com/flagos-ai/FlagTree/issues/1645">#1645</a> / <a href="https://github.com/flagos-ai/FlagTree/pull/1646">#1646</a></td>
+<td>N01 分组向量指数 <a href="../patches/PR-1646-N01.patch">补丁</a></td>
+<td>Add + Softmax 图回放中位数从 186.79 降至 135.83 µs，降幅 27.3%。五项组合为 136.40 µs。单项同轮 eager 为 77.31 µs。提取指令 1,138 → 242。</td>
+<td>随 #1646 提供匹配的 XTDK 插件构建命令。保留与 eager 的差距，避免把图回放写成普通 JIT 调用。</td>
+</tr>
+<tr>
+<td><a href="https://github.com/flagos-ai/FlagTree/issues/1651">#1651</a> / <a href="https://github.com/flagos-ai/FlagTree/pull/1652">#1652</a></td>
+<td>U07 SDNN SiLU <a href="../patches/PR-1652-U07.patch">补丁</a></td>
+<td>主干缺少 tt.silu。单项和五项组合的 65,536 个 [−3,3] 样本无超差，最大绝对误差 1.54e-05。只叠加 U39 的取负改动后，32,390 项超差。</td>
+<td>保留 #1652 的 tt.silu 范围，另按 U39 跟踪乘负一的模式识别与零符号，合入前跑组合回归。</td>
+</tr>
+</tbody>
+</table></section>
+<p>单项列每次只在主干上加对应补丁。五项列按 #1465、#1641、#1643、#1646、#1652 的顺序叠加，完整 Git 树为 <code>cb07e29fbeeea53440e32800915463ddf52a3870</code>。F21 和 F24 在移植时已分别处理 1 处和 2 处冲突。三个格式调整版 F24、N01、U07 已使用新文件重新测试。</p>
+<h2 id="t1">工作区与五项组合为何不同</h2>
+<h3 id="t2">U07 和 U39 的取负方式影响 SiLU</h3>
+<p><img src="SiLU.svg" alt="中间产物和查表路径" /></p>
+<p>对同一份 PR 内核，在 U07 单项、五项组合和工作区指定依赖版上，只交换 triton/language/semantic.py 中的 TritonSemantic.minus。每对实验的 C++ 库、后端 compiler.py 和设备库都相同。U39 原意是保留取负后的零符号。</p>
+<section><table>
+<thead>
+<tr>
+<th>构建</th>
+<th>TTIR</th>
+<th>查表函数</th>
+<th>默认 ±3 超差</th>
+<th>显式 −8 至 8 超差</th>
+<th>取负位差 / 512</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>单加 U07</td>
+<td>arith.subf</td>
+<td>tt.silu</td>
+<td>0</td>
+<td>0</td>
+<td>128</td>
+</tr>
+<tr>
+<td>单项再加 U39 取负</td>
+<td>arith.mulf</td>
+<td>math.exp</td>
+<td>32,390</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>五项叠加</td>
+<td>arith.subf</td>
+<td>tt.silu</td>
+<td>0</td>
+<td>0</td>
+<td>128</td>
+</tr>
+<tr>
+<td>五项再加 U39 取负</td>
+<td>arith.mulf</td>
+<td>math.exp</td>
+<td>32,390</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>工作区换回主干取负</td>
+<td>arith.subf</td>
+<td>tt.silu</td>
+<td>0</td>
+<td>0</td>
+<td>128</td>
+</tr>
+<tr>
+<td>工作区指定依赖</td>
+<td>arith.mulf</td>
+<td>math.exp</td>
+<td>32,390</td>
+<td>0</td>
+<td>0</td>
+</tr>
+</tbody>
+</table></section>
+<p>工作区默认指数表的 1,024 个节点覆盖 [−15.984375, 0]。负输入要求 exp(−x) 大于 1，越过上限后取到 1，分母变为 2。32,768 个负输入中，32,768 个输出逐值等于 x/2，32,390 个超过绝对误差门槛。显式调整指数区间后，工作区 ±3 的最大绝对误差为 7.0333e-06。</p>
+<p>每个区间取 CPU 生成的 65,536 个 FP32 输入，原样传给设备 eager 和候选，另与相同 FP32 操作数转成 CPU FP64 后的结果对照。沿用 PR 的严格最大绝对误差小于 0.0003。表中计数按绝对误差大于等于该值统计，JSON 中另列绝对和相对容差均为 0.0003 的结果。取负测试比较 +0、−0、+2、−2 重复 128 次的 FP32 位型。</p>
+<p><strong>审核建议</strong>　保留负零语义，单独验证 SDNN 对乘以 −1 的 SiLU 模式识别。窗口调整仅作诊断，未改默认配置。F06 私有查表适配不计入 #1652。</p>
+<section><table>
+<thead>
+<tr>
+<th>±3 区间</th>
+<th>官方原版</th>
+<th>五项组合</th>
+<th>五项加 U39 取负</th>
+<th>工作区指定依赖</th>
+<th>工作区换回主干取负</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>除法 SiLU</td>
+<td>KeyError('tt.silu')</td>
+<td>0 / 1.5434e-05</td>
+<td>32,390 / 1.3577</td>
+<td>32,390 / 1.3577</td>
+<td>0 / 1.5434e-05</td>
+</tr>
+<tr>
+<td>tl.sigmoid</td>
+<td>KeyError('tt.sigmoid')</td>
+<td>KeyError('tt.sigmoid')</td>
+<td>32,755 / 0.45257</td>
+<td>32,755 / 0.45257</td>
+<td>0 / 1.1802e-05</td>
+</tr>
+<tr>
+<td>x × tl.sigmoid(x)</td>
+<td>KeyError('tt.sigmoid')</td>
+<td>KeyError('tt.sigmoid')</td>
+<td>32,390 / 1.3577</td>
+<td>32,390 / 1.3577</td>
+<td>0 / 1.9789e-05</td>
+</tr>
+<tr>
+<td>QuickGELU</td>
+<td>KeyError('tt.sigmoid')</td>
+<td>KeyError('tt.sigmoid')</td>
+<td>32,478 / 1.4819</td>
+<td>32,478 / 1.4819</td>
+<td>0 / 1.1563e-05</td>
+</tr>
+</tbody>
+</table></section>
+<p>每项使用 65,536 个相同输入。编译失败列出异常，其他单元格按相对设备 eager 的“超差点数 / 最大绝对误差”排列。组合版仍缺 tt.sigmoid。工作区补过 tt.sigmoid 的 tanh 表，但乘负一让三种写法都绕开该表。仅换回主干取负后，三者使用同一张 tanh 表并在 ±3 内通过。重算全部 1,024 个节点，逐一比对各版本编译得到的表哈希，并核对内核二进制与实机哈希一致。</p>
+<section><table>
+<thead>
+<tr>
+<th>输入范围</th>
+<th>五项默认 SiLU 表</th>
+<th>工作区默认 exp 表</th>
+<th>工作区显式 −8 至 8</th>
+<th>工作区显式 −10 至 5</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>±3</td>
+<td>0 / 1.5434e-05</td>
+<td>32,390 / 1.3577</td>
+<td>0 / 7.0333e-06</td>
+<td>0 / 7.0333e-06</td>
+</tr>
+<tr>
+<td>±8</td>
+<td>0 / 3.7193e-05</td>
+<td>32,626 / 3.9973</td>
+<td>0 / 4.2234e-05</td>
+<td>8,174 / 0.017409</td>
+</tr>
+<tr>
+<td>±40</td>
+<td>52,222 / 0.0027199</td>
+<td>32,740 / 20</td>
+<td>52,252 / 0.013625</td>
+<td>51,665 / 0.10046</td>
+</tr>
+</tbody>
+</table></section>
+<p>每格按“超差点数 / 最大绝对误差”排列。以显式 KL3 目标取得 18 份 MLIR。分别重算指数表和 SiLU 表的所有节点，核对缓存字节。回执内 ir/ 存放流水线各阶段输入，cache/ 存放硬件编译缓存摘要，runs/sign/ 存放各区间对照。</p>
+<h3 id="t3">F21 拒绝条件有变化</h3>
+<section><table>
+<thead>
+<tr>
+<th>版本</th>
+<th>P = 7、17、32 的错值数</th>
+<th>编译通过</th>
+<th>设备通过</th>
+<th>无读取掩码的单例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>官方原版</td>
+<td>12, 2, 0</td>
+<td>0/108</td>
+<td>6/24</td>
+<td>错 10 / 19</td>
+</tr>
+<tr>
+<td>单项补丁</td>
+<td>0, 0, 0</td>
+<td>108/108</td>
+<td>24/24</td>
+<td>拒绝编译</td>
+</tr>
+<tr>
+<td>五项叠加</td>
+<td>0, 0, 0</td>
+<td>108/108</td>
+<td>24/24</td>
+<td>拒绝编译</td>
+</tr>
+<tr>
+<td>工作区指定依赖</td>
+<td>0, 0, 0</td>
+<td>107/108</td>
+<td>24/24</td>
+<td>错 0 / 19</td>
+</tr>
+<tr>
+<td>旧对象加转接</td>
+<td>0, 0, 0</td>
+<td>107/108</td>
+<td>24/24</td>
+<td>错 0 / 19</td>
+</tr>
+</tbody>
+</table></section>
+<p>官方主干未注册新增的 capture-rank1-wrap 编译步骤，108 项编译测试有对该步骤的直接检查。实际错值另由设备回归和公开示例确认。PR 的 test_unsupported_modulo_is_rejected 第 9 个参数将 tt.load 的 %mask 删除，要求报错。工作区接受这一写法，因此这条拒绝测试失败。另取 P=7、长度 19、块长 16，并保留写入掩码。原版错 10 个，工作区 19 个输出都正确，源张量和保护区未改。该单例没有证明所有无掩码写法都安全。</p>
+<h3 id="t4">F22 与 F24 的范围</h3>
+<p>在没有加载 PyTorch 的独立进程里调用 AllocateXPUSharedMemory。仅加 F22 和五项组合都能处理原始及缩减 IR，其余四个单项仍触发 resizeSplat。此结果只验证分配阶段。</p>
+<p>F24 测试针对 KL3 cluster 的 BF16 转换与写回，覆盖舍入中点、零符号、非有限值。官方原版的广播回转测试在四档块大小各错 8,866 项，块长 2,048、4,096、8,192 时直接写回各错 1,829 项。单独只写回的边界检查在这三档各错 7,168 项。修正后均归零。另用 −256 至 255 的 BF16 值做 SDNN 的 x × a + 1。下表按与 FP32 运算后最近偶数舍入的位差计数，截断列为两组与直接截断结果的差异。</p>
+<section><table>
+<thead>
+<tr>
+<th>版本</th>
+<th>cluster 通过</th>
+<th>SDNN a = 2</th>
+<th>SDNN a = 3</th>
+<th>与截断不同</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>官方原版</td>
+<td>1/9</td>
+<td>128</td>
+<td>108</td>
+<td>0, 0</td>
+</tr>
+<tr>
+<td>单项补丁</td>
+<td>9/9</td>
+<td>128</td>
+<td>108</td>
+<td>0, 0</td>
+</tr>
+<tr>
+<td>五项叠加</td>
+<td>9/9</td>
+<td>128</td>
+<td>108</td>
+<td>0, 0</td>
+</tr>
+<tr>
+<td>工作区指定依赖</td>
+<td>9/9</td>
+<td>128</td>
+<td>108</td>
+<td>0, 0</td>
+</tr>
+</tbody>
+</table></section>
+<h2 id="t5">N01 性能和独立 LLVM 检查</h2>
+<section><table>
+<thead>
+<tr>
+<th>版本</th>
+<th>三次融合中位数 · µs</th>
+<th>合并中位数 · µs</th>
+<th>同轮 eager · µs</th>
+<th>提取指令</th>
+<th>开销相对 eager</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>官方原版</td>
+<td>186.59, 185.18, 187.95</td>
+<td>186.79</td>
+<td>77.47</td>
+<td>1138</td>
+<td>2.41 倍</td>
+</tr>
+<tr>
+<td>单项补丁</td>
+<td>136.36, 135.54, 135.68</td>
+<td>135.83</td>
+<td>77.31</td>
+<td>242</td>
+<td>1.76 倍</td>
+</tr>
+<tr>
+<td>五项叠加</td>
+<td>139.16, 136.22, 134.97</td>
+<td>136.40</td>
+<td>77.25</td>
+<td>242</td>
+<td>1.77 倍</td>
+</tr>
+<tr>
+<td>工作区指定依赖</td>
+<td>134.21, 135.83, 135.54</td>
+<td>135.11</td>
+<td>77.49</td>
+<td>242</td>
+<td>1.74 倍</td>
+</tr>
+<tr>
+<td>旧对象加转接</td>
+<td>134.61</td>
+<td>134.61</td>
+<td>77.49</td>
+<td>242</td>
+<td>1.74 倍</td>
+</tr>
+</tbody>
+</table></section>
+<p>2048 × 2048 FP32 Add + Softmax。每组先预热，图内执行 8 次，随机交替测量融合和 eager，去掉前 5 轮后取 31 个设备事件样本。四个主版本另按正序和倒序各复测一次，汇总 93 个样本。旧对象加转接仅一次，单列 31 个样本。计时不含 Python JIT 和首次编译。</p>
+<p>每轮核对两个 exp 输出，以及普通、缩放、非有限 Softmax 输入。对收到的 ELF 再核验代码段哈希，重新统计反汇编里的 vextracti.f 和 exp.f.rn。单项和五项组合生成同一段 Softmax 机器码，两个独立 exp 用例中的提取指令从 32 和 1,024 降为零，指数指令保持 32 和 1,024。</p>
+<p>官方 Release 的 libtriton.so 构建成功。独立 check-kl3-grouped-exp 目标在主机通用 LLVM 22 下报 unrecognized architecture xpu3。保持用例和插件源码不变，用 XTDK LLVM 19.1.7 的头文件、opt 和 FileCheck 重新构建，单项和组合的 KL3 两遍运行及 KL2 反例都通过。<a href="check-n01.sh">验证脚本</a> 接收已应用补丁的源码目录和完整 XTDK 目录。</p>
+<h2 id="t6">运行包和工作流对照</h2>
+<p>工作区以 feaf3f969 加未提交改动做隔离快照，核对 1,049 份编译器和运行时文件。已有旧 SDNN 对象使用 ValueRange&amp;，当前 Utility.h 声明按值传入 ValueRange。原样链接的库导入时缺两个 createDeviceCall 符号。单换 TritonSDNNToLLVM.cpp.o 即恢复，单换其余 48 个链接输入仍失败。完整对照如下。</p>
+<section><table>
+<thead>
+<tr>
+<th>SDNN 链接输入</th>
+<th>未解析符号</th>
+<th>两份 IR</th>
+<th>libtriton SHA-256 前 12 位</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>工作区残留对象</td>
+<td>2</td>
+<td>导入失败</td>
+<td>839022cdeecd</td>
+</tr>
+<tr>
+<td>只换目标对象</td>
+<td>0</td>
+<td>2/2 通过</td>
+<td>d6cd98bf4d14</td>
+</tr>
+<tr>
+<td>只换其余 48 个</td>
+<td>2</td>
+<td>导入失败</td>
+<td>5955178076fa</td>
+</tr>
+<tr>
+<td>换全部 49 个</td>
+<td>0</td>
+<td>2/2 通过</td>
+<td>71f29bf68ce5</td>
+</tr>
+</tbody>
+</table></section>
+<p>工作区指定依赖列用 python/setup_tools/utils/xpu.py 指定的 SDNN v0.3.6.9.1 和 Python 扩展 v0.3.6.9.2 的归档校验值，未使用兼容层。旧对象加转接列只用于诊断。官方列使用主干对应的 SDNN v0.3.6.9.2 和 Python 扩展 v0.3.6.9.5。各组沿用相同 P800 环境、XTDK 和运行包中的 liblaunch.a，设备位码按各源码生成。未替换已安装的库。</p>
+<section><table>
+<thead>
+<tr>
+<th>版本</th>
+<th>原生库</th>
+<th>compiler.py</th>
+<th>设备位码</th>
+<th>Git 树或快照</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>官方原版</td>
+<td>6d0c650dfcef</td>
+<td>cab688a727b5</td>
+<td>27987cdc8469</td>
+<td>735422a777d4</td>
+</tr>
+<tr>
+<td>F21</td>
+<td>30991c2aaf55</td>
+<td>566b05c2e631</td>
+<td>27987cdc8469</td>
+<td>972dcea72f12</td>
+</tr>
+<tr>
+<td>F22</td>
+<td>e2c3c394eb15</td>
+<td>cab688a727b5</td>
+<td>27987cdc8469</td>
+<td>332dca74dde0</td>
+</tr>
+<tr>
+<td>F24</td>
+<td>7192bbec0f16</td>
+<td>cab688a727b5</td>
+<td>27987cdc8469</td>
+<td>a13caa0c670d</td>
+</tr>
+<tr>
+<td>N01</td>
+<td>d2f7a9dc6d77</td>
+<td>cab688a727b5</td>
+<td>27987cdc8469</td>
+<td>57220d8e7a88</td>
+</tr>
+<tr>
+<td>U07</td>
+<td>6d0c650dfcef</td>
+<td>077814967dee</td>
+<td>27987cdc8469</td>
+<td>7310c02ffd77</td>
+</tr>
+<tr>
+<td>五项叠加</td>
+<td>cfced5490d73</td>
+<td>84c63dd90299</td>
+<td>27987cdc8469</td>
+<td>cb07e29fbeee</td>
+</tr>
+<tr>
+<td>旧对象加转接</td>
+<td>c2e6b8422dc2</td>
+<td>a554a63e53be</td>
+<td>cd2936b1a3b4</td>
+<td>8d707437e555</td>
+</tr>
+<tr>
+<td>工作区指定依赖</td>
+<td>71f29bf68ce5</td>
+<td>a554a63e53be</td>
+<td>cd2936b1a3b4</td>
+<td>8d707437e555</td>
+</tr>
+</tbody>
+</table></section>
+<p>按官方 XPU 工作流启用 XPU_EVENT_KL3_ENABLE。设备选优测试额外启用 _FLAGTREE_TEST_DEVICE_AUTOTUNE。单独跑工作流筛选的 7 项缓存测试，再按原目录结构和 conftest 在同一进程收集五个新增 Python 单测文件。N01 的 LLVM 测试独立执行。</p>
+<section><table>
+<thead>
+<tr>
+<th>版本</th>
+<th>函数选优</th>
+<th>缓存筛选</th>
+<th>五个新增测试文件合跑</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>官方原版</td>
+<td>9/9</td>
+<td>7/7</td>
+<td>未合跑</td>
+</tr>
+<tr>
+<td>五项叠加</td>
+<td>9/9</td>
+<td>7/7</td>
+<td>143/143</td>
+</tr>
+<tr>
+<td>工作区指定依赖</td>
+<td>9/9</td>
+<td>7/7</td>
+<td>141/143</td>
+</tr>
+</tbody>
+</table></section>
+<p>第一次拷贝测试目录时遗漏了主干的 python/flagtree/utils.py，三个版本各有 9 项在导入时失败。上表使用补齐原文件后的重跑，三版分别通过 9 项及 8 个子测试。第二次选优的外层调度日志只保留到等待设备，三份进程退出码、完整测试日志与输入指纹均已核验，见 runs/autotune。首轮失败留在 runs/workflow。</p>
+<p>143 项包括 F21 的 108 项编译和 24 项设备测试、F22 的 1 项、F24 的 9 项及 U07 的 1 项。另做的 CPU 输入对照与 N01 的独立测试单列。</p>
+<p>共 102 份独立运行回执和 24 份不依赖设备的 IR 对照，含已知失败、重复测量和反例，各项存在重叠。未执行完整 GitHub CI、Gems、Qwen 或整模评测。没有修改原 PR 或向外发送消息。</p>
+</main></body></html>

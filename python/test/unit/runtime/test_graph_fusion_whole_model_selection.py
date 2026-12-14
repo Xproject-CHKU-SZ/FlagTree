@@ -8,6 +8,30 @@ from triton.experimental.graph_fusion._whole_model_selection import (
 
 
 class SelectionTests(unittest.TestCase):
+    def test_no_preferred_route_retimes_every_candidate_on_mean_median_disagreement(self):
+        for budget, fresh, expected in [(0, 146., 'engine'), (1, 146., 'softmax'), (1, 300., 'engine')]:
+            times = dict(engine=[259.] * 24, softmax=[2390.] + [146.] * 11 + [fresh] * 12)
+            routes = {key: ModelRoute(lambda name=key: name) for key in times}
+            order = []
+            record = {}
+
+            def measure(call):
+                key = call()
+                order.append(key)
+                return [times[key].pop(0) for _ in range(3)]
+
+            selected = select_whole_model(routes, validation_inputs=[((), {})],
+                validate=lambda key, out, args, kwargs: self.assertEqual(key, out),
+                measure=measure, record=record, max_remeasurements=budget)
+            self.assertEqual(selected(), expected)
+            self.assertEqual(order, ['engine', 'softmax', 'softmax', 'engine'] * (2 + 2 * budget))
+            if budget:
+                old, = record['timing_attempts']
+                self.assertEqual(old['reason'], 'mean_median_disagreement')
+                self.assertEqual(old['candidates']['softmax']['raw_seconds'], [2390.] + [146.] * 11)
+                self.assertEqual(old['median_seconds']['softmax'], 146.)
+                self.assertEqual(record['candidates']['softmax']['raw_seconds'], [fresh] * 12)
+
     def test_layout_compile_rejection_preserves_parent_and_device_fault_propagates(self):
         from torch._dynamo.exc import Unsupported
         class Native:

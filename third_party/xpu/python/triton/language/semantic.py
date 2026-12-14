@@ -492,8 +492,13 @@ class TritonSemantic(Generic[TensorTy]):
             if opts.is_sdnn or getattr(opts, "resource_kind", None) == "sdnn":
                 work_ty = tl.float32 if input_sca_ty == tl.bfloat16 else input_sca_ty
                 negated = self.mul(self.cast(input, work_ty), self.scalar_constant(-1., work_ty), True)
-                return self.cast(negated, input_sca_ty)
-            return self.sub(self.scalar_constant(-0., input_sca_ty), input, True)
+                result = self.cast(negated, input_sca_ty)
+            else:
+                result = self.sub(self.scalar_constant(-0., input_sca_ty), input, True)
+            # A visible negation is a bit operation. Keep the distinction
+            # from user-authored multiply and subtraction through TTIR.
+            result.handle.set_attr("flagtree.unary_minus", self.builder.get_unit_attr())
+            return result
         _0 = self.tensor(self.builder.get_null_value(input_sca_ty.to_ir(self.builder)), input_sca_ty)
         return self.sub(_0, input, True)
 

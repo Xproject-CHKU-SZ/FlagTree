@@ -1,0 +1,277 @@
+--- a/python/triton/experimental/graph_fusion/_p800_model_schedule.py
++++ b/python/triton/experimental/graph_fusion/_p800_model_schedule.py
+@@ -283,13 +283,113 @@
+     return measured
+ 
+ 
++def _sum_over_tokens(node):
++    """Resolve static dim-1 aliases, retaining output dtype and keepdim."""
++    if not isinstance(node, torch.fx.Node):
++        return
++    native = torch.ops.aten.sum.dim_IntList
++    if ((node.op, node.target) not in (('call_method', 'sum'), ('call_function', torch.sum),
++                                      ('call_function', native))):
++        return
++    names = ('input' if node.target == torch.sum else 'self', 'dim', 'keepdim')
++    if (len(node.args) > len(names) or set(node.kwargs) - {*names, 'dtype'}
++            or set(node.kwargs).intersection(names[:len(node.args)])):
++        return
++    args = dict(zip(names, node.args), **node.kwargs)
++    dim = args.get('dim')
++    if isinstance(dim, (list, tuple)) and len(dim) == 1:
++        dim = dim[0]
++    source = args.get(names[0])
++    keep = args.get('keepdim', False)
++    dtype = args.get('dtype')
++    if (type(dim) is int and dim in (1, -2) and isinstance(source, torch.fx.Node)
++            and type(keep) is bool and dtype in (None, torch.float16, torch.float32, torch.bfloat16)):
++        return source, keep, dtype
++
++
++def preserve_masked_mean_sums(gm):
++    """Preserve both original sums when the KL3 fused schedule can mix rows.
++
++    Only isolate reductions. In particular keep the input, cast, multiply,
++    denominator floor and division in their original precision and order.
++    """
++    import operator
++    from ._model_inductor import _value
++    from ._operator_precision import _lower_direct, _native_schema
++
++    def call(n, methods, functions):
++        return isinstance(n, torch.fx.Node) and ((n.op == 'call_method' and n.target in methods)
++                or (n.op == 'call_function' and n.target in functions))
++
++    float_types = (torch.float16, torch.bfloat16, torch.float32)
++    aten = torch.ops.aten
++    records = []
++    for div in gm.graph.nodes:
++        if (not call(div, ('div', 'true_divide'), (operator.truediv, torch.div, torch.true_divide,
++                                                  torch.divide, aten.div.Tensor))
++                or len(div.args) != 2 or div.kwargs):
++            continue
++        top, bottom = div.args
++        if call(bottom, ('clamp', 'clamp_min'), (torch.clamp, torch.clamp_min, aten.clamp.default,
++                                                  aten.clamp_min.default)):
++            if not bottom.args or 'out' in bottom.kwargs:
++                continue
++            bottom = bottom.args[0]
++        num, den = _sum_over_tokens(top), _sum_over_tokens(bottom)
++        if not num or not den or top is bottom or num[1] != den[1]:
++            continue
++        product, cast = num[0], den[0]
++        if (not call(product, ('mul',), (torch.mul, torch.multiply, operator.mul, aten.mul.Tensor))
++                or len(product.args) != 2 or product.kwargs or cast not in product.args):
++            continue
++        if (not call(cast, ('to', 'float', 'half', 'bfloat16'), (aten._to_copy.default, aten.to.dtype))
++                or not cast.args):
++            continue
++        mask, value = _value(cast.args[0]), _value(product)
++        if (not isinstance(mask, torch.Tensor) or not isinstance(value, torch.Tensor)
++                or mask.device.type != 'cuda' or value.device != mask.device
++                or mask.ndim != 3 or value.ndim != 3 or value.dtype not in float_types
++                or mask.dtype not in (torch.bool, torch.int32, torch.int64)
++                or any(type(d) is not int or d <= 0 for d in (*mask.shape, *value.shape))
++                or mask.shape != value.shape or type(mask.stride(2)) is not int or mask.stride(2) != 0):
++            continue
++        size = mask.shape[1]
++        if size <= 64 and size & (size - 1) == 0:
++            continue
++        # The short rows can silently mix lanes. Long rows can fail in
++        # UnrollControl. Both need the same two native reduction boundaries.
++        converted = _value(cast)
++        dtype = getattr(converted, 'dtype', None)
++        if dtype is None:
++            dtype = {'float': torch.float32, 'half': torch.float16, 'bfloat16': torch.bfloat16}.get(cast.target)
++            if dtype is None:
++                dtype = cast.kwargs.get('dtype', cast.args[1] if len(cast.args) > 1 else None)
++        if dtype not in float_types:
++            continue
++        native = aten.sum.dim_IntList
++        opaque = _native_schema(native)
++        _lower_direct(opaque, native)
++        for reduction, (source, keep, dest) in ((top, num), (bottom, den)):
++            reduction.op, reduction.target = 'call_function', opaque
++            reduction.args = (source, [1], keep)
++            reduction.kwargs = {} if dest is None else {'dtype': dest}
++        records.append(dict(kind='fp32_masked_mean_native_sums' if value.dtype == dtype == torch.float32
++                            else 'mixed_masked_mean_native_sums', node=div.name, product=str(value.dtype),
++                            mask=str(dtype), result_dtypes=[str(num[2] or value.dtype), str(den[2] or dtype)],
++                            length=size))
++    if records:
++        gm.graph.lint()
++        gm.recompile()
++    return records
++
++
+ def expose_embedding_mask_floor(gm):
+     """Keep the verified FP32 masked-mean denominator inside the row reduction."""
+     import operator
+     from ._model_inductor import _value
+-    from ._operator_precision import _lower_direct, _minmax_call, _native_schema
+-
+-    records = []
++    from ._operator_precision import _minmax_call
++
++    records = preserve_masked_mean_sums(gm)
+     for node in gm.graph.nodes:
+         call = _minmax_call(node)
+         if call is None or call[0] != torch.ops.aten.clamp.default:
+@@ -312,26 +412,6 @@
+         mask = _value(cast.args[0])
+         if (not isinstance(mask, torch.Tensor) or mask.dtype != torch.int64 or mask.device.type != 'cuda'
+                 or mask.ndim != 3 or any(type(n) is not int for n in mask.shape)):
+-            continue
+-        if mask.shape[1] > 64 and mask.stride(2) == 0:
+-            # KL3 UnrollControl cannot narrow a hoisted non-splat in the
+-            # long, strided pair. Keep the two original dim-1 sums opaque.
+-            numerator = divide.args[0]
+-            if (not isinstance(numerator, torch.fx.Node) or numerator.op != 'call_function'
+-                    or numerator.target is not torch.sum or numerator.args[1:] != (1,) or numerator.kwargs):
+-                continue
+-            product = numerator.args[0]
+-            if (not isinstance(product, torch.fx.Node) or product.kwargs or cast not in product.args
+-                    or (product.op, product.target) not in (('call_function', operator.mul), ('call_method', 'mul'))
+-                    or getattr(_value(product), 'dtype', None) != torch.float32):
+-                continue
+-            native = torch.ops.aten.sum.dim_IntList
+-            opaque = _native_schema(native)
+-            _lower_direct(opaque, native)
+-            for reduction in (numerator, summed):
+-                reduction.op, reduction.target = 'call_function', opaque
+-                reduction.args = (reduction.args[0], [1], False)
+-            records.append(dict(kind='fp32_masked_mean_native_sums', node=node.name))
+             continue
+         if division != ('call_function', operator.truediv) or tuple(mask.shape) != (10, 54, 384):
+             continue
+--- a/python/triton/experimental/graph_fusion/_model_inductor.py
++++ b/python/triton/experimental/graph_fusion/_model_inductor.py
+@@ -805,6 +805,8 @@
+     lm_scope = nullcontext()
+     checked_embedding = False
+     if on_p800:
++        from ._p800_model_schedule import preserve_masked_mean_sums
++        preserve_masked_mean_sums(captured)
+         if fp16_lm_audit is not None:
+             # M58 is a distinct schedule of the same arithmetic graph. Never
+             # reuse the stock AOT wrapper for this temporary codegen policy.
+@@ -1826,6 +1828,9 @@
+             if on_p800 and linear_schedule == 'inductor' and precision_policy == 'fuse_fp32_internals':
+                 from ._p800_model_schedule import expose_embedding_mask_floor
+                 fp32_regions += expose_embedding_mask_floor(protected)
++            elif on_p800:
++                from ._p800_model_schedule import preserve_masked_mean_sums
++                fp32_regions += preserve_masked_mean_sums(protected)
+             precision = preserve_native_compute(protected)
+             exposed = []
+             if linear_schedule in ('inductor', 'grouped'):
+--- /dev/null
++++ b/python/test/unit/runtime/test_graph_fusion_masked_mean_precision.py
+@@ -0,0 +1,107 @@
++"""Preserve the two original ATen sums without changing operand precision."""
++import operator
++
++import pytest
++import torch
++from torch import fx
++from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
++
++from triton.experimental.graph_fusion._p800_model_schedule import preserve_masked_mean_sums
++
++
++def make_pair(dtype, weight, n, width, style, *, dense=False, op=operator.mul, axis=1, source=torch.int64):
++    graph = fx.Graph()
++    data, mask = graph.placeholder('data'), graph.placeholder('mask')
++    mode = FakeTensorMode()
++    shape = (2, n, width)
++
++    def fake(t, dt):
++        t.meta['val'] = FakeTensor(mode, torch.empty(shape, device='meta', dtype=dt), torch.device('cuda:0'))
++
++    fake(data, dtype)
++    base = torch.empty(shape if dense else (2, n, 1), device='meta', dtype=source)
++    mask.meta['val'] = FakeTensor(mode, base.expand(shape), torch.device('cuda:0'))
++    keep = style == 'aten'
++    if style == 'aten':
++        cast = graph.call_function(torch.ops.aten._to_copy.default, (mask,), {'dtype': weight})
++        product = graph.call_function(torch.ops.aten.mul.Tensor, (cast, data))
++        num = graph.call_function(torch.ops.aten.sum.dim_IntList, (product, [-2], keep), {'dtype': torch.float32})
++        den = graph.call_function(torch.ops.aten.sum.dim_IntList, (cast, [axis], keep))
++        floor = graph.call_function(torch.ops.aten.clamp_min.default, (den, 0.001))
++        out = graph.call_function(torch.ops.aten.div.Tensor, (num, floor))
++    elif style == 'method':
++        cast = graph.call_method({torch.float16: 'half', torch.bfloat16: 'bfloat16', torch.float32: 'float'}[weight], (mask,))
++        product = graph.call_method('mul', (data, cast))
++        num = graph.call_method('sum', (product,), {'dim': 1})
++        den = graph.call_function(torch.sum, (), {'input': cast, 'dim': axis, 'dtype': torch.float32})
++        floor = graph.call_method('clamp', (den,), {'min': 1e-9})
++        out = graph.call_method('div', (num, floor))
++    else:
++        cast = graph.call_method('to', (mask, weight))
++        product = graph.call_function(op, (data, cast))
++        num = graph.call_function(torch.sum, (product, 1))
++        den = graph.call_method('sum', (cast, axis))
++        floor = graph.call_function(torch.clamp, (den,), {'min': 0.001})
++        out = graph.call_function(operator.truediv, (num, floor))
++    fake(cast, weight)
++    fake(product, torch.promote_types(dtype, weight))
++    graph.output((out, num, den, product, floor))
++    return fx.GraphModule({}, graph), num, den
++
++
++@pytest.mark.parametrize('dtype,weight', [
++    (torch.float32, torch.float32), (torch.float16, torch.float16), (torch.bfloat16, torch.bfloat16),
++    (torch.float16, torch.float32), (torch.bfloat16, torch.float32), (torch.float16, torch.bfloat16),
++])
++@pytest.mark.parametrize('style', ['aten', 'method', 'function'])
++@pytest.mark.parametrize('n,width,source', [
++    (13, 384, torch.int64), (18, 47, torch.bool), (65, 129, torch.int32), (119, 384, torch.int64),
++    (128, 64, torch.bool), (151, 193, torch.int64), (513, 63, torch.int32),
++])
++def test_masked_mean_original_reductions(dtype, weight, style, n, width, source):
++    gm, num, den = make_pair(dtype, weight, n, width, style, source=source)
++    gen = torch.Generator().manual_seed(154)
++    x = torch.randn((2, width, n), generator=gen).transpose(1, 2).to(dtype)
++    mask = torch.randint(2, (2, n, 1), generator=gen).to(source)
++    mask[0].zero_()
++    mask = mask.expand_as(x)
++    expected = gm(x, mask)
++    report, = preserve_masked_mean_sums(gm)
++    assert report['length'] == n
++    assert num.target is den.target and 'precision_native_' in str(num.target)
++    assert not preserve_masked_mean_sums(gm)
++    actual = gm(x, mask)
++    assert len(actual) == len(expected)
++    for result, ref in zip(actual, expected):
++        assert result.dtype == ref.dtype and result.shape == ref.shape and result.stride() == ref.stride()
++        assert torch.equal(result.contiguous().view(torch.uint8), ref.contiguous().view(torch.uint8))
++
++
++@pytest.mark.parametrize('kwargs', [
++    dict(n=64), dict(n=1), dict(dense=True), dict(axis=0), dict(op=operator.add), dict(source=torch.float32)
++])
++def test_unrelated_reductions_are_unchanged(kwargs):
++    kwargs = dict(kwargs)
++    gm, _, _ = make_pair(torch.float16, torch.float32, kwargs.pop('n', 119), 384, 'function', **kwargs)
++    before = gm.code
++    assert not preserve_masked_mean_sums(gm)
++    assert gm.code == before
++
++
++@pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16, torch.float32])
++@pytest.mark.parametrize('n', [18, 119])
++def test_masked_mean_native_entry_uses_private_copy(dtype, n):
++    from unittest.mock import patch
++    from triton.experimental.graph_fusion._model_inductor import compile_native_inductor
++
++    gm, _, _ = make_pair(dtype, torch.float32, n, 384, 'method')
++    args = [torch.randn(2, n, 384).to(dtype), torch.randint(2, (2, n, 1)).expand(2, n, 384)]
++    before = gm.code
++    with patch('torch._inductor.compile_fx.compile_fx', side_effect=lambda gm, xs, **kwargs: gm) as compiler:
++        cpu = compile_native_inductor(gm, args, on_p800=False)
++        kl3 = compile_native_inductor(gm, args, on_p800=True)
++    assert compiler.call_count == 2
++    assert gm.code == before == cpu.code
++    assert len([v for v in kl3.graph.nodes if 'precision_native_' in str(v.target)]) == 2
++    for actual, expected in zip(kl3(*args), gm(*args)):
++        torch.testing.assert_close(actual, expected, atol=0, rtol=0, equal_nan=True)

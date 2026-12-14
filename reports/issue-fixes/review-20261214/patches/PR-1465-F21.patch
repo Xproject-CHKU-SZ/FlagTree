@@ -1,0 +1,917 @@
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+index 7406404c58160ffa5a120ba290bfc829aa0c6a68..c44d6b28cb26e227398804d3812067768eab1fd4 100644
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -462,6 +462,10 @@ class XPUBackend(BaseBackend):
+                 xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
+             else:
+                 xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, TTSDNN_F_MATMUL_FAST_MODE)
++            if opt.arch == 3:
++                # The prebuilt rank-1 split-pointer lowering drops modulo.
++                # Capture its address contract before that information is lost.
++                xpu.passes.ttsdnnir.add_capture_rank1_wrap_pass(pm)
+             xpu.passes.ttsdnnir.add_convert_triton_to_tritonsdnn_pass(pm, opt.arch, opt.load_tile_size)
+             passes.ttir.add_loop_aware_cse(pm)
+             xpu.passes.ttsdnnir.add_linalg_to_tritonsdnn_pass(pm, opt.arch)
+@@ -502,6 +506,10 @@ class XPUBackend(BaseBackend):
+                 xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
+             else:
+                 xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
++            if opt.arch == 3:
++                # Repair after fusion: earlier SDNN passes cannot consume the
++                # loop of DMA segments used to preserve all wrap boundaries.
++                xpu.passes.ttsdnnir.add_repair_rank1_wrap_pass(pm)
+             xpu.passes.ttsdnnir.add_tritonsdnn_loop_grid_pass(pm)
+             xpu.passes.ttsdnnir.add_tritonsdnn_hoist_loop_invariant_dma_pass(pm, opt.arch)
+             xpu.passes.ttsdnnir.add_tritonsdnn_pipeline_pass(pm, opt.arch)
+diff --git a/third_party/xpu/docs/rank1-wrap.md b/third_party/xpu/docs/rank1-wrap.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..f86ffdfde33cdbba0d1e31a6ceac24848736b36e
+--- /dev/null
++++ b/third_party/xpu/docs/rank1-wrap.md
+@@ -0,0 +1,85 @@
++# P800 SDNN rank-1 modulo loads
++
++The prebuilt `libTritonSharedForXPU.a` in `xpu-sdnn-objects v0.3.6.9.0`
++can lower a rank-1 load of `src[x % PERIOD]` to `src[x]`. This loses wrap
++boundaries even though the load mask is retained. For example, with
++`BLOCK=16`, `LENGTH=19`, and `PERIOD=17`, the second tile incorrectly reads
++indices `16, 17, 18` instead of `16, 0, 1`.
++
++The XPU compiler now captures the wrapped-load contract before
++`triton-to-linalg-experimental` and repairs its DMA after SDNN fusion, before
++LoopGrid. The repair emits a loop of contiguous DMA segments inside the same
++kernel. Each segment stops at the next modulo boundary; its destination is the
++next valid portion of the original local buffer. Fully masked tiles execute no
++DMA. The vendor objects are not modified.
++
++This repair is enabled for the P800 (`arch == 3`) SDNN path. It supports direct
++source arguments, rank-1 unit-stride `lane` or `program_id * BLOCK + lane`
++indices in i32, a positive constant period, and the prefix mask `x < LENGTH`
++with a constant nonnegative length. The pointer must have a single load user,
++and that load must be in the function's entry block. A captured load must remain
++uniquely associated with one DMA through fusion. Unsupported tensor modulo
++loads or ambiguous DMA provenance produce a compilation error instead of an
++incorrect result. Scalar modulo offsets and loads without tensor modulo keep
++their existing behavior. Other architectures and the Cluster path are unchanged.
++
++Rebuild the native XPU extension together with the Python backend: the two new
++pass bindings are required, not optional fallbacks for an older extension.
++
++## Standalone reproducer
++
++The minimal reproducer is included in
++`third_party/xpu/python/examples/repro_rank1_wrap.py`. Select one healthy, idle P800
++with both visibility variables set to the same physical device, then run:
++
++```bash
++export CUDA_VISIBLE_DEVICES=5 XPU_VISIBLE_DEVICES=5
++export TRITON_CACHE_DIR="$(mktemp -d)"
++python third_party/xpu/python/examples/repro_rank1_wrap.py --period 32 --output result32.json
++python third_party/xpu/python/examples/repro_rank1_wrap.py --period 17 --output result17.json
++python third_party/xpu/python/examples/repro_rank1_wrap.py --period 7 --output result7.json
++```
++
++Replace `5` with the available physical device. Output paths must not exist.
++With the affected unpatched lowering, the ordinary inputs have 0, 2, and 12
++mismatches for periods 32, 17, and 7 respectively. After repair, every result
++must have `gate_passed: true`, with the source and destination guards intact.
++The reproducer records correctness in JSON and exits with status 1 on failure.
++
++## Regression tests
++
++The compiler tests require an XPU build but do not initialize a device:
++
++```bash
++CUDA_VISIBLE_DEVICES= XPU_VISIBLE_DEVICES= python -m pytest -q \
++  third_party/xpu/python/test/unit/backends/test_rank1_wrap_lowering.py
++```
++
++These evaluate the addresses in the actual generated SSA against the original
++per-lane modulo expression, including an extra fully masked tile. They also
++check unsupported patterns, pass ordering, and unchanged contiguous/scalar
++modulo loads.
++
++Run the device tests on an idle, healthy P800 with both visibility variables
++selecting the same physical device:
++
++```bash
++python -m pytest -q -x third_party/xpu/python/test/unit/language/test_rank1_wrap.py
++```
++
++Device coverage includes the original periods 7/17/32, multiple wraps in one
++tile, short and exact tails, and period 4099 with blocks 512/1024. FP32, FP16,
++and BF16 outputs are checked bitwise for ordinary values, signed zeros,
++infinities, NaNs, subnormals, and one-hot data. The source and destination guard
++regions must remain unchanged. Physical source allocations are padded so that
++an old unwrapped read is detected numerically without a device allocation
++overrun. This padding is a test diagnostic, not the fix.
++
++## Vendor updates
++
++The repair assumes the prebuilt lowering's validated DMA structure. The
++architecture condition `arch == 3` does not detect the vendor package version.
++Revalidate changes to the vendor package, including its content digest: a new
++version may preserve modulo itself or emit a different DMA structure. Remove or
++disable this compensation when the original lowering is fixed. The version
++policy must be agreed before promoting this draft to a permanent backend fix.
+diff --git a/third_party/xpu/include/triton/Dialect/TritonXPU/Transforms/Passes.h b/third_party/xpu/include/triton/Dialect/TritonXPU/Transforms/Passes.h
+index db682304accc622e1ff78196a52143636f61cfd2..3ab6fefe6fccf833638848d4998a1cbda082e7c4 100644
+--- a/third_party/xpu/include/triton/Dialect/TritonXPU/Transforms/Passes.h
++++ b/third_party/xpu/include/triton/Dialect/TritonXPU/Transforms/Passes.h
+@@ -30,6 +30,10 @@ constexpr llvm::StringLiteral kBF16ToFP32VecOptOffAttrName =
+ std::unique_ptr<mlir::Pass> createTritonXPUMaterializeDeferredRawWithSources(
+     const llvm::StringMap<std::string> &sources);
+ 
++// P800 SDNN: preserve rank-1 wrapped loads across the prebuilt lowering.
++std::unique_ptr<mlir::Pass> createCaptureRank1WrapPass();
++std::unique_ptr<mlir::Pass> createRepairRank1WrapPass();
++
+ } // namespace xpu
+ } // namespace triton
+ } // namespace mlir
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
+index 2e2c13f285c151b57cf0a5185374a1642a8e1c4f..6bb7c421c5a3c38da0a46426638deabfacd9b929 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
+@@ -22,6 +22,7 @@ add_triton_library(TritonXPUTransforms
+   TileDecidePass.cpp
+   VectorizabilityAnalysisPass.cpp
+   Normalize.cpp
++  Rank1Wrap.cpp
+   Vectorize.cpp
+   MemoryAsync.cpp
+   UnrollControl.cpp
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Rank1Wrap.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Rank1Wrap.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..6ce74e9e0138eba3b5257c5a2d61d870cd36961d
+--- /dev/null
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Rank1Wrap.cpp
+@@ -0,0 +1,330 @@
++// Preserve P800 rank-1 modulo loads across the prebuilt TritonShared lowering.
++// That lowering drops the wrapped dimension and emits a contiguous DMA. Capture
++// the supported address contract before lowering, then split the DMA at wrap
++// boundaries after SDNN fusion and before LoopGrid. Do not move the repair
++// before fusion: the vendor fusion passes do not accept the resulting scf.for
++// region.
++#include "mlir/Dialect/Arith/IR/Arith.h"
++#include "mlir/Dialect/MemRef/IR/MemRef.h"
++#include "mlir/Dialect/SCF/IR/SCF.h"
++#include "mlir/Dialect/Utils/StaticValueUtils.h"
++#include "mlir/IR/BuiltinOps.h"
++#include "mlir/Pass/Pass.h"
++#include "llvm/ADT/SmallPtrSet.h"
++#include "llvm/ADT/SmallSet.h"
++#include <limits>
++#include <map>
++
++using namespace mlir;
++
++namespace {
++constexpr StringLiteral specsAttr = "flagtree.rank1_wrap_specs";
++constexpr StringLiteral tagPrefix = "flagtree.rank1.wrap.";
++constexpr int64_t maxIndex = std::numeric_limits<int32_t>::max();
++
++bool named(Operation *op, StringRef name) {
++  return op && op->getName().getStringRef() == name;
++}
++
++bool containsRemainder(Value value, llvm::SmallPtrSetImpl<Operation *> &seen) {
++  Operation *op = value.getDefiningOp();
++  if (!op || !seen.insert(op).second)
++    return false;
++  // Scalar remainders (for example a wrapped program id) already survive as
++  // ordinary scalar offsets. Only tensor remainders become split pointers.
++  if ((named(op, "arith.remsi") || named(op, "arith.remui")) &&
++      isa<RankedTensorType>(value.getType()))
++    return true;
++  return llvm::any_of(op->getOperands(), [&](Value operand) {
++    return containsRemainder(operand, seen);
++  });
++}
++
++bool isTileBase(Value value, int64_t width) {
++  Operation *op = value.getDefiningOp();
++  if (!named(op, "arith.muli"))
++    return false;
++  for (int i = 0; i < 2; ++i) {
++    Operation *pid = op->getOperand(i).getDefiningOp();
++    Operation *constant = op->getOperand(1 - i).getDefiningOp();
++    auto attr = constant ? constant->getAttrOfType<IntegerAttr>("value")
++                         : IntegerAttr();
++    if (named(pid, "tt.get_program_id") && attr && attr.getInt() == width)
++      return true;
++  }
++  return false;
++}
++
++bool isRamp(Value value, int64_t width) {
++  Operation *op = value.getDefiningOp();
++  if (named(op, "tt.make_range")) {
++    auto start = op->getAttrOfType<IntegerAttr>("start");
++    auto end = op->getAttrOfType<IntegerAttr>("end");
++    return start && end && start.getInt() == 0 && end.getInt() == width;
++  }
++  if (!named(op, "arith.addi"))
++    return false;
++  for (int i = 0; i < 2; ++i) {
++    Operation *range = op->getOperand(i).getDefiningOp();
++    Operation *splat = op->getOperand(1 - i).getDefiningOp();
++    if (named(range, "tt.make_range") && named(splat, "tt.splat") &&
++        isTileBase(splat->getOperand(0), width) &&
++        isRamp(op->getOperand(i), width))
++      return true;
++  }
++  return false;
++}
++
++struct CaptureRank1Wrap
++    : PassWrapper<CaptureRank1Wrap, OperationPass<ModuleOp>> {
++  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CaptureRank1Wrap)
++  StringRef getArgument() const final { return "tritonxpu-capture-rank1-wrap"; }
++
++  void runOnOperation() final {
++    ModuleOp module = getOperation();
++    if (module->hasAttr(specsAttr)) {
++      module.emitError("rank-1 wrap capture already applied");
++      return signalPassFailure();
++    }
++    SmallVector<Attribute> specs;
++    bool failed = false;
++    module.walk([&](Operation *load) {
++      if (!named(load, "tt.load"))
++        return;
++      Value ptr = load->getOperand(0);
++      auto type = dyn_cast<RankedTensorType>(ptr.getType());
++      if (!type || type.getRank() != 1)
++        return;
++      llvm::SmallPtrSet<Operation *, 32> seen;
++      if (!containsRemainder(ptr, seen))
++        return;
++
++      auto reject = [&]() {
++        load->emitError("unsupported P800 SDNN rank-1 modulo load: expected "
++                        "a direct argument plus (pid * BLOCK + lane) % PERIOD "
++                        "with positive constant PERIOD and x < LENGTH mask");
++        failed = true;
++      };
++      int64_t width = type.getDimSize(0);
++      // Nested control flow, reused pointers, arbitrary strides, dynamic
++      // periods and non-prefix masks need a different lowering. Fail rather
++      // than silently letting the vendor path discard their modulo.
++      if (!named(load->getParentOp(), "tt.func") || width <= 0 ||
++          width > maxIndex || !ptr.hasOneUse())
++        return reject();
++      Operation *add = ptr.getDefiningOp();
++      if (!named(add, "tt.addptr"))
++        return reject();
++      Operation *base = add->getOperand(0).getDefiningOp();
++      Operation *rem = add->getOperand(1).getDefiningOp();
++      if (!named(base, "tt.splat") || !named(rem, "arith.remsi"))
++        return reject();
++      auto arg = dyn_cast<BlockArgument>(base->getOperand(0));
++      Operation *constant = rem->getOperand(1).getDefiningOp();
++      auto values = constant
++                        ? constant->getAttrOfType<DenseIntElementsAttr>("value")
++                        : DenseIntElementsAttr();
++      if (!arg || arg.getOwner() != load->getBlock() || !values ||
++          !values.isSplat() || !isRamp(rem->getOperand(0), width))
++        return reject();
++      auto rampType = dyn_cast<RankedTensorType>(rem->getOperand(0).getType());
++      if (!rampType || !rampType.getElementType().isInteger(32))
++        return reject();
++      int64_t period = values.getSplatValue<APInt>().getSExtValue();
++      if (period <= 0 || period > maxIndex || load->getNumOperands() < 2)
++        return reject();
++      Operation *mask = load->getOperand(1).getDefiningOp();
++      if (!named(mask, "arith.cmpi") ||
++          mask->getOperand(0) != rem->getOperand(0))
++        return reject();
++      auto predicate =
++          mask->getAttrOfType<arith::CmpIPredicateAttr>("predicate");
++      Operation *limitOp = mask->getOperand(1).getDefiningOp();
++      auto limit = limitOp
++                       ? limitOp->getAttrOfType<DenseIntElementsAttr>("value")
++                       : DenseIntElementsAttr();
++      if (!predicate || predicate.getValue() != arith::CmpIPredicate::slt ||
++          !limit || !limit.isSplat())
++        return reject();
++      int64_t length = limit.getSplatValue<APInt>().getSExtValue();
++      if (length < 0 || length > maxIndex - width)
++        return reject();
++
++      Builder builder(module.getContext());
++      int64_t id = specs.size();
++      auto tag = builder.getStringAttr(tagPrefix.str() + std::to_string(id));
++      Location loc = NameLoc::get(tag, load->getLoc());
++      load->setLoc(loc);
++      add->setLoc(loc);
++      rem->setLoc(loc);
++      specs.push_back(builder.getDictionaryAttr(
++          {builder.getNamedAttr("id", builder.getI64IntegerAttr(id)),
++           builder.getNamedAttr("period", builder.getI64IntegerAttr(period)),
++           builder.getNamedAttr(
++               "arg", builder.getI64IntegerAttr(arg.getArgNumber()))}));
++    });
++    if (failed)
++      return signalPassFailure();
++    module->setAttr(specsAttr, ArrayAttr::get(module.getContext(), specs));
++  }
++};
++
++// Fusion may combine locations. Never pick an arbitrary source if two wrapped
++// loads have become one operation: the repair must still identify one DMA.
++void collectTags(Location loc, llvm::SmallSet<int64_t, 4> &tags) {
++  if (auto name = dyn_cast<NameLoc>(loc)) {
++    StringRef text = name.getName().getValue();
++    int64_t id;
++    if (text.consume_front(tagPrefix) && !text.getAsInteger(10, id))
++      tags.insert(id);
++    collectTags(name.getChildLoc(), tags);
++  } else if (auto fused = dyn_cast<FusedLoc>(loc)) {
++    for (Location child : fused.getLocations())
++      collectTags(child, tags);
++  } else if (auto call = dyn_cast<CallSiteLoc>(loc)) {
++    collectTags(call.getCallee(), tags);
++    collectTags(call.getCaller(), tags);
++  }
++}
++
++struct RepairRank1Wrap : PassWrapper<RepairRank1Wrap, OperationPass<ModuleOp>> {
++  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(RepairRank1Wrap)
++  StringRef getArgument() const final { return "tritonxpu-repair-rank1-wrap"; }
++  void getDependentDialects(DialectRegistry &registry) const final {
++    registry
++        .insert<arith::ArithDialect, memref::MemRefDialect, scf::SCFDialect>();
++  }
++
++  void runOnOperation() final {
++    ModuleOp module = getOperation();
++    auto specs = module->getAttrOfType<ArrayAttr>(specsAttr);
++    if (!specs) {
++      module.emitError("missing rank-1 wrap capture");
++      return signalPassFailure();
++    }
++    std::map<int64_t, SmallVector<Operation *>> found;
++    bool ambiguous = false;
++    module.walk([&](Operation *op) {
++      if (!named(op, "sdnn.dma"))
++        return;
++      llvm::SmallSet<int64_t, 4> tags;
++      collectTags(op->getLoc(), tags);
++      if (tags.size() > 1) {
++        op->emitError("ambiguous rank-1 wrap DMA provenance");
++        ambiguous = true;
++      }
++      for (int64_t id : tags)
++        found[id].push_back(op);
++    });
++    if (ambiguous)
++      return signalPassFailure();
++    for (Attribute attr : specs) {
++      auto spec = cast<DictionaryAttr>(attr);
++      int64_t id = cast<IntegerAttr>(spec.get("id")).getInt();
++      if (found[id].size() != 1) {
++        module.emitError("rank-1 wrap requires exactly one DMA for load ")
++            << id;
++        return signalPassFailure();
++      }
++    }
++    for (Attribute attr : specs) {
++      auto spec = cast<DictionaryAttr>(attr);
++      int64_t id = cast<IntegerAttr>(spec.get("id")).getInt();
++      int64_t period = cast<IntegerAttr>(spec.get("period")).getInt();
++      Operation *dma = found[id][0];
++      if (dma->getNumOperands() != 2 || dma->getNumResults() != 0) {
++        dma->emitError("unexpected rank-1 wrap DMA arity");
++        return signalPassFailure();
++      }
++      auto castOp = dma->getOperand(0).getDefiningOp<memref::CastOp>();
++      auto src = castOp ? castOp.getSource().getDefiningOp<memref::SubViewOp>()
++                        : memref::SubViewOp();
++      auto view =
++          src ? src.getSource().getDefiningOp<memref::ReinterpretCastOp>()
++              : memref::ReinterpretCastOp();
++      auto dst = dma->getOperand(1).getDefiningOp<memref::SubViewOp>();
++      auto arg =
++          view ? dyn_cast<BlockArgument>(view.getSource()) : BlockArgument();
++      if (!view || !dst || src.getType().getRank() != 1 ||
++          dst.getType().getRank() != 1 || !arg ||
++          arg.getArgNumber() != cast<IntegerAttr>(spec.get("arg")).getInt() ||
++          src.getMixedSizes() != dst.getMixedSizes() ||
++          !isConstantIntValue(src.getMixedOffsets()[0], 0) ||
++          !isConstantIntValue(src.getMixedStrides()[0], 1) ||
++          !isConstantIntValue(view.getMixedStrides()[0], 1)) {
++        dma->emitError("unexpected rank-1 wrap DMA views; refusing repair");
++        return signalPassFailure();
++      }
++
++      OpBuilder builder(dma);
++      Location loc = dma->getLoc();
++      auto materialize = [&](OpFoldResult value) {
++        return getValueOrCreateConstantIndexOp(builder, loc, value);
++      };
++      Value offset = materialize(view.getMixedOffsets()[0]);
++      Value count = materialize(src.getMixedSizes()[0]);
++      Value zero = builder.create<arith::ConstantIndexOp>(loc, 0);
++      Value one = builder.create<arith::ConstantIndexOp>(loc, 1);
++      Value modulus = builder.create<arith::ConstantIndexOp>(loc, period);
++      Value start = builder.create<arith::RemSIOp>(loc, offset, modulus);
++      Value sum = builder.create<arith::AddIOp>(loc, start, count);
++      Value pad = builder.create<arith::ConstantIndexOp>(loc, period - 1);
++      Value numerator = builder.create<arith::AddIOp>(loc, sum, pad);
++      Value segments = builder.create<arith::DivSIOp>(loc, numerator, modulus);
++      Value active = builder.create<arith::CmpIOp>(
++          loc, arith::CmpIPredicate::sgt, count, zero);
++      Value upper =
++          builder.create<arith::SelectOp>(loc, active, segments, zero);
++      // Each iteration copies min(remaining lanes, lanes until the next wrap).
++      // A fully masked tile executes no DMA, including when offset % period !=
++      // 0.
++      auto loop =
++          builder.create<scf::ForOp>(loc, zero, upper, one, ValueRange{zero});
++      builder.setInsertionPointToStart(loop.getBody());
++      Value pos = loop.getRegionIterArgs()[0];
++      Value absolute = builder.create<arith::AddIOp>(loc, offset, pos);
++      Value wrapped = builder.create<arith::RemSIOp>(loc, absolute, modulus);
++      Value tillWrap = builder.create<arith::SubIOp>(loc, modulus, wrapped);
++      Value remaining = builder.create<arith::SubIOp>(loc, count, pos);
++      Value length = builder.create<arith::MinUIOp>(loc, remaining, tillWrap);
++      auto oldType = cast<MemRefType>(castOp.getType());
++      auto layout = StridedLayoutAttr::get(module.getContext(),
++                                           ShapedType::kDynamic, {1});
++      auto type =
++          MemRefType::get({ShapedType::kDynamic}, oldType.getElementType(),
++                          layout, oldType.getMemorySpace());
++      auto source = builder.create<memref::ReinterpretCastOp>(
++          loc, type, view.getSource(), OpFoldResult(wrapped),
++          ArrayRef<OpFoldResult>{length},
++          ArrayRef<OpFoldResult>{builder.getIndexAttr(1)});
++      auto dynamicSource = builder.create<memref::CastOp>(loc, oldType, source);
++      auto dest = builder.create<memref::SubViewOp>(
++          loc, dst.getResult(), ArrayRef<OpFoldResult>{pos},
++          ArrayRef<OpFoldResult>{length},
++          ArrayRef<OpFoldResult>{builder.getIndexAttr(1)});
++      Operation *copy = dma->clone();
++      copy->setOperands({dynamicSource.getResult(), dest.getResult()});
++      builder.insert(copy);
++      Value next = builder.create<arith::AddIOp>(loc, pos, length);
++      builder.create<scf::YieldOp>(loc, next);
++      dma->erase();
++      if (castOp->use_empty())
++        castOp->erase();
++      if (src->use_empty())
++        src->erase();
++      if (view->use_empty())
++        view->erase();
++    }
++    module->removeAttr(specsAttr);
++  }
++};
++} // namespace
++
++namespace mlir::triton::xpu {
++std::unique_ptr<Pass> createCaptureRank1WrapPass() {
++  return std::make_unique<CaptureRank1Wrap>();
++}
++std::unique_ptr<Pass> createRepairRank1WrapPass() {
++  return std::make_unique<RepairRank1Wrap>();
++}
++} // namespace mlir::triton::xpu
+diff --git a/third_party/xpu/python/examples/repro_rank1_wrap.py b/third_party/xpu/python/examples/repro_rank1_wrap.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..65bf74d8e3410d510c99c344684202a568552488
+--- /dev/null
++++ b/third_party/xpu/python/examples/repro_rank1_wrap.py
+@@ -0,0 +1,52 @@
++"""P800 SDNN modulo reproduction; exit 1 on incorrect output."""
++import argparse
++import hashlib
++import json
++import os
++from pathlib import Path
++
++import torch
++import triton
++import triton.language as tl
++from triton._C import libtriton
++
++
++@triton.jit
++def wrapped_copy(src, dst, PERIOD: tl.constexpr, LENGTH: tl.constexpr, BLOCK: tl.constexpr):
++    x = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    value = tl.load(src + x % PERIOD, x < LENGTH)
++    tl.store(dst + x, value, x < LENGTH)
++
++
++parser = argparse.ArgumentParser(description=__doc__)
++parser.add_argument("--period", type=int, choices=[7, 17, 32], required=True)
++parser.add_argument("--output", type=Path, required=True)
++args = parser.parse_args()
++mask = os.environ.get("CUDA_VISIBLE_DEVICES", "")
++assert mask.isdigit() and os.environ.get("XPU_VISIBLE_DEVICES") == mask, "Select one idle P800 with both masks"
++assert not args.output.exists(), "Output already exists"
++torch.cuda.set_device(0)
++assert torch.cuda.device_count() == 1
++
++# Padding detects an unwrapped read without exceeding the physical allocation.
++host = -1000 - torch.arange(64, dtype=torch.float32)
++host[:args.period] = 100 + torch.arange(args.period)
++src = host.to("cuda")
++dst = torch.full((64, ), -777.0, device="cuda")
++kernel = wrapped_copy[(2, )](src[:args.period], dst[:19], PERIOD=args.period, LENGTH=19, BLOCK=16, is_sdnn=True)
++torch.cuda.synchronize()
++actual, expected = dst.cpu(), host[torch.arange(19) % args.period]
++bad = (actual[:19].view(torch.int32) != expected.view(torch.int32)).nonzero().flatten().tolist()
++source_ok = torch.equal(src.cpu().view(torch.int32), host.view(torch.int32))
++guard_ok = bool(torch.all(actual[19:] == -777))
++check = dict(mismatch_count=len(bad), mismatch_indices=bad, source_unchanged=source_ok, guard_unchanged=guard_ok,
++             passed=not bad and source_ok and guard_ok, actual_values=actual[:19].tolist(),
++             expected_values=expected.tolist())
++result = dict(period=args.period, length=19, block=16, physical_gpu=int(mask), checks=[check],
++              gate_passed=check["passed"],
++              core_sha256=hashlib.sha256(Path(libtriton.__file__).read_bytes()).hexdigest(),
++              xpubin_sha256=hashlib.sha256(kernel.asm["xpubin"]).hexdigest())
++with args.output.open("x") as output:
++    json.dump(result, output, indent=2)
++print(json.dumps(result, indent=2))
++raise SystemExit(0 if result["gate_passed"] else 1)
+diff --git a/third_party/xpu/python/test/unit/backends/test_rank1_wrap_lowering.py b/third_party/xpu/python/test/unit/backends/test_rank1_wrap_lowering.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..02eda0c315cceb2ed1c6e4c1dab122b2d5edb712
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_rank1_wrap_lowering.py
+@@ -0,0 +1,270 @@
++"""CPU regressions for the P800 SDNN wrapped-load lowering.
++
++These execute the native passes without a device. Hardware tests are in
++language/test_rank1_wrap.py. No files from a local experiment are required.
++"""
++import re
++
++import pytest
++
++triton = pytest.importorskip("triton")
++tl = triton.language
++
++lib = pytest.importorskip("triton._C.libtriton")
++pytestmark = pytest.mark.skipif(not hasattr(lib, "xpu"), reason="XPU build required")
++
++
++@triton.jit
++def _wrapped_load(src, dst, PERIOD: tl.constexpr, LENGTH: tl.constexpr, BLOCK: tl.constexpr):
++    x = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    value = tl.load(src + x % PERIOD, x < LENGTH)
++    tl.store(dst + x, value, x < LENGTH)
++
++
++@pytest.mark.parametrize("period", [7, 17, 32])
++def test_backend_pipeline_compiles_wrapped_load(tmp_path, monkeypatch, period):
++    from triton.backends.compiler import GPUTarget
++    from triton.compiler.compiler import ASTSource
++    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "cache"))
++    monkeypatch.setenv("TRITON_REPRODUCER_PATH", str(tmp_path / "pipeline"))
++    kernel = triton.compile(
++        ASTSource(_wrapped_load, {"src": "*fp32", "dst": "*fp32"},
++                  constexprs={"PERIOD": period, "LENGTH": 19, "BLOCK": 16}), target=GPUTarget("cuda", 3, 1),
++        options={"is_sdnn": True})
++    assert kernel.metadata.is_sdnn and kernel.asm["xpubin"]
++    text = (tmp_path / "pipeline.make_ttxir.repro.mlir").read_text()
++    capture = text.index("tritonxpu-capture-rank1-wrap")
++    vendor = text.index("triton-to-linalg-experimental")
++    repair = text.index("tritonxpu-repair-rank1-wrap")
++    loop_grid = text.index("tritonsdnn-loop-grid")
++    assert capture < vendor < repair < loop_grid
++
++
++def module_text(period=7, length=19, block=16):
++    return f"""module {{
++  tt.func public @copy(%arg0: !tt.ptr<f32>, %arg1: !tt.ptr<f32>) {{
++    %period = arith.constant dense<{period}> : tensor<{block}xi32>
++    %length = arith.constant dense<{length}> : tensor<{block}xi32>
++    %block = arith.constant {block} : i32
++    %pid = tt.get_program_id x : i32
++    %base = arith.muli %pid, %block : i32
++    %lane = tt.make_range {{end = {block} : i32, start = 0 : i32}} : tensor<{block}xi32>
++    %bases = tt.splat %base : i32 -> tensor<{block}xi32>
++    %x = arith.addi %bases, %lane : tensor<{block}xi32>
++    %mask = arith.cmpi slt, %x, %length : tensor<{block}xi32>
++    %index = arith.remsi %x, %period : tensor<{block}xi32>
++    %src = tt.splat %arg0 : !tt.ptr<f32> -> tensor<{block}x!tt.ptr<f32>>
++    %ptr = tt.addptr %src, %index : tensor<{block}x!tt.ptr<f32>>, tensor<{block}xi32>
++    %value = tt.load %ptr, %mask : tensor<{block}x!tt.ptr<f32>>
++    %dst = tt.splat %arg1 : !tt.ptr<f32> -> tensor<{block}x!tt.ptr<f32>>
++    %out = tt.addptr %dst, %x : tensor<{block}x!tt.ptr<f32>>, tensor<{block}xi32>
++    tt.store %out, %value, %mask : tensor<{block}x!tt.ptr<f32>>
++    tt.return
++  }}
++}}
++"""
++
++
++def parse(tmp_path, text):
++    path = tmp_path / "input.mlir"
++    path.write_text(text)
++    ctx = lib.ir.context()
++    lib.ir.load_dialects(ctx)
++    lib.xpu.load_dialects(ctx)
++    return ctx, lib.ir.parse_mlir_module(str(path), ctx)
++
++
++def run(ctx, mod, *steps):
++    pm = lib.ir.pass_manager(ctx)
++    for add, args in steps:
++        add(pm, *args)
++    pm.run(mod, "test")
++
++
++def dump(ctx, mod, monkeypatch, tmp_path, name):
++    # Reproducers work even in builds that conceal str(module).
++    stem = tmp_path / name
++    monkeypatch.setenv("TRITON_REPRODUCER_PATH", str(stem))
++    run(ctx, mod)
++    return (tmp_path / f"{name}.test.repro.mlir").read_text().split("{-#", 1)[0]
++
++
++def through_repair():
++    x = lib.xpu.passes.ttsdnnir
++    return [
++        (x.add_capture_rank1_wrap_pass, ()),
++        (x.add_convert_triton_to_tritonsdnn_pass, (3, 131072)),
++        (lib.passes.ttir.add_loop_aware_cse, ()),
++        (x.add_linalg_to_tritonsdnn_pass, (3, )),
++        (lib.passes.ttir.add_loop_aware_cse, ()),
++        (x.add_tritonsdnn_legalize_pass, (3, )),
++        (x.add_tritonsdnn_merge_extern_ew_pass, ()),
++        (x.add_tritonsdnn_combine_before_pass, (3, )),
++        (x.add_tritonsdnn_resolve_layout_conflict_pass, ()),
++        (x.add_tritonsdnn_hoist_ds_pass, ()),
++        (x.add_tritonsdnn_transpose_mma_pass, ()),
++        (x.add_tritonsdnn_transpose_ew_pass, ()),
++        (x.add_tritonsdnn_combine_before_pass, (3, )),
++        (x.add_tritonsdnn_wrap_fallback_pass, ()),
++        (x.add_tritonsdnn_eliminate_mma_acc_zero_pass, (3, )),
++        (x.add_tritonsdnn_optimize_rc_layout_pass, (3, )),
++        (x.add_tritonsdnn_dsa_copy_pass, ()),
++        (x.add_tritonsdnn_bufferize_pass, (3, )),
++        (x.add_tritonsdnn_mx_scale_layout_pass, ()),
++        (x.add_tritonsdnn_fuse_relu_activation_pass, (3, )),
++        (x.add_tritonsdnn_ew_act_table_pass, (None, )),
++        (x.add_repair_rank1_wrap_pass, ()),
++    ]
++
++
++class AddressEvaluator:
++    """Evaluate the emitted SSA, rejecting operations outside this fixture.
++
++    The oracle is the original per-lane modulo expression, not the repair's
++    segment formula. GPU tests independently check the actual copied bits.
++    """
++
++    ssa = r"%[A-Za-z0-9_]+"
++
++    def __init__(self, definitions, pid, values=None):
++        self.definitions = definitions
++        self.pid = pid
++        self.values = dict(values or {})
++
++    def value(self, name):
++        if re.fullmatch(r"-?\d+", name):
++            return int(name)
++        if name in self.values:
++            return self.values[name]
++        op = self.definitions[name]
++        if match := re.fullmatch(r"arith.constant (-?\d+) : (?:index|i32)", op):
++            return int(match[1])
++        if op == "tt.get_program_id x : i32":
++            return self.pid
++        if match := re.fullmatch(rf"arith.index_cast ({self.ssa}) : i32 to index", op):
++            return self.value(match[1])
++        if match := re.fullmatch(rf"arith.(\w+) ({self.ssa}), ({self.ssa}) : (?:index|i32)", op):
++            import operator
++            a, b = self.value(match[2]), self.value(match[3])
++            operations = {
++                "addi": operator.add, "subi": operator.sub, "muli": operator.mul, "minsi": min, "maxsi": max, "minui":
++                min, "divsi": operator.floordiv, "remsi": operator.mod
++            }
++            assert match[1] in operations, op
++            if match[1] in ("divsi", "remsi", "minui"):
++                assert a >= 0 and b >= (1 if match[1] != "minui" else 0)
++            return operations[match[1]](a, b)
++        if match := re.fullmatch(rf"arith.cmpi sgt, ({self.ssa}), ({self.ssa}) : index", op):
++            return self.value(match[1]) > self.value(match[2])
++        if match := re.fullmatch(rf"arith.select ({self.ssa}), ({self.ssa}), ({self.ssa}) : index", op):
++            return self.value(match[2] if self.value(match[1]) else match[3])
++        raise AssertionError(f"Unhandled scalar expression: {op}")
++
++    def view(self, name):
++        op = self.definitions[name]
++        if match := re.match(
++                r"memref.reinterpret_cast (%arg\d+) to offset: \[([^]]+)\], "
++                r"sizes: \[([^]]+)\], strides: \[([^]]+)\] : ", op):
++            return match[1], *(self.value(match[i]) for i in (2, 3, 4))
++        if match := re.match(rf"memref.subview ({self.ssa})\[([^]]+)\] \[([^]]+)\] \[([^]]+)\] : ", op):
++            root, base, extent, stride = self.view(match[1])
++            offset, count, step = (self.value(match[i]) for i in (2, 3, 4))
++            assert offset >= 0 and count >= 0 and offset + count <= extent
++            return root, base + offset * stride, count, stride * step
++        if match := re.match(rf"memref.cast ({self.ssa}) : ", op):
++            return self.view(match[1])
++        if match := re.match(r"memref.alloc\(\).* : memref<(\d+)xf32>$", op):
++            return name, 0, int(match[1]), 1
++        raise AssertionError(f"Unhandled view: {op}")
++
++
++def assert_addresses(text, period, length, block):
++    ssa = AddressEvaluator.ssa
++    lines = text.splitlines()
++    starts = [i for i, line in enumerate(lines) if " = scf.for " in line]
++    assert len(starts) == 1
++    i = starts[0]
++    loop = re.fullmatch(
++        rf"\s*({ssa}) = scf.for ({ssa}) = ({ssa}) to ({ssa}) step ({ssa}) "
++        rf"iter_args\(({ssa}) = ({ssa})\) -> \(index\) \{{", lines[i])
++    assert loop
++    j = next(j for j in range(i + 1, len(lines)) if lines[j].strip() == "}")
++    body = lines[i + 1:j]
++    definitions = dict(re.findall(rf"^\s*({ssa}) = (.+)$", "\n".join(lines[:i] + body), re.M))
++    copies = re.findall(rf"^\s*sdnn.dma in ({ssa}), ({ssa})", "\n".join(body), re.M)
++    assert len(copies) == 1
++    yielded = re.fullmatch(rf"\s*scf.yield ({ssa}) : index", body[-1])
++    assert yielded
++    for pid in range((length + block - 1) // block + 1):
++        evaluator = AddressEvaluator(definitions, pid)
++        lo, hi, step = (evaluator.value(loop[k]) for k in (3, 4, 5))
++        assert lo == 0 and step == 1 and 0 <= hi <= block + 1
++        pos = evaluator.value(loop[7])
++        actual = {}
++        for iteration in range(lo, hi, step):
++            inner = AddressEvaluator(definitions, pid, {loop[2]: iteration, loop[6]: pos})
++            src = inner.view(copies[0][0])
++            dst = inner.view(copies[0][1])
++            assert src[0] == "%arg0" and dst[0].startswith("%alloc")
++            assert src[3] == dst[3] == 1 and src[2] == dst[2] > 0
++            for lane in range(src[2]):
++                assert dst[1] + lane not in actual
++                assert 0 <= src[1] + lane < period
++                actual[dst[1] + lane] = src[1] + lane
++            pos = inner.value(yielded[1])
++        valid = max(0, min(block, length - pid * block))
++        assert actual == {lane: (pid * block + lane) % period for lane in range(valid)}
++
++
++@pytest.mark.parametrize("period", [2, 7, 17, 31, 32, 4099])
++@pytest.mark.parametrize("block", [16, 512, 1024])
++@pytest.mark.parametrize("tail", [-15, -1, 0, 1, 21])
++def test_wrapped_dma_addresses(tmp_path, monkeypatch, period, block, tail):
++    length = block + tail
++    ctx, mod = parse(tmp_path, module_text(period, length, block))
++    run(ctx, mod, *through_repair())
++    text = dump(ctx, mod, monkeypatch, tmp_path, "repaired")
++    assert_addresses(text, period, length, block)
++
++
++@pytest.mark.parametrize("change", [
++    lambda t: t.replace("dense<7>", "dense<0>"),
++    lambda t: t.replace("dense<7>", "dense<-7>"),
++    lambda t: t.replace("arith.remsi", "arith.remui"),
++    lambda t: t.replace("cmpi slt", "cmpi sle"),
++    lambda t: t.replace("arith.constant 16 : i32", "arith.constant 32 : i32"),
++    lambda t: t.replace("dense<19>", "dense<-1>"),
++    lambda t: t.replace("dense<19>", "dense<2147483647>"),
++    lambda t: t.replace("end = 16 : i32, start = 0", "end = 17 : i32, start = 1"),
++    lambda t: t.replace("%ptr, %mask", "%ptr"),
++    lambda t: t.replace("    %dst =", "    %extra = tt.load %ptr, %mask : tensor<16x!tt.ptr<f32>>\n    %dst ="),
++])
++def test_unsupported_modulo_is_rejected(tmp_path, capfd, change):
++    ctx, mod = parse(tmp_path, change(module_text()))
++    with pytest.raises(RuntimeError):
++        run(ctx, mod, (lib.xpu.passes.ttsdnnir.add_capture_rank1_wrap_pass, ()))
++    assert "unsupported P800 SDNN rank-1 modulo load" in capfd.readouterr().err
++
++
++@pytest.mark.parametrize("sequence", ["repair", "capture,capture", "capture,repair"])
++def test_invalid_pass_order(tmp_path, capfd, sequence):
++    ctx, mod = parse(tmp_path, module_text())
++    x = lib.xpu.passes.ttsdnnir
++    methods = {"capture": x.add_capture_rank1_wrap_pass, "repair": x.add_repair_rank1_wrap_pass}
++    with pytest.raises(RuntimeError):
++        for name in sequence.split(","):
++            run(ctx, mod, (methods[name], ()))
++    assert "rank-1 wrap" in capfd.readouterr().err
++
++
++@pytest.mark.parametrize("scalar_modulo", [False, True])
++def test_contiguous_load_unchanged(tmp_path, monkeypatch, scalar_modulo):
++    text = module_text().replace("tt.addptr %src, %index", "tt.addptr %src, %x")
++    if scalar_modulo:
++        text = text.replace("    %base =", "    %wrapped_pid = arith.remsi %pid, %block : i32\n    %base =")
++        text = text.replace("arith.muli %pid, %block", "arith.muli %wrapped_pid, %block")
++    ctx, mod = parse(tmp_path, text)
++    before = dump(ctx, mod, monkeypatch, tmp_path, "before")
++    x = lib.xpu.passes.ttsdnnir
++    run(ctx, mod, (x.add_capture_rank1_wrap_pass, ()), (x.add_repair_rank1_wrap_pass, ()))
++    assert dump(ctx, mod, monkeypatch, tmp_path, "after") == before
+diff --git a/third_party/xpu/python/test/unit/language/test_rank1_wrap.py b/third_party/xpu/python/test/unit/language/test_rank1_wrap.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..dab659620897cb9a4daf971db15f392fb829261d
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_rank1_wrap.py
+@@ -0,0 +1,79 @@
++"""P800 device regressions: exact modulo-load bits and allocation guards."""
++import json
++
++import pytest
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def wrapped_copy(src, dst, PERIOD: tl.constexpr, LENGTH: tl.constexpr, BLOCK: tl.constexpr):
++    x = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    mask = x < LENGTH
++    value = tl.load(src + x % PERIOD, mask)
++    tl.store(dst + x, value, mask)
++
++
++@pytest.fixture(scope="module")
++def p800():
++    import torch
++    if not torch.cuda.is_available():
++        pytest.skip("P800 device required")
++    from triton.backends import backends
++    from triton.runtime import driver
++    xpu = backends.get("xpu")
++    target = driver.active.get_current_target()
++    # torch_xmlir may report the generic name "GPU" for a real P800. Identify
++    # the XPU driver and its hardware model instead of that display string.
++    if xpu is None or not isinstance(driver.active, xpu.driver) or target.arch != 3:
++        pytest.skip("P800 device required")
++    return torch
++
++
++CASES = [(7, 19, 16), (17, 19, 16), (32, 19, 16), (7, 16, 16), (17, 1, 16), (2, 37, 16), (4099, 5125, 512),
++         (4099, 5125, 1024)]
++
++
++@pytest.mark.parametrize("period,length,block", CASES)
++@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
++def test_wrapped_copy_bits_and_guards(p800, tmp_path, period, length, block, dtype):
++    torch = p800
++    dtype = getattr(torch, dtype)
++    integer = torch.int32 if dtype == torch.float32 else torch.int16
++    # Retain enough physical storage even for the old, incorrect unwrapped load.
++    # Reading beyond the logical source must fail the assertion, not harm a GPU.
++    grid = triton.cdiv(length, block) + 1
++    host = torch.full((max(period, grid * block) + 64, ), -1000, dtype=dtype)
++    special = {
++        torch.float32: [0, -2147483648, 2139095040, -8388608, 2143289344, 1, -2147483647, 8388607],
++        torch.float16: [0, -32768, 31744, -1024, 32256, 1, -32767, 1023],
++        torch.bfloat16: [0, -32768, 32640, -128, 32704, 1, -32767, 127],
++    }
++    checks = []
++    for kind in ("ordinary", "special", "one_hot"):
++        if kind == "ordinary":
++            host[:period] = (100 + torch.arange(period) % 31).to(dtype)
++        elif kind == "special":
++            bits = special[dtype]
++            host[:period] = torch.tensor((bits * ((period + len(bits) - 1) // len(bits)))[:period],
++                                         dtype=integer).view(dtype)
++        else:
++            host[:period] = 0
++            host[0] = 1
++        src = host.to("cuda")
++        dst = torch.full((grid * block + 64, ), -777, dtype=dtype, device="cuda")
++        kernel = wrapped_copy[(grid, )](src[:period], dst[:length], PERIOD=period, LENGTH=length, BLOCK=block,
++                                        is_sdnn=True)
++        torch.cuda.synchronize()
++        actual = dst.cpu()
++        expected = host[torch.arange(length) % period]
++        bad = (actual[:length].view(integer) != expected.view(integer)).nonzero().flatten().tolist()
++        source_ok = torch.equal(src.cpu().view(integer), host.view(integer))
++        guard_ok = bool(torch.all(actual[length:] == -777))
++        checks.append(dict(kind=kind, mismatch_indices=bad, source_unchanged=source_ok, guard_unchanged=guard_ok))
++        (tmp_path / "result.json").write_text(
++            json.dumps(
++                dict(period=period, length=length, block=block, dtype=str(dtype), checks=checks,
++                     is_sdnn=kernel.metadata.is_sdnn), indent=2))
++        assert kernel.metadata.is_sdnn
++        assert not bad and source_ok and guard_ok
+diff --git a/third_party/xpu/triton_xpu.cc b/third_party/xpu/triton_xpu.cc
+index c0820c85ed34a572f2c15fe86e460ad47bfc3970..262aa5712e39c279e395933c4e7c345344b5e321 100644
+--- a/third_party/xpu/triton_xpu.cc
++++ b/third_party/xpu/triton_xpu.cc
+@@ -517,6 +517,13 @@ void init_triton_xpu(py::module &&m) {
+   init_triton_xpu_passes_transform(passes.def_submodule("ttxpuir"));
+   init_triton_sdnn_passes_conversion(passes.def_submodule("ttsdnnir"));
+   init_triton_sdnn_passes_transform(passes.def_submodule("ttsdnnir"));
++  auto sdnn = passes.def_submodule("ttsdnnir");
++  sdnn.def("add_capture_rank1_wrap_pass", [](mlir::PassManager &pm) {
++    pm.addPass(mlir::triton::xpu::createCaptureRank1WrapPass());
++  });
++  sdnn.def("add_repair_rank1_wrap_pass", [](mlir::PassManager &pm) {
++    pm.addPass(mlir::triton::xpu::createRepairRank1WrapPass());
++  });
+   init_llvm_xpu_passes_transform(passes.def_submodule("llvmxpuir"));
+   init_triton_xpu_llvm(m.def_submodule("llvm"));
+ 

@@ -6,7 +6,6 @@ Surrounding operators execute through the model's original vendor calls.
 """
 import copy
 import hashlib
-import operator
 from pathlib import Path
 
 import torch
@@ -27,6 +26,7 @@ def _p800_model(model):
 
 
 def _quickgelu_graph(module):
+    from ._patterns import _quickgelu
     if (module.training or module._parameters or module._buffers or module._modules
             or 'forward' in vars(module)
             or any(getattr(module, key) for key in
@@ -37,14 +37,8 @@ def _quickgelu_graph(module):
     if len(nodes) != 5:
         return None
     x, scale, sigmoid, product, output = nodes
-    def mul(node):
-        return node.op == 'call_function' and node.target in (operator.mul, torch.mul) and not node.kwargs
-    if (x.op != 'placeholder' or not mul(scale) or len(scale.args) != 2
-            or not any(scale.args[i] is x and type(scale.args[1-i]) in (int, float)
-                       and scale.args[1-i] == 1.702 for i in (0, 1))
-            or sigmoid.op != 'call_function' or sigmoid.target is not torch.sigmoid
-            or sigmoid.args != (scale,) or sigmoid.kwargs or not mul(product)
-            or product.args not in ((x, sigmoid), (sigmoid, x))
+    match = _quickgelu(product)
+    if (x.op != 'placeholder' or match is None or match.nodes != (scale, sigmoid, product) or match.inputs != (x,)
             or output.op != 'output' or output.args != (product,)):
         return None
     return graph

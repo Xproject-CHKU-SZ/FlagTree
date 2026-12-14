@@ -76,7 +76,7 @@ def compile(model, example_inputs=None, *, tolerance=None, environment_key=None,
     records = [] if audit is None else audit
     backend = core.autotune_resource_backend(
         tolerance=tolerance, environment_key=environment_key or 'f06-p800/' + __version__,
-        single_kernel=single_kernel, audit=records)
+        single_kernel=single_kernel, audit=records, native_cpu=True, dynamic=kwargs.get('dynamic', False))
     result = core.compile(model, example_inputs, backend=backend, **kwargs)
     result._f06_audit = records
     return result

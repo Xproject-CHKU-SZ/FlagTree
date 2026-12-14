@@ -1,0 +1,36 @@
+{
+  "lead": "5 份移植补丁的专项用例逐项通过，叠加后 Python 测试 143/143。当前工作区用指定依赖重编后 141/143，SiLU 有实质错值，另有一项取模读取的拒绝预期不符。",
+  "reduction": "27.3%",
+  "topics": {
+    "F21": {
+      "result": "原版在周期 7、17、32 分别错 12、2、0 个值。单项与五项组合均归零，均通过编译 108/108、设备 24/24，三个公开示例都通过。",
+      "scope": "候选要求读取带 x < LENGTH 前缀掩码。工作区允许本次无掩码样例，19 个输出及保护区正确，原 PR 要求拒绝的 1 项测试失败。",
+      "next": "在 #1465 保留主干的类型转换顺序。接受无掩码写法的扩展和对应测试单独审。",
+      "english": "For periods 7, 17 and 32 the baseline produced 12, 2 and 0 mismatches. Both patched builds had zero mismatches, passed 108 lowering tests and 24 device tests, and passed the three public examples. The submitted scope requires an explicit x < LENGTH mask. The local extension for unmasked loads is separate."
+    },
+    "F22": {
+      "result": "官方原版的原始 IR 和缩减 IR 都通过输入校验，随后在共享内存分配触发 resizeSplat。单项和五项组合的两份输出 IR 均通过校验。",
+      "scope": "在没有设备和 PyTorch 的独立进程中复现。其余四个单项版本对这两份 IR 仍失败，仅验证分配阶段。",
+      "next": "优先审 #1641 的元素类型判断。保留两份 IR 和按版本区分的复现记录。",
+      "english": "The original and reduced IR both verified before the allocation pass and hit resizeSplat on the baseline. The element-type guard fixed both inputs in the isolated patch and the combined build. Running the pass alone reproduced the difference without PyTorch or an accelerator. This is a compiler-stage check."
+    },
+    "F24": {
+      "result": "官方原版 1/9。单项和五项组合的 KL3 cluster 测试均为 9/9，覆盖 1024、2048、4096、8192 四个块大小。",
+      "scope": "SDNN 的 x × a + 1 在 a 为 2、3 时仍有 128/512、108/512 个值偏离最近偶数舍入，均与截断结果一致。",
+      "next": "按 #1643 审核两处冲突处理，保留主干的尾项索引和行窗口步长。SDNN 另跟踪。",
+      "english": "The baseline passed one of nine KL3 cluster tests. The updated patch and the five-patch combination each passed all nine tests covering conversion and stores. SDNN arithmetic is separate. On x * a + 1, 128 and 108 of 512 values differed from round-to-nearest-even for a = 2 and 3 respectively."
+    },
+    "N01": {
+      "result": "Add + Softmax 图回放中位数从 186.79 降至 135.83 µs，降幅 27.3%。五项组合为 136.40 µs。单项同轮 eager 为 77.31 µs。提取指令 1,138 → 242。",
+      "scope": "每版 3 轮各 31 个样本，各轮 5 项正确性检查通过。默认 LLVM 22 opt 不识别 xpu3，XTDK LLVM 19.1.7 配套构建和 FileCheck 通过。",
+      "next": "随 #1646 提供匹配的 XTDK 插件构建命令。保留与 eager 的差距，避免把图回放写成普通 JIT 调用。",
+      "english": "Fused Add + Softmax fell from 186.79 to 135.83 microseconds per graph-replayed invocation. The combined build took 136.40 microseconds. The paired eager time was 77.31 microseconds. Each median uses 93 samples. Extraction instructions fell from 1,138 to 242. All five numerical checks passed. The generic LLVM 22 opt rejected the xpu3 triple. The separate plugin check passed using matching XTDK LLVM 19.1.7 tools."
+    },
+    "U07": {
+      "result": "主干缺少 tt.silu。单项和五项组合的 65,536 个 [−3,3] 样本无超差，最大绝对误差 1.54e-05。只叠加 U39 的取负改动后，32,390 项超差。",
+      "scope": "取负从减法改为乘 −1 后，专用 SiLU 表变成上限为 0 的指数表。tl.sigmoid、乘 sigmoid、QuickGELU 在五项组合仍缺 tt.sigmoid，±40 最大绝对误差 0.00272。",
+      "next": "保留 #1652 的 tt.silu 范围，另按 U39 跟踪乘负一的模式识别与零符号，合入前跑组合回归。",
+      "english": "The recognized x / (1 + exp(-x)) pattern passed on all 65,536 FP32 inputs in [-3, 3]. Adding the separate local change that lowers unary negation to multiplication by -1 prevented SiLU pattern matching and yielded 32,390 out-of-tolerance results. The standalone patch covers tt.silu. The tt.sigmoid pattern and wider intervals require separate validation."
+    }
+  }
+}

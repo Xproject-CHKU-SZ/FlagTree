@@ -1,0 +1,280 @@
+--- a/python/triton/experimental/graph_fusion/_model_inductor.py
++++ b/python/triton/experimental/graph_fusion/_model_inductor.py
+@@ -744,13 +744,14 @@
+         for name, fn in valid.items():
+             canonical.setdefault(id(fn), name)
+         distinct = {name: valid[name] for name in canonical.values()}
++        timer = {'synchronous': True} if self.record.get('cpu_only') else {}
+         if writes:
+             samples = list(args)
+             def reset(_):
+                 samples[:] = private_args()
+-            measured = paired_end_to_end(distinct, samples, count=32, warmup=5, seed=719, before_call=reset)
++            measured = paired_end_to_end(distinct, samples, count=32, warmup=5, seed=719, before_call=reset, **timer)
+         else:
+-            measured = paired_end_to_end(distinct, args, count=32, warmup=5, seed=719)
++            measured = paired_end_to_end(distinct, args, count=32, warmup=5, seed=719, **timer)
+         timing = {name: measured[canonical[id(fn)]] for name, fn in valid.items()}
+         self.record['timing_aliases'] = {name: canonical[id(fn)] for name, fn in valid.items()
+                                          if name != canonical[id(fn)]}
+@@ -846,6 +847,23 @@
+             from ._p800_wrapper_launch import whole_graph_compiler
+             compile_fx = whole_graph_compiler(compile_fx)
+         return compile_fx(captured, examples, **options)
++
++
++def _cpu_only_graph(graph, examples):
++    """Dispatch on the captured tensors even if an accelerator is visible."""
++    tensors = [x for x in examples if isinstance(x, torch.Tensor)]
++    if not tensors or any(t.device.type != 'cpu' for t in tensors):
++        return False
++    if any(t.device.type != 'cpu' for t in (*graph.parameters(), *graph.buffers())):
++        return False
++    for node in graph.graph.nodes:
++        device = node.kwargs.get('device')
++        if device is not None and (not isinstance(device, (str, torch.device)) or torch.device(device).type != 'cpu'):
++            return False
++        value = node.meta.get('example_value', node.meta.get('val'))
++        if isinstance(value, torch.Tensor) and value.device.type != 'cpu':
++            return False
++    return True
+ 
+ 
+ def native_inductor_backend(*, audit, environment_key, dynamic=False, discover_fp16_islands=False, vendor_fp16_linear=False,
+@@ -1576,6 +1594,17 @@
+         raise ValueError('Expected a nonempty set of candidates for FP32 reference selection')
+ 
+     def backend(gm, example_inputs, *, retry_record=None, attention_retry_audit=None):
++        cpu_only = _cpu_only_graph(gm, example_inputs)
++        if (cpu_only and requested is None and resource_policy == 'auto' and precision_policy == 'fp32_reference'
++                and _cost_graph_observer is None and _execution_plans is None and _prepare_tuned_graph is None
++                and retry_record is None):
++            # A declared low-precision output or an internal rounding point can
++            # require the FP32 oracle even on a synchronous host.
++            from ._explicit_rounding import explicit_narrowings
++            low_inputs = any(isinstance(t, torch.Tensor) and t.dtype in (torch.float16, torch.bfloat16)
++                             for t in example_inputs)
++            if not tolerance or (not low_inputs and not any(explicit_narrowings(gm))):
++                return native_inductor_backend(audit=audit, environment_key=environment_key)(gm, example_inputs)
+         from torch._inductor.compile_fx import compile_fx
+         from torch._inductor.lowering import make_fallback
+         # XPU's embedding bounds assertion currently has no __assert_fail device
+@@ -2063,6 +2092,8 @@
+                       regions=[], rejected=[], candidate_regions={
+                           'original': [], 'inductor': linear, 'inductor_f06': linear + patterns},
+                       graph_code=optimized.code, vendor_norm_fallbacks=vendor_norms)
++        if cpu_only:
++            record['cpu_only'] = True
+         if writes:
+             record['calibration_writable_inputs'] = writes
+         record['graph_cleanup'] = {}
+--- a/python/triton/experimental/graph_fusion/_resource_autotune.py
++++ b/python/triton/experimental/graph_fusion/_resource_autotune.py
+@@ -617,19 +617,25 @@
+     return fn, decision
+ 
+ 
+-def autotune_resource_backend(*, tolerance, environment_key, single_kernel=None, split_reductions=False, split_gelu=False, audit=None):
++def autotune_resource_backend(*, tolerance, environment_key, single_kernel=None, split_reductions=False, split_gelu=False,
++                              audit=None, native_cpu=False, dynamic=False):
+     """torch.compile backend: native guards, first ordinary-call calibration."""
+-    from torch._inductor.compile_fx import compile_fx
+     from ._resource_codegen import baidu_target
++    from ._model_inductor import _cpu_only_graph, native_inductor_backend
+ 
+     # Only cold calls use this thread-local handshake. A warmed graph is a
+     # single direct call to the committed plan. Concurrent callers never see
+     # the calibration thread's candidate.
+     calibration = threading.local()
+ 
+-    def backend(gm, example_inputs):
+-        if baidu_target() is None:
+-            return compile_fx(gm, example_inputs)
++    def backend(gm, example_inputs, *, mode=None, options=None):
++        # Explicit Inductor options belong to the stock backend. Its wrapper
++        # validates the options and keeps the caller's dynamic-shape setting.
++        if (mode not in (None, 'default') or options or
++                (native_cpu and _cpu_only_graph(gm, example_inputs)) or baidu_target() is None):
++            native = native_inductor_backend(audit=audit if audit is not None else [],
++                                             environment_key=environment_key, dynamic=dynamic)
++            return native(gm, example_inputs, mode=mode, options=options)
+         from ._p800_fp32_region import normalized
+         source = gm
+         gm = normalized(gm, example_inputs)
+--- a/packaging/f06/src/f06/__init__.py
++++ b/packaging/f06/src/f06/__init__.py
+@@ -76,7 +76,7 @@
+     records = [] if audit is None else audit
+     backend = core.autotune_resource_backend(
+         tolerance=tolerance, environment_key=environment_key or 'f06-p800/' + __version__,
+-        single_kernel=single_kernel, audit=records)
++        single_kernel=single_kernel, audit=records, native_cpu=True, dynamic=kwargs.get('dynamic', False))
+     result = core.compile(model, example_inputs, backend=backend, **kwargs)
+     result._f06_audit = records
+     return result
+--- a/python/test/unit/runtime/test_graph_fusion_model_inductor.py
++++ b/python/test/unit/runtime/test_graph_fusion_model_inductor.py
+@@ -274,6 +274,26 @@
+                 self.assertTrue(stock.called)
+                 expected = torch._TorchCompileInductorWrapper(kwargs.get('mode'), kwargs.get('options'), False).config
+                 self.assertEqual(stock.call_args_list[0].kwargs, {'config_patches': expected} if expected else {})
++
++    def test_cpu_graph_without_device_timing(self):
++        from unittest.mock import patch
++        from triton.experimental.graph_fusion._model_inductor import inductor_backend, _cpu_only_graph
++        from triton.experimental.graph_fusion._resource_autotune import autotune_resource_backend
++
++        graph = fx.symbolic_trace(lambda x: (x + x, x.float(), x >= 0))
++        for dtype in (torch.float16, torch.bfloat16, torch.float32):
++            x = torch.arange(-5, 5).to(dtype)
++            self.assertTrue(_cpu_only_graph(graph, [x]))
++            self.assertFalse(_cpu_only_graph(graph, [x, torch.empty(1, device='meta')]))
++            self.assertFalse(_cpu_only_graph(fx.symbolic_trace(lambda y: y.to(device='meta')), [x]))
++            for build, extra in ((inductor_backend, {}), (autotune_resource_backend, {'native_cpu': True})):
++                records = []
++                lower = build(tolerance={}, environment_key='cpu', audit=records, **extra)
++                with patch('torch._inductor.compile_fx.compile_fx', side_effect=lambda g, xs: g.forward), \
++                        patch('torch.cuda.synchronize', side_effect=AssertionError), \
++                        patch('triton.experimental.graph_fusion._resource_codegen.baidu_target', side_effect=AssertionError):
++                    torch.testing.assert_close(lower(graph, [x])(x), graph(x))
++                self.assertEqual([(r['route'], r['state']) for r in records], [('inductor_cpu', 'compiled')])
+ 
+     def test_native_no_replay_on_mutated_module_state(self):
+         from unittest.mock import patch
+--- a/python/triton/experimental/graph_fusion/_resource_benchmark.py
++++ b/python/triton/experimental/graph_fusion/_resource_benchmark.py
+@@ -295,7 +295,7 @@
+     return samples
+ 
+ 
+-def paired_end_to_end(functions, inputs, *, count=128, seed=6103, warmup=24, before_call=None):
++def paired_end_to_end(functions, inputs, *, count=128, seed=6103, warmup=24, before_call=None, synchronous=False):
+     """Ordinary-call wall latency; randomized forward/reverse pairs.
+ 
+     Output release and completion synchronization are included; pre-sync and
+@@ -309,7 +309,8 @@
+             if before_call is not None:
+                 before_call(name)
+             fn(*inputs)
+-    torch.cuda.synchronize()
++    if not synchronous:
++        torch.cuda.synchronize()
+     result = {name: [] for name in functions}
+     names = list(functions)
+     rng = random.Random(seed)
+@@ -320,10 +321,12 @@
+             for name in direction:
+                 if before_call is not None:
+                     before_call(name)
+-                torch.cuda.synchronize()
++                if not synchronous:
++                    torch.cuda.synchronize()
+                 start = time.perf_counter_ns()
+                 functions[name](*inputs)
+-                torch.cuda.synchronize()
++                if not synchronous:
++                    torch.cuda.synchronize()
+                 result[name].append((time.perf_counter_ns() - start) / 1000)
+     return result
+ 
+--- a/python/test/unit/runtime/test_graph_fusion_fp16_island_selection.py
++++ b/python/test/unit/runtime/test_graph_fusion_fp16_island_selection.py
+@@ -151,9 +151,8 @@
+     x = torch.full((2, 8), 2048, dtype=torch.float16)
+     model = Model().eval()
+     log = []
+-    # CPU kernels are synchronous; the P800 benchmark timer calls this hook.
+-    # Dynamo, native Inductor, candidate compilation, and validation all run.
+-    with torch.no_grad(), patch.object(torch.cuda, 'synchronize', lambda: None):
++    # Synchronous CPU selection must keep the FP32 oracle and avoid CUDA.
++    with torch.no_grad(), patch.object(torch.cuda, 'synchronize', side_effect=AssertionError):
+         run = compile_model(model, tolerance=EXACT, audit=log, fullgraph=True, vendor_capture=False)
+         result = run(x)
+         assert model(x).count_nonzero().item() == 0
+--- a/python/triton/experimental/graph_fusion/_model.py
++++ b/python/triton/experimental/graph_fusion/_model.py
+@@ -262,7 +262,7 @@
+                   audit=None, fullgraph=False, dynamic=False, vendor_capture=True, frozen=False,
+                   precision_policy='fp32_reference', precision_options=None,
+                   resource_policy='auto', graph_choice=None,
+-                  _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None):
++                  _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None, _native_only=False):
+     """Capture an inference model and select a route for each FX graph.
+ 
+     frozen=True allows a private module structure for inference-only Python
+@@ -313,12 +313,21 @@
+             forward.__code__.replace(), forward.__globals__, forward.__name__,
+             forward.__defaults__, forward.__closure__)
+         model = ResourceCapture(model).eval()
+-    compiled = torch.compile(model, backend=inductor_backend(tolerance=tolerance,
+-        environment_key=environment_key, audit=records, precision_policy=precision_policy,
+-        precision_options=precision_options, resource_policy=resource_policy, graph_choice=graph_choice,
+-        _cost_graph_observer=_cost_graph_observer, _capture_cost_graph=_capture_cost_graph,
+-        _execution_plans=_execution_plans),
+-        fullgraph=fullgraph, dynamic=dynamic)
++    if _native_only:
++        # A route offered without a validator must not start a second search
++        # when it encounters its first accelerator graph.
++        if (tolerance or precision_policy != 'fp32_reference' or precision_options or resource_policy != 'auto'
++                or graph_choice is not None or _cost_graph_observer is not None or _capture_cost_graph
++                or _execution_plans is not None):
++            raise ValueError('A single native route cannot override a validation or scheduling policy')
++        from ._model_inductor import native_inductor_backend
++        backend = native_inductor_backend(audit=records, environment_key=environment_key, dynamic=dynamic)
++    else:
++        backend = inductor_backend(tolerance=tolerance, environment_key=environment_key, audit=records,
++            precision_policy=precision_policy, precision_options=precision_options, resource_policy=resource_policy,
++            graph_choice=graph_choice, _cost_graph_observer=_cost_graph_observer, _capture_cost_graph=_capture_cost_graph,
++            _execution_plans=_execution_plans)
++    compiled = torch.compile(model, backend=backend, fullgraph=fullgraph, dynamic=dynamic)
+     compiled._f06_audit = records
+     compiled._f06_capture = capture
+     return compiled
+--- a/python/triton/experimental/graph_fusion/_model_pipeline.py
++++ b/python/triton/experimental/graph_fusion/_model_pipeline.py
+@@ -146,6 +146,8 @@
+         tensor_model = FinalOutputCast(tensor_model).eval()
+     result = _CompiledPipeline(prepare, compile_model(tensor_model, fullgraph=True, **kwargs), source_precision)
+     result._f06_execution_plans = kwargs.get('_execution_plans')
++    if kwargs.get('_native_only'):
++        return result
+     if kwargs.get('resource_policy','auto') == 'auto':
+         def resource_variants():
+             import torch
+--- a/python/triton/experimental/graph_fusion/_model_candidates.py
++++ b/python/triton/experimental/graph_fusion/_model_candidates.py
+@@ -306,7 +306,7 @@
+                 raise ValueError('Candidate parameters must be frozen')
+             audit = []
+             call = compile_pipeline(model, prepare=prepare, output_template=output_template,
+-                                    tolerance=tolerance, audit=audit)
++                                    tolerance={}, audit=audit, _native_only=True)
+             record.update(state='captured_candidates', capture_source='original_dtype',
+                           candidate_policy='inductor_native', implementations={'inductor_native': dict(audit=audit)})
+             return {'inductor_native': ModelRoute(call)}
+--- a/python/test/unit/runtime/test_graph_fusion_captured_candidates.py
++++ b/python/test/unit/runtime/test_graph_fusion_captured_candidates.py
+@@ -20,6 +20,23 @@
+         self.assertIs(compile.call_args.args[0], model)
+         self.assertNotIn('precision_options', compile.call_args.kwargs)
+         self.assertEqual(record['candidate_policy'], 'inductor_native')
++        self.assertTrue(compile.call_args.kwargs['_native_only'])
++
++    def test_unvalidated_route_cannot_start_an_inner_resource_search(self):
++        model = torch.nn.Identity().eval()
++        x = torch.ones(4, dtype=torch.float16)
++        scope = 'triton.experimental.graph_fusion._model_inductor.'
++        with torch.no_grad(), patch(scope + 'inductor_backend', side_effect=AssertionError), \
++                patch(scope + 'native_inductor_backend', return_value=lambda gm, xs: gm.forward) as builder:
++            routes = model_candidate_routes(
++                model, prepare=lambda y: ((y,), {}), output_template=x, validation_inputs=[((x,), {})],
++                validate=None, record={}, tolerance=None)
++            call = routes['inductor_native'].call
++            builder.assert_called_once()
++            self.assertEqual(call._f06_resource_variants(), {})
++            self.assertEqual(call._f06_gemm_variants(), {})
++            self.assertEqual(call._f06_buffer_variants(), {})
++            torch.testing.assert_close(call(x), x)
+ 
+     def test_validated_and_explicit_calls_still_reach_precision_search(self):
+         for dtype in (torch.float16, torch.bfloat16, torch.float32):

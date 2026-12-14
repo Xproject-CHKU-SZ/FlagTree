@@ -223,6 +223,20 @@ def select_whole_model(routes, *, validation_inputs, validate, measure,
         winner = min(means, key=means.get)
         comparison = preferred
         parent = record['resource_variants'].get(winner, {}).get('parent')
+        # A single long sample can hide a faster complete path even when
+        # there is no preferred baseline. Keep the arithmetic-mean contract
+        # and all samples. Use the median only to request a fresh full block.
+        if comparison not in valid and parent not in valid and attempt < max_remeasurements and len(valid) > 1:
+            medians = {name: statistics.median(item['raw_seconds'])
+                       for name, item in record['candidates'].items()}
+            if medians[winner] > min(medians.values()):
+                record.setdefault('timing_attempts', []).append(dict(
+                    attempt=attempt, reason='mean_median_disagreement', candidates=record['candidates'],
+                    mean_seconds=means, median_seconds=medians))
+                record['candidates'] = {
+                    name: dict(validated_examples=item['validated_examples'], raw_seconds=[], round_means=[])
+                    for name, item in record['candidates'].items()}
+                continue
         if parent in valid and (comparison not in valid or means[parent] < means[comparison]):
             # A resource change must improve its complete baseline stably,
             # including when original-dtype eager failed the FP32 contract.

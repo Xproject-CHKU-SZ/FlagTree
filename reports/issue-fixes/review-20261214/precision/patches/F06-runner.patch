@@ -1,0 +1,78 @@
+--- a/segmented_execution.py
++++ b/segmented_execution.py
+@@ -324,11 +324,13 @@
+     return run
+ 
+ 
+-def _native_backend(audit, environment_key, capture, *, discover_fp16_islands=False,
++def _native_backend(audit, environment_key, capture, *, discover_fp16_islands=False, fp16_lm=False,
+                     vendor_fp16_linear=False, vendor_fp16_gelu=False, vendor_fp16_norm=False, vendor_fp16_softmax=False, engine_schedule=False):
+     from triton.experimental.graph_fusion._model_inductor import native_inductor_backend
+ 
+     options = {'discover_fp16_islands': True} if discover_fp16_islands else {}
++    if fp16_lm:
++        options['fp16_lm'] = True
+     if vendor_fp16_linear:
+         options['vendor_fp16_linear'] = True
+     if vendor_fp16_gelu:
+@@ -402,6 +404,13 @@
+     vendor_norm = policy == 'inductor_p800_vendor_fp16_layernorm'
+     vendor_softmax = policy == 'inductor_p800_vendor_fp16_softmax'
+     engine_schedule = policy == 'inductor_p800_fp16_engine_schedule'
++    combined = {}
++    if policy:
++        from triton.experimental.graph_fusion import _model_inductor
++        combined = getattr(_model_inductor, 'FP16_SCHEDULE_ROUTES', {}).get(policy, {})
++        if state.get('dtype') != 'float16' and (combined or vendor_linear or vendor_gelu or vendor_norm
++                                                or vendor_softmax or engine_schedule):
++            raise ValueError('Selected FP16 path requires a float16 candidate')
+     precision_islands = policy == 'inductor_p800_fp32_islands'
+     fp32_entry = not (native or precision_islands) and (entries is None or policy is not None) and state.get('dtype') == 'float32'
+     native_candidates = False
+@@ -420,11 +429,12 @@
+         if policy == 'inductor_p800_subgraph_layout':
+             from triton.experimental.graph_fusion._p800_guard_combinations import begin_guard_attempt
+             begin_guard_attempt()
+-        if native or vendor_linear or vendor_gelu or vendor_norm or vendor_softmax or engine_schedule:
++        if native or vendor_linear or vendor_gelu or vendor_norm or vendor_softmax or engine_schedule or combined:
+             options = dict(vendor_fp16_gelu=vendor_gelu, vendor_fp16_norm=vendor_norm,
+                            engine_schedule=engine_schedule, vendor_fp16_softmax=vendor_softmax)
+             if vendor_linear:
+                 options['vendor_fp16_linear'] = True
++            options.update(combined)
+             return _native_segmented_call(adapter, entries, audit, environment_key,
+                                           state.get('p800_graph_capture'), dynamic,
+                                           share_fp16_capture=state.get('dtype') == 'float16',
+@@ -622,10 +632,15 @@
+                      'inductor_p800_vendor_fp16_layernorm', 'inductor_p800_vendor_fp16_softmax'):
+             changed = any(graph.get('route') == route and graph.get('state') == 'compiled'
+                           for graph in graph_records)
+-        if route == 'inductor_p800_fp16_engine_schedule':
+-            covers = record['preparation'][route]['engine_search']
+-            changed = any(item.get('row_choices') or any(c.get('pairs') for c in item['covers'].values())
+-                          for item in covers)
++        schedule = getattr(_model_inductor, 'FP16_SCHEDULE_ROUTES', {}).get(route)
++        if schedule or route == 'inductor_p800_fp16_engine_schedule':
++            # A cover only describes row choices and pairing. The wrapper,
++            # pointwise tiles and launch can differ independently. Let the
++            # complete-output check and timer judge compiled alternatives.
++            compiled = [g for g in graph_records if g.get('state') == 'compiled'
++                        and g.get('route') not in (None, 'original', 'inductor_native', 'inductor_cpu')]
++            changed = bool(compiled)
++            record['preparation'][route]['compiled_routes'] = [g['route'] for g in compiled]
+         return call, proposals, changed
+ 
+     def validate_public(output):
+--- a/task_paths.py
++++ b/task_paths.py
+@@ -18,7 +18,10 @@
+         'inductor_p800_vendor_fp16_softmax':{'vendor_fp16_softmax':True},
+         'inductor_p800_fp16_engine_schedule':{'engine_schedule':True},
+     }
++    native_options.update(getattr(ind, 'FP16_SCHEDULE_ROUTES', {}))
+     if policy in native_options:
++        if policy != 'inductor_native' and state.get('dtype') != 'float16':
++            raise ValueError('Selected FP16 task path requires a float16 candidate')
+         return seg._native_backend(audit,key,capture,
+             discover_fp16_islands=state.get('discover_fp16_islands',False),**native_options[policy])
+     if policy=='inductor_p800_fp32_islands':

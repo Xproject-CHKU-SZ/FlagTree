@@ -28,6 +28,12 @@ def baidu_target():
     cls = type(driver)
     if cls.__module__ != "triton.backends.xpu.driver" or cls.__name__ != "XPUDriver":
         return None
+    # The XMLIR driver can be selected even with no visible devices.
+    # Do not query model properties for a nonexistent ordinal, but keep
+    # failures from a visible device observable to its caller.
+    import torch
+    if torch.cuda.device_count() == 0:
+        return None
     target = driver.get_current_target()
     if type(target.arch) is not int or target.arch not in (2, 3, 4, 5):
         return None

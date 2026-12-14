@@ -20,6 +20,41 @@ class CapturedCandidateTests(unittest.TestCase):
         self.assertIs(compile.call_args.args[0], model)
         self.assertNotIn('precision_options', compile.call_args.kwargs)
         self.assertEqual(record['candidate_policy'], 'inductor_native')
+        self.assertTrue(compile.call_args.kwargs['_native_only'])
+
+    def test_unvalidated_route_cannot_start_an_inner_resource_search(self):
+        model = torch.nn.Identity().eval()
+        x = torch.ones(4, dtype=torch.float16)
+        scope = 'triton.experimental.graph_fusion._model_inductor.'
+        with torch.no_grad(), patch(scope + 'inductor_backend', side_effect=AssertionError), \
+                patch(scope + 'native_inductor_backend', return_value=lambda gm, xs: gm.forward) as builder:
+            routes = model_candidate_routes(
+                model, prepare=lambda y: ((y,), {}), output_template=x, validation_inputs=[((x,), {})],
+                validate=None, record={}, tolerance=None)
+            call = routes['inductor_native'].call
+            builder.assert_called_once()
+            self.assertEqual(call._f06_resource_variants(), {})
+            self.assertEqual(call._f06_gemm_variants(), {})
+            self.assertEqual(call._f06_buffer_variants(), {})
+            torch.testing.assert_close(call(x), x)
+
+    def test_validated_and_explicit_calls_still_reach_precision_search(self):
+        for dtype in (torch.float16, torch.bfloat16, torch.float32):
+            model = torch.nn.Linear(3, 4).to(dtype).eval().requires_grad_(False)
+            for option in ({'validate': lambda *args: None}, {'tolerance': {'atol': 1.e-4}},
+                           {'capture_source': 'original_dtype'}, {'linear_schedules': ('native',)},
+                           {'pointwise_policies': ('generated',)}, {'pruning': 'calibrated'}):
+                opts = dict(validate=None, tolerance={})
+                opts.update(option)
+                with torch.no_grad(), patch(
+                        'triton.experimental.graph_fusion._captured_candidates.captured_model_candidate_routes') as search:
+                    result = model_candidate_routes(
+                        model, prepare=lambda x: ((x,), {}), output_template=torch.empty(2, 4, dtype=dtype),
+                        validation_inputs=[((torch.ones(2, 3, dtype=dtype),), {})], record={}, **opts)
+                    self.assertIs(result, search.return_value)
+                    self.assertIs(search.call_args.args[0], model)
+                    self.assertEqual(search.call_args.kwargs['validate'], opts['validate'])
+                    self.assertEqual(search.call_args.kwargs['tolerance'], opts['tolerance'])
 
     def test_explicit_original_dtype_search_without_fp32_discovery(self):
         for dtype in (torch.float16, torch.bfloat16):

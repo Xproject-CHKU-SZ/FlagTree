@@ -262,7 +262,7 @@ def compile_model(model, *, tolerance=None, environment_key='f06-model-v1',
                   audit=None, fullgraph=False, dynamic=False, vendor_capture=True, frozen=False,
                   precision_policy='fp32_reference', precision_options=None,
                   resource_policy='auto', graph_choice=None,
-                  _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None):
+                  _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None, _native_only=False):
     """Capture an inference model and select a route for each FX graph.
 
     frozen=True allows a private module structure for inference-only Python
@@ -313,12 +313,21 @@ def compile_model(model, *, tolerance=None, environment_key='f06-model-v1',
             forward.__code__.replace(), forward.__globals__, forward.__name__,
             forward.__defaults__, forward.__closure__)
         model = ResourceCapture(model).eval()
-    compiled = torch.compile(model, backend=inductor_backend(tolerance=tolerance,
-        environment_key=environment_key, audit=records, precision_policy=precision_policy,
-        precision_options=precision_options, resource_policy=resource_policy, graph_choice=graph_choice,
-        _cost_graph_observer=_cost_graph_observer, _capture_cost_graph=_capture_cost_graph,
-        _execution_plans=_execution_plans),
-        fullgraph=fullgraph, dynamic=dynamic)
+    if _native_only:
+        # A route offered without a validator must not start a second search
+        # when it encounters its first accelerator graph.
+        if (tolerance or precision_policy != 'fp32_reference' or precision_options or resource_policy != 'auto'
+                or graph_choice is not None or _cost_graph_observer is not None or _capture_cost_graph
+                or _execution_plans is not None):
+            raise ValueError('A single native route cannot override a validation or scheduling policy')
+        from ._model_inductor import native_inductor_backend
+        backend = native_inductor_backend(audit=records, environment_key=environment_key, dynamic=dynamic)
+    else:
+        backend = inductor_backend(tolerance=tolerance, environment_key=environment_key, audit=records,
+            precision_policy=precision_policy, precision_options=precision_options, resource_policy=resource_policy,
+            graph_choice=graph_choice, _cost_graph_observer=_cost_graph_observer, _capture_cost_graph=_capture_cost_graph,
+            _execution_plans=_execution_plans)
+    compiled = torch.compile(model, backend=backend, fullgraph=fullgraph, dynamic=dynamic)
     compiled._f06_audit = records
     compiled._f06_capture = capture
     return compiled

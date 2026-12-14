@@ -663,9 +663,12 @@ def test_shared_entry_mul_sum_binds_input_before_inductor():
 
 def test_lut_range_suffix_preserves_the_activation():
     from triton.experimental.graph_fusion._p800_tables import _function_name
-    for op in ('math.exp', 'math.exp2', 'tt.sigmoid'):
+    for op in ('math.exp', 'math.exp2', 'math.log', 'math.log2', 'math.rsqrt', 'tt.sigmoid', 'tt.gelu',
+               'tt.silu', 'tt.tanh'):
         assert _function_name(op) == _function_name(op + '@3246374912:4') == op
-    for key in ('math.exp@bad', 'tt.sigmoid@bad', 'tt.gelu@1:2', 'math.exp3@1:2'):
+    assert _function_name('tt.gelu@3238002688:4') == _function_name('tt.gelu@1:2') == 'tt.gelu'
+    for key in ('math.exp@bad', 'tt.sigmoid@bad', 'tt.gelu@1:', 'tt.gelu@1:2x', 'tt.gelu@1:2@3:4',
+                'tt.fake@1:2', 'math.exp3@1:2'):
         assert _function_name(key) == key
 
 

@@ -617,19 +617,25 @@ def _calibrate_graph(gm, inputs, *, tolerance, environment_key, single_kernel, s
     return fn, decision
 
 
-def autotune_resource_backend(*, tolerance, environment_key, single_kernel=None, split_reductions=False, split_gelu=False, audit=None):
+def autotune_resource_backend(*, tolerance, environment_key, single_kernel=None, split_reductions=False, split_gelu=False,
+                              audit=None, native_cpu=False, dynamic=False):
     """torch.compile backend: native guards, first ordinary-call calibration."""
-    from torch._inductor.compile_fx import compile_fx
     from ._resource_codegen import baidu_target
+    from ._model_inductor import _cpu_only_graph, native_inductor_backend
 
     # Only cold calls use this thread-local handshake. A warmed graph is a
     # single direct call to the committed plan. Concurrent callers never see
     # the calibration thread's candidate.
     calibration = threading.local()
 
-    def backend(gm, example_inputs):
-        if baidu_target() is None:
-            return compile_fx(gm, example_inputs)
+    def backend(gm, example_inputs, *, mode=None, options=None):
+        # Explicit Inductor options belong to the stock backend. Its wrapper
+        # validates the options and keeps the caller's dynamic-shape setting.
+        if (mode not in (None, 'default') or options or
+                (native_cpu and _cpu_only_graph(gm, example_inputs)) or baidu_target() is None):
+            native = native_inductor_backend(audit=audit if audit is not None else [],
+                                             environment_key=environment_key, dynamic=dynamic)
+            return native(gm, example_inputs, mode=mode, options=options)
         from ._p800_fp32_region import normalized
         source = gm
         gm = normalized(gm, example_inputs)

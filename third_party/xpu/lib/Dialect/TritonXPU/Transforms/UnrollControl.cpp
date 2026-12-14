@@ -3014,10 +3014,44 @@ public:
     createDiscreteOffset(m);
   }
 
-  void createLoadStore(scf::ForOp &forOp, scf::YieldOp &yieldOp, Value &yield,
-                       int i, Block &block,
+  // A bounds check may guard a whole block transfer. Keep that guard
+  // outside the per-slice loop: slicing a nested DMA's result type does not
+  // slice its memory access. Move the state updates inside a branch only if
+  // the opposite exit forwards *each* corresponding incoming value unchanged.
+  // Follow the result numbers used by the loop, including permutations.
+  static scf::YieldOp getStateUpdate(scf::ForOp loop, scf::YieldOp exit) {
+    if (!exit.getNumOperands())
+      return exit;
+    auto cond = exit.getOperand(0).getDefiningOp<scf::IfOp>();
+    if (!cond || cond.getNumResults() != exit.getNumOperands())
+      return exit;
+    for (Value v : exit.getOperands())
+      if (v.getDefiningOp() != cond.getOperation() || !v.hasOneUse())
+        return exit;
+    for (auto skip : {cond.thenYield(), cond.elseYield()}) {
+      auto update = skip == cond.thenYield() ? cond.elseYield() : cond.thenYield();
+      auto forwards = [&](unsigned i) {
+        auto arg = loop.getRegionIterArgs()[i];
+        auto index = cast<OpResult>(exit.getOperand(i)).getResultNumber();
+        if (skip.getOperand(index) != arg)
+          return false;
+        for (auto *user : arg.getUsers())
+          if (user != skip.getOperation() &&
+              !update->getParentRegion()->isAncestor(user->getParentRegion()))
+            return false;
+        return true;
+      };
+      if (llvm::all_of(llvm::seq<unsigned>(0, exit.getNumOperands()), forwards))
+        return update;
+    }
+    return exit;
+  }
+
+  void createLoadStore(scf::ForOp &forOp, scf::YieldOp yieldOp, unsigned resultNo,
+                       int i,
                        SmallVector<Operation *> &storeOps) {
     OpBuilder builder(yieldOp);
+    Value yield = yieldOp.getOperand(resultNo);
     auto loc = yieldOp->getLoc();
     Type yieldType = yield.getType();
     Type yieldElemType = getElementTypeOrSelf(yieldType);
@@ -3055,15 +3089,15 @@ public:
       auto inputLoadOp = builder.create<triton::xpu::LoadOp>(
           loc, yieldType, newAllocaOp, Value(), Value(), Value(), 1,
           tensorColSize, false, false, false, MemorySyncMode::SYNC);
-      auto notUsedForYield = [&](OpOperand &operand) {
-        return !isa<scf::YieldOp>(operand.getOwner());
-      };
+      // The load must dominate all consumers in the updating region.
+      // The unchanged sibling, if any, still forwards its own iter_args.
+      Block *block = yieldOp->getBlock();
+      inputLoadOp->moveBefore(&block->front());
       auto forArg = forOp.getRegionIterArgs()[i];
-      forArg.replaceUsesWithIf(inputLoadOp, notUsedForYield);
-      // M119: the iter_arg is used by both conditional branches and
-      // post-branch selects. The incoming value must dominate all of them;
-      // the block containing the first store can be a child scf.if region.
-      inputLoadOp->moveBefore(&forOp.getBody()->front());
+      forArg.replaceUsesWithIf(inputLoadOp, [&](OpOperand &operand) {
+        return block->getParent()->isAncestor(operand.getOwner()->getParentRegion());
+      });
+      yield = yieldOp.getOperand(resultNo);
       // Create Store for Output
       auto outputStoreOp = builder.create<triton::xpu::StoreOp>(
           loc, newAllocaOp, yield, Value(), Value(), tensorColSize, false,
@@ -3100,7 +3134,7 @@ public:
       }
 
       // Discard Yield by setting initForArg to operand
-      yieldOp->setOperand(i, initForArg);
+      yieldOp->setOperand(resultNo, initForArg);
     }
   }
 
@@ -3141,18 +3175,14 @@ public:
                          << "[Unroll Control] Hit Unroll Control For\n");
               vistedForOps.insert(forOp);
               auto &forBlock = forOp.getRegion().front();
-              // Materialize the loop's carried state from its own yield.
-              // A nested if can reorder or partially update its results and
-              // is not the loop's state contract. Using the then-yield swaps
-              // Welford mean/m2, loses masked selects and loads in only one
-              // branch. The regular DAG cloner handles the conditional body.
               SetVector<Operation *> visitedOps;
               {
-
                 SmallVector<Operation *> storeOps;
-                auto yieldOp = cast<scf::YieldOp>(forBlock.getTerminator());
-                for (auto [i, yield] : llvm::enumerate(yieldOp.getOperands())) {
-                  createLoadStore(forOp, yieldOp, yield, i, forBlock, storeOps);
+                auto exit = cast<scf::YieldOp>(forBlock.getTerminator());
+                auto update = getStateUpdate(forOp, exit);
+                for (auto [i, value] : llvm::enumerate(exit.getOperands())) {
+                  unsigned index = update == exit ? i : cast<OpResult>(value).getResultNumber();
+                  createLoadStore(forOp, update, index, i, storeOps);
                 }
                 // Unroll control
                 for (auto storeOp : storeOps) {
@@ -3169,7 +3199,7 @@ public:
                   findDiscretePtrChains(unrollOpTrees, newUnrollOpTrees, plan);
                   unrollControl(context, newUnrollOpTrees, plan);
                 }
-                            }
+              }
             }
           }
         }

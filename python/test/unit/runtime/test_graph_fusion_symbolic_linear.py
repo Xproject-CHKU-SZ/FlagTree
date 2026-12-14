@@ -13,6 +13,10 @@ def test_tuned_symbolic_fake_propagation_normalizes_both_linear_aliases(monkeypa
     registry = torch.library.Library('_dynamo_workaround', 'FRAGMENT')
     if not hasattr(torch.ops._dynamo_workaround, 'linear'):
         registry.define('linear(Tensor input, Tensor weight, Tensor? bias=None) -> Tensor')
+        # FX may keep an OpOverloadPacket after this test returns.
+        # Keep its schema alive for the lifetime of this test module.
+        global _linear_test_schema
+        _linear_test_schema = registry
     packet = torch.ops._dynamo_workaround.linear
     target = packet.default if overload else packet
     gm = torch.fx.symbolic_trace(lambda x,w: target(x,w,None))

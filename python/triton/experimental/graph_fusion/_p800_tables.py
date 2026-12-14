@@ -6,9 +6,9 @@ from pathlib import Path
 
 
 def _function_name(name):
-    # KL3 distinguishes exponent and sigmoid tables by range. Preserve the
+    # KL3 distinguishes activation tables by range. Preserve the
     # complete record in the cache key and only strip it for dispatch.
-    match = re.fullmatch(r'(math\.exp2?|tt\.sigmoid)@[0-9]+:[0-9]+', name)
+    match = re.fullmatch(r'(math\.(?:exp2?|log2?|rsqrt)|tt\.(?:sigmoid|gelu|silu|tanh))@[0-9]+:[0-9]+', name)
     return match.group(1) if match else name
 
 
@@ -25,6 +25,8 @@ def make_ewtable(mod, metadata, opt):
         'math.exp': np.exp,
         'math.exp2': np.exp2,
         'math.log2': np.log2,
+        'math.log': np.log,
+        'math.rsqrt': lambda x: 1.0 / np.sqrt(x),
         'tt.gelu': lambda x: torch.nn.functional.gelu(torch.tensor(x)).item(),
         'tt.tanh': np.tanh,
         'tt.silu': lambda x: x / (1.0 + np.exp(-x)),

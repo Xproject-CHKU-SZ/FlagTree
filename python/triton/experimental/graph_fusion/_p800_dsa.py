@@ -54,30 +54,16 @@ def _arg(node, name, index):
 
 
 def _output_nodes(gm):
-    import torch
-    out = next((n for n in gm.graph.nodes if n.op == 'output'), None)
-    if out is None or not out.args:
-        return frozenset()
-    value = out.args[0]
-    if isinstance(value, torch.fx.Node):
-        return frozenset((value,))
-    if isinstance(value, (tuple, list)):
-        return frozenset(item for item in value if isinstance(item, torch.fx.Node))
-    return frozenset()
-
-
-def _placeholder_operands(node):
-    import torch
-    return (len(node.args) >= 2
-            and all(isinstance(item, torch.fx.Node) and item.op == 'placeholder'
-                    for item in node.args[:2]))
+    from ._p800_match_inputs import only_result
+    return only_result(gm)
 
 
 def match(gm, inputs):
     """Return a spec when the region is ``(a*b).sum(-1)`` or ``a.sum(-1)`` over a 2D input."""
     import torch
     import torch.nn.functional as F
-    mul_targets = (torch.mul, operator.mul, torch.ops.aten.mul.Tensor)
+    from ._p800_match_inputs import arguments, product_of
+    mul_targets = (torch.mul, torch.multiply, operator.mul, torch.ops.aten.mul.Tensor)
     sum_targets = (torch.sum, torch.ops.aten.sum.dim_IntList, torch.ops.aten.sum.default)
     softmax_targets = (torch.softmax, torch.ops.aten._softmax.default, torch.ops.aten.softmax.int)
     layernorm_targets = (F.layer_norm, torch.ops.aten.native_layer_norm.default,
@@ -128,10 +114,13 @@ def match(gm, inputs):
             kd = sum_node.args[2]
         keepdim = bool(kd)
     outputs = _output_nodes(gm)
+    ordered = arguments(nodes, tensors, int(sum_node is not None) + int(mul_node is not None))
+    if not ordered or len(inputs) != len(tensors):
+        return None
     if sum_node is None:
         if ew_node is None or outputs != {ew_node}:
             return None
-        if not _placeholder_operands(ew_node):
+        if not product_of(ew_node, ordered):
             return None
         m, n = int(a.shape[0]), int(a.shape[1])
         others = [t for t in tensors[1:] if isinstance(t, torch.Tensor)]
@@ -146,7 +135,8 @@ def match(gm, inputs):
                     b_row=1 if bshape == (m, n) else 0, tensor_count=2)
     # The sum must be the region output and reduce the last axis; an internal
     # sum (e.g. softmax/mean denominator) is not a row sum of the input.
-    if sum_node.kwargs.get('dtype') is not None or len(sum_node.args) > 3 or len(outputs) != 1:
+    if (sum_node.kwargs.get('dtype') is not None or not sum_node.args or len(sum_node.args) > 3
+            or len(outputs) != 1 or 'out' in sum_node.kwargs):
         return None
     if sum_node not in outputs or not _is_last_dim(_arg(sum_node, 'dim', 1)):
         return None
@@ -154,13 +144,12 @@ def match(gm, inputs):
     if mul_node is not None:
         if sum_node.args[0] is not mul_node:
             return None
-        if not _placeholder_operands(mul_node):
+        if not product_of(mul_node, ordered):
             return None
         if len(tensors) != 2 or tuple(b.shape) not in ((a.shape[1],), (1, a.shape[1])):
             return None
         kind = 'mulsum'
-    elif not (sum_node.args and isinstance(sum_node.args[0], torch.fx.Node)
-              and sum_node.args[0].op == 'placeholder'):
+    elif sum_node.args[0] is not ordered[0]:
         return None
     m, n = int(a.shape[0]), int(a.shape[1])
     if m <= 0 or n <= 0:
@@ -177,11 +166,9 @@ def match(gm, inputs):
 
 
 def _is(node, targets, name):
-    target = getattr(node, 'target', None)
-    if target is not None and target in targets:
-        return True
-    node_name = getattr(node, 'name', '')
-    return node.op == 'call_method' and (node_name == name or node_name.rsplit('_', 1)[0] == name)
+    if node.op == 'call_method':
+        return node.target == name or (name == 'mul' and node.target == 'multiply')
+    return node.op == 'call_function' and node.target in targets
 
 
 def _candidate_list(n, *, short_rows=False):

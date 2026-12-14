@@ -224,7 +224,7 @@ def captured_model_candidate_routes(model, *, prepare, output_template, validati
     from ._template_local_fusion import template_local_candidate_routes
     template_record = record['local_templates'] = {}
     template_routes = template_local_candidate_routes(model, prepare=prepare,
-        validation_inputs=validation_inputs, record=template_record)
+        validation_inputs=validation_inputs, record=template_record, include_scoring=False)
     for name, route in template_routes.items():
         assert name not in routes
         routes[name] = route

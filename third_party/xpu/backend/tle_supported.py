@@ -11,6 +11,7 @@ TLE_SUPPORTED_PRIMITIVES = [
 
     ## TLE-Struct DSA
     "dsa.alloc",
+    "dsa.local_ptr",
     "dsa.copy",
     "dsa.to_buffer",
     "dsa.subview",

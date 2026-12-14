@@ -11,6 +11,12 @@ from triton.experimental.graph_fusion import _scoring_templates as scoring
 from triton.experimental.graph_fusion import _template_local_fusion as local
 
 
+# XMLIR implements Linear in Python. Preserve its real target while
+# tracing, without passing an FX proxy into the vendor tensor-state API.
+_trace_linear = F.linear
+fx.wrap('_trace_linear')
+
+
 class Pool(nn.Module):
     def __init__(self, *, expanded=False, side=False, p=2):
         super().__init__()
@@ -34,7 +40,7 @@ class Pool(nn.Module):
 class Traditional(nn.Module):
     def forward(self, x, mean, scale, weight, bias):
         standardized = (x - mean) * scale
-        scores = torch.sigmoid(F.linear(standardized, weight, bias))
+        scores = torch.sigmoid(_trace_linear(standardized, weight, bias))
         return scores, scores >= 0.5
 
 
@@ -78,7 +84,7 @@ def sigmoid_edge_fixture():
 class ScoringTests(unittest.TestCase):
     def test_mma_region_preserves_live_probability_and_label_order(self):
         def swapped(x, mean, scale, weight, bias):
-            p = torch.sigmoid(F.linear((x - mean) * scale, weight, bias))
+            p = torch.sigmoid(_trace_linear((x - mean) * scale, weight, bias))
             return p >= 0.5, p
 
         args = ml_fixture(64)
@@ -91,11 +97,11 @@ class ScoringTests(unittest.TestCase):
             torch.testing.assert_close(fused(*args), model(*args))
 
         def other_threshold(x, mean, scale, weight, bias):
-            p = torch.sigmoid(F.linear((x - mean) * scale, weight, bias))
+            p = torch.sigmoid(_trace_linear((x - mean) * scale, weight, bias))
             return p, p >= 0.25
 
         def strict(x, mean, scale, weight, bias):
-            p = torch.sigmoid(F.linear((x - mean) * scale, weight, bias))
+            p = torch.sigmoid(_trace_linear((x - mean) * scale, weight, bias))
             return p, p > 0.5
 
         for fn in (other_threshold, strict):
@@ -141,6 +147,16 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(local._template_schedules(('masked_pool_l2',), (512,)), [('rows', None, {})])
         both = ('masked_pool_l2', 'standardized_linear_sigmoid')
         self.assertEqual(local._template_schedules(both, (512,)), [('rows', None, {})])
+
+    def test_original_search_does_not_enable_unmeasured_score_kernels(self):
+        record = {}
+        with torch.no_grad(), patch.object(local, '_p800_model', return_value=True), \
+                patch.object(local._Pipeline, 'prepare_examples', lambda *args: None):
+            plans = local.template_local_candidate_routes(
+                Traditional().eval(), prepare=lambda *args: (args, {}), validation_inputs=[(ml_fixture(64), {})],
+                record=record, include_scoring=False)
+        self.assertTrue(scoring.NAMES.isdisjoint(record['registry_templates']))
+        self.assertFalse(any('standardized' in key for key in plans))
 
     def test_optional_sdnn_lowering_failure_keeps_cluster(self):
         model = Traditional().eval()
@@ -214,7 +230,7 @@ class ScoringTests(unittest.TestCase):
         def mutated(x, m, scale, w, b):
             centered = x - m
             x.add_(1)
-            return torch.sigmoid(F.linear(centered * scale, w, b))
+            return torch.sigmoid(_trace_linear(centered * scale, w, b))
         selected, rejected = local.discover_regions(fx.symbolic_trace(mutated))
         self.assertEqual(selected, [])
         self.assertEqual(rejected[0]['reason'], 'intervening_computation_or_side_effect')

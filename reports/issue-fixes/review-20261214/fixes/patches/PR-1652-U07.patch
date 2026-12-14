@@ -1,0 +1,305 @@
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+index 7406404c58160ffa5a120ba290bfc829aa0c6a68..7f88a1313dca8acdfcb331da9bcc214581bb3afc 100644
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -390,6 +390,10 @@ class XPUBackend(BaseBackend):
+         pm = ir.pass_manager(mod.context)
+         pm.enable_debug()
+         passes.ttir.add_loop_aware_cse(pm)
++        if opt.arch == 3 and metadata["is_sdnn"] and not metadata["is_tle"]:
++            if xpu.canonicalize_kl3_activations(mod):
++                passes.common.add_canonicalizer(pm)
++                passes.common.add_cse(pm)
+         if metadata["is_tle"]:
+             if metadata["flagcx_implicit_args"]:
+                 xpu.passes.ttxpuir.add_params_for_distribution(pm)
+@@ -635,6 +639,10 @@ class XPUBackend(BaseBackend):
+                 "math.log": np.log,
+                 "math.rsqrt": lambda x: 1.0 / np.sqrt(x),
+                 "tt.gelu": np_gelu,
++                # The KL3 sigmoid evaluates (1 + tanh(x/2)) / 2.
++                "tt.sigmoid": np.tanh,
++                "tt.tanh": np.tanh,
++                "tt.silu": lambda x: x / (1.0 + np.exp(-x)),
+             }[fn]
+             dtype = {0: np.float32, 1: np.float16}[dtype]
+             table = [0.0] * size * 2
+@@ -674,7 +682,7 @@ class XPUBackend(BaseBackend):
+ 
+         lut_info_str = ""
+         for fn, info in lut_info.items():
+-            lut_info_str += f"{fn}-{info.dtype}-{info.mode}-{info.size}-{info.min},"
++            lut_info_str += f"{fn}-{info.dtype}-{info.mode}-{info.size}-{info.min}-{info.interval},"
+         key = hashlib.sha256(lut_info_str.encode()).hexdigest()
+         name = "ewtable.dat"
+         cache = get_cache_manager(key)
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
+index 2e2c13f285c151b57cf0a5185374a1642a8e1c4f..4f365b690ecf61810642e86955f80a7591ad6593 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
+@@ -18,6 +18,7 @@ add_triton_library(TritonXPUTransforms
+   Mask.cpp
+   OffsetAnalysis.cpp
+   ScalarAnalysis.cpp
++  SDNNActivation.cpp
+   TileAnalysisPass.cpp
+   TileDecidePass.cpp
+   VectorizabilityAnalysisPass.cpp
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNActivation.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNActivation.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e3d579685e31c33349ed79ee8ac942107274ca8
+--- /dev/null
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNActivation.cpp
+@@ -0,0 +1,78 @@
++// Canonical forms understood by the KL3 SDNN activation matcher.
++#include "mlir/Dialect/Arith/IR/Arith.h"
++#include "mlir/Dialect/Math/IR/Math.h"
++#include "mlir/IR/BuiltinOps.h"
++#include "mlir/IR/Matchers.h"
++
++namespace mlir::triton {
++namespace {
++
++bool isSplat(Value v, double expected) {
++  auto op = v.getDefiningOp<arith::ConstantOp>();
++  if (!op)
++    return false;
++  auto attr = dyn_cast<DenseFPElementsAttr>(op.getValue());
++  return attr && attr.isSplat() &&
++         attr.getSplatValue<APFloat>().isExactlyValue(expected);
++}
++
++Value negatedInput(Value v) {
++  if (auto sub = v.getDefiningOp<arith::SubFOp>()) {
++    if (isSplat(sub.getLhs(), 0.) || isSplat(sub.getLhs(), -0.))
++      return sub.getRhs();
++  } else if (auto mul = v.getDefiningOp<arith::MulFOp>()) {
++    if (isSplat(mul.getLhs(), -1.))
++      return mul.getRhs();
++    if (isSplat(mul.getRhs(), -1.))
++      return mul.getLhs();
++  } else if (auto neg = v.getDefiningOp<arith::NegFOp>()) {
++    return neg.getOperand();
++  }
++  return {};
++}
++} // namespace
++
++bool canonicalizeKL3Activations(ModuleOp module) {
++  bool changed = false;
++  module.walk([&](arith::DivFOp div) {
++    auto type = dyn_cast<RankedTensorType>(div.getType());
++    auto sum = div.getRhs().getDefiningOp<arith::AddFOp>();
++    if (!type || !type.getElementType().isF32() || !sum)
++      return;
++    Value one = sum.getLhs(), term = sum.getRhs();
++    if (!isSplat(one, 1.))
++      std::swap(one, term);
++    auto exp = term.getDefiningOp<math::ExpOp>();
++    if (!isSplat(one, 1.) || !exp)
++      return;
++    Value x = negatedInput(exp.getOperand());
++    bool reciprocal = isSplat(div.getLhs(), 1.);
++    if (!x || (!reciprocal && div.getLhs() != x))
++      return;
++
++    // exp(+0) == exp(-0). Rebuild only the input to this exp, leaving
++    // observable uses of -x (including the sign of zero) untouched.
++    OpBuilder b(div);
++    auto loc = div.getLoc();
++    Value denom = sum;
++    if (!exp.getOperand().getDefiningOp<arith::SubFOp>()) {
++      auto zero = arith::ConstantOp::create(b, loc, b.getZeroAttr(type));
++      auto neg = arith::SubFOp::create(b, loc, zero, x);
++      auto e = math::ExpOp::create(b, loc, neg);
++      denom = arith::AddFOp::create(b, loc, e, one);
++    } else if (reciprocal) {
++      return;
++    }
++
++    // KL3's SiLU table extrapolates its last nonzero residual outside
++    // [-8, 8]. The native sigmoid uses tanh(x/2) and saturates to 0 or 1.
++    Value result = arith::DivFOp::create(b, loc, one, denom);
++    if (!reciprocal)
++      result = arith::MulFOp::create(b, loc, x, result);
++    div.replaceAllUsesWith(result);
++    div.erase();
++    changed = true;
++  });
++  return changed;
++}
++} // namespace mlir::triton
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_activation_precision.py b/third_party/xpu/python/test/unit/language/test_sdnn_activation_precision.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e81c31241c474319c83b0b25f95d72bb5bc9730d
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_activation_precision.py
+@@ -0,0 +1,78 @@
++"""KL3 SDNN activation identities, table windows and observable negation."""
++import pytest
++import torch
++
++import triton
++import triton.language as tl
++
++
++@pytest.fixture(scope="module", autouse=True)
++def kl3():
++    if not torch.cuda.is_available():
++        pytest.skip("requires P800")
++    t = triton.runtime.driver.active.get_current_target()
++    if (t.arch, t.warp_size) != (3, 1):
++        pytest.skip("requires KL3")
++
++
++@triton.jit
++def _activation(src, dst, N: tl.constexpr, BLOCK: tl.constexpr, MODE: tl.constexpr):
++    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    x = tl.load(src + i, i < N, 0.)
++    if MODE == 0:
++        y = x / (1. + tl.exp(-x))
++    elif MODE == 1:
++        y = tl.sigmoid(x)
++    elif MODE == 2:
++        y = x * tl.sigmoid(x)
++    elif MODE == 3:
++        y = x * tl.sigmoid(x * 1.702)
++    else:
++        y = 1. / (tl.exp(-x) + 1.)
++    tl.store(dst + i, y, i < N)
++
++
++@triton.jit
++def _shared(src, dst, other, B: tl.constexpr):
++    i = tl.program_id(0) * B + tl.arange(0, B)
++    x = tl.load(src + i)
++    neg = -x
++    tl.store(dst + i, x / (1. + tl.exp(neg)))
++    tl.store(other + i, neg)
++
++
++@pytest.mark.parametrize("mode", range(5))
++@pytest.mark.parametrize("window", [":0", "-8:8", "-10:5"])
++@pytest.mark.parametrize("block,tail", [(256, 13), (8192, 0)])
++def test_sdnn_activation(mode, window, block, tail):
++    funcs = [
++        torch.nn.functional.silu, torch.sigmoid, lambda x: x * torch.sigmoid(x), lambda x: x * torch.sigmoid(1.702 * x),
++        torch.sigmoid
++    ]
++    f = funcs[mode]
++    raw = torch.cat([torch.linspace(-s, s, 16384) for s in (3., 8., 40., 128.)])
++    raw[:8] = torch.tensor([-0., 0., 1., -1., -8., 8., -16., 16.])
++    n = raw.numel() - tail
++    x = raw.cuda()
++    dst = torch.full_like(x, -999.)
++    k = _activation[(triton.cdiv(n, block), )](x, dst, n, block, mode, is_sdnn=True, num_stages=1, num_warps=8,
++                                               exp_range=window)
++    assert k.metadata.is_sdnn
++    got = dst.cpu()
++    assert (got[n:] == -999.).all()
++    for ref in [f(raw.double()), f(x).cpu()]:
++        error = (got[:n].double() - ref[:n]).abs()
++        assert error.max().item() < 3e-4, (int((error >= 3e-4).sum()), error.max().item())
++    assert torch.equal(x.cpu(), raw)
++
++
++@pytest.mark.parametrize("block", [256, 1024, 8192])
++def test_shared_negative_zero(block):
++    raw = torch.tensor([0., -0., -32., 32., -1., 1., 8., -8.]).repeat(block // 4)
++    x = raw.cuda()
++    dst = torch.full_like(x, -999.)
++    other = torch.full_like(x, -999.)
++    k = _shared[(2, )](x, dst, other, block, is_sdnn=True, num_warps=8, num_stages=1)
++    assert k.metadata.is_sdnn
++    assert torch.equal(other.cpu().view(torch.int32), (-raw).view(torch.int32))
++    torch.testing.assert_close(dst.cpu(), torch.nn.functional.silu(raw), atol=3.e-4, rtol=0.)
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_silu_lut.py b/third_party/xpu/python/test/unit/language/test_sdnn_silu_lut.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c7bf3ae2e49775668838ee0c0ddafb09defa3c47
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_silu_lut.py
+@@ -0,0 +1,27 @@
++import pytest
++import torch
++
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _silu_kernel(src, dst, BLOCK: tl.constexpr):
++    offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    x = tl.load(src + offsets)
++    tl.store(dst + offsets, x / (1.0 + tl.exp(-x)))
++
++
++def test_sdnn_silu_lut():
++    if not torch.cuda.is_available():
++        pytest.skip("requires a P800")
++    target = triton.runtime.driver.active.get_current_target()
++    if (target.arch, target.warp_size) != (3, 1):
++        pytest.skip("requires a KL3 target")
++
++    x = torch.linspace(-3.0, 3.0, 65536, dtype=torch.float32, device="cuda")
++    out = torch.full_like(x, float("nan"))
++    _silu_kernel[(8, )](x, out, BLOCK=8192, num_warps=8, num_stages=1, is_sdnn=True)
++    torch.cuda.synchronize()
++    max_abs_error = (out - torch.nn.functional.silu(x)).abs().max().item()
++    assert max_abs_error < 3e-4, max_abs_error
+diff --git a/third_party/xpu/python/triton/language/semantic.py b/third_party/xpu/python/triton/language/semantic.py
+index 9b21e243807d13e0326584bc2d95413717ffcf83..955d482352fa9f87d8c47743e181c89e8b0502c6 100644
+--- a/third_party/xpu/python/triton/language/semantic.py
++++ b/third_party/xpu/python/triton/language/semantic.py
+@@ -1,4 +1,5 @@
+ from __future__ import annotations  # remove after python 3.11
++import math
+ import os
+ import warnings
+ 
+@@ -484,6 +485,15 @@ class TritonSemantic(Generic[TensorTy]):
+         input_sca_ty = input.type.scalar
+         if input_sca_ty.is_ptr():
+             raise ValueError("wrong type argument to unary minus (" + input_sca_ty.__repr__() + ")")
++        if getattr(self.builder.options, "arch", None) == 3 and input_sca_ty.name in ("fp16", "bf16", "fp32"):
++            # Cluster subtraction from -0 preserves both signs of zero. The
++            # SDNN subtract unit normalizes zero, so use a signed multiply.
++            opts = self.builder.options
++            if opts.is_sdnn or getattr(opts, "resource_kind", None) == "sdnn":
++                work_ty = tl.float32 if input_sca_ty == tl.bfloat16 else input_sca_ty
++                negated = self.mul(self.cast(input, work_ty), self.scalar_constant(-1., work_ty), True)
++                return self.cast(negated, input_sca_ty)
++            return self.sub(self.scalar_constant(-0., input_sca_ty), input, True)
+         _0 = self.tensor(self.builder.get_null_value(input_sca_ty.to_ir(self.builder)), input_sca_ty)
+         return self.sub(_0, input, True)
+ 
+@@ -610,7 +620,11 @@ class TritonSemantic(Generic[TensorTy]):
+         # scalar
+         if dtype is None:
+             raise ValueError("dtype must be specified when value is not a tensor")
+-        if value == 0:
++        # The generic null builder emits +0. Preserve the sign of an explicit
++        # floating-point -0 where a typed constant builder exists.
++        negative_zero = (isinstance(value, float) and value == 0 and math.copysign(1., value) < 0
++                         and dtype.name in ("fp16", "bf16", "fp32", "fp64"))
++        if value == 0 and not negative_zero:
+             value = self.builder.get_null_value(dtype.to_ir(self.builder))
+         else:
+             get_value_fn = getattr(self.builder, f"get_{dtype.name}")
+diff --git a/third_party/xpu/triton_xpu.cc b/third_party/xpu/triton_xpu.cc
+index c0820c85ed34a572f2c15fe86e460ad47bfc3970..9df5b40e959a76df2a4589f1097fc1560023d741 100644
+--- a/third_party/xpu/triton_xpu.cc
++++ b/third_party/xpu/triton_xpu.cc
+@@ -509,7 +509,13 @@ extern void defineGetLutInfo(py::module &m);
+ // `undefined symbol: flagtree_private_abi_is_registered`.
+ extern "C" bool flagtree_private_abi_is_registered(const char *name);
+ 
++namespace mlir::triton {
++bool canonicalizeKL3Activations(ModuleOp);
++} // namespace mlir::triton
++
+ void init_triton_xpu(py::module &&m) {
++  m.def("canonicalize_kl3_activations",
++        &mlir::triton::canonicalizeKL3Activations);
+   m.doc() = "Python bindings to the XPU Triton backend";
+ 
+   auto passes = m.def_submodule("passes");

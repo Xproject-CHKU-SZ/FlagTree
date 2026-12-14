@@ -1,0 +1,884 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp b/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
+--- a/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
++++ b/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
+@@ -893,6 +893,215 @@
+   }
+ }
+ 
++// A reshape that removes one unit axis from a pure index expression can
++// be evaluated at its destination rank before layout selection. Other users
++// still need the original rank (for example a two-dimensional load mask).
++// Do not move loads, reductions, or arithmetic across a region boundary.
++static void foldIndexSqueezes(ModuleOp mod) {
++  mod.walk([](triton::ReshapeOp reshape) {
++    auto src = cast<RankedTensorType>(reshape.getSrc().getType());
++    auto dst = cast<RankedTensorType>(reshape.getType());
++    if (src.getEncoding() || dst.getEncoding() || dst.getRank() == 0 ||
++        src.getRank() != dst.getRank() + 1)
++      return;
++    auto removeAxis = [](RankedTensorType type, unsigned dim) {
++      auto shape = llvm::to_vector(type.getShape());
++      shape.erase(shape.begin() + dim);
++      return RankedTensorType::get(shape, type.getElementType());
++    };
++    for (unsigned axis = 0; axis < src.getRank(); ++axis) {
++      if (src.getDimSize(axis) != 1 || removeAxis(src, axis) != dst)
++        continue;
++      IRMapping mapping;
++      SetVector<Operation *> order;
++      auto collect = [&](auto &&self, Value v) -> bool {
++        auto ty = dyn_cast<RankedTensorType>(v.getType());
++        if (!ty)
++          return !isa<ShapedType>(v.getType());
++        auto *op = v.getDefiningOp();
++        if (!op || op->getBlock() != reshape->getBlock() || ty.getEncoding() ||
++            ty.getRank() != src.getRank() || ty.getDimSize(axis) != 1 ||
++            op->getNumResults() != 1 || op->getNumRegions() != 0)
++          return false;
++        if (mapping.contains(v) || order.contains(op))
++          return true;
++        for (auto hint : {"tt.contiguity", "tt.divisibility", "tt.constancy"})
++          if (op->hasAttr(hint))
++            return false;
++        if (auto expand = dyn_cast<triton::ExpandDimsOp>(op)) {
++          if (expand.getSrc().getType() != removeAxis(ty, axis))
++            return false;
++          mapping.map(v, expand.getSrc());
++          return true;
++        }
++        if (auto c = dyn_cast<arith::ConstantOp>(op)) {
++          if (!isa<DenseElementsAttr>(c.getValue()))
++            return false;
++        } else if (!isa<triton::SplatOp, triton::BroadcastOp, triton::AddPtrOp>(
++                       op) &&
++                   !(isa<arith::ArithDialect>(op->getDialect()) &&
++                     op->hasTrait<OpTrait::Elementwise>())) {
++          return false;
++        }
++        for (Value arg : op->getOperands())
++          if (!self(self, arg))
++            return false;
++        order.insert(op);
++        return true;
++      };
++      if (!collect(collect, reshape.getSrc()))
++        continue;
++      OpBuilder builder(reshape);
++      for (Operation *op : order) {
++        auto *copy = builder.clone(*op, mapping);
++        auto ty = removeAxis(cast<RankedTensorType>(op->getResult(0).getType()),
++                             axis);
++        copy->getResult(0).setType(ty);
++        if (auto c = dyn_cast<arith::ConstantOp>(copy))
++          c.setValueAttr(cast<DenseElementsAttr>(c.getValue()).reshape(ty));
++      }
++      reshape.replaceAllUsesWith(mapping.lookup(reshape.getSrc()));
++      reshape.erase();
++      return;
++    }
++  });
++}
++
++// Plan a rank change across the entire use-def component before touching IR.
++// A singleton broadcast source alone is not proof: the result must have a
++// singleton at the same position too. Reductions keep their original extent.
++class SingletonAxis {
++  DenseMap<Value, unsigned> drop;
++  SmallVector<Value> pending;
++  DenseMap<Operation *, unsigned> axes;
++  SmallVector<triton::ExpandDimsOp> redundant;
++
++  bool include(Value v, unsigned axis) {
++    auto ty = dyn_cast<RankedTensorType>(v.getType());
++    if (!ty)
++      return !isa<ShapedType>(v.getType());
++    if (ty.getEncoding() || ty.getRank() < 2 || axis >= ty.getRank() ||
++        ty.getDimSize(axis) != 1 || isa<BlockArgument>(v))
++      return false;
++    auto [it, inserted] = drop.try_emplace(v, axis);
++    if (inserted)
++      pending.push_back(v);
++    return it->second == axis;
++  }
++
++  bool visit(Operation *op, Value current, unsigned axis) {
++    // Per-axis hints need their own mapping. Do not leave stale attributes.
++    for (auto attr : {"tt.contiguity", "tt.divisibility", "tt.constancy"})
++      if (op->hasAttr(attr))
++        return false;
++    if (auto expand = dyn_cast<triton::ExpandDimsOp>(op)) {
++      Value src = expand.getSrc(), dst = expand.getResult();
++      unsigned added = expand.getAxis();
++      if (current == src)
++        return include(dst, axis + (axis >= added));
++      auto shape =
++          llvm::to_vector(cast<RankedTensorType>(dst.getType()).getShape());
++      shape.erase(shape.begin() + axis);
++      // If several consecutive dimensions have length one, remove the
++      // appropriate expand in the chain. A reduced value shared by another
++      // path still needs its own remaining singleton projected.
++      if (axis == added ||
++          (cast<RankedTensorType>(src.getType()).getRank() == 1 &&
++           ArrayRef<int64_t>(shape) ==
++               cast<RankedTensorType>(src.getType()).getShape())) {
++        redundant.push_back(expand);
++        return true;
++      }
++      axes[op] = added - (axis < added);
++      return include(src, axis - (axis > added));
++    }
++    if (auto reduce = dyn_cast<triton::ReduceOp>(op)) {
++      unsigned reduced = reduce.getAxis();
++      bool result = current.getDefiningOp() == op;
++      unsigned in = axis + (result && axis >= reduced);
++      if (in == reduced)
++        return false;
++      axes[op] = reduced - (in < reduced);
++      for (Value v : op->getOperands())
++        if (!include(v, in))
++          return false;
++      for (Value v : op->getResults())
++        if (!include(v, in - (in > reduced)))
++          return false;
++      return true;
++    }
++    if (auto constant = dyn_cast<arith::ConstantOp>(op))
++      return isa<DenseElementsAttr>(constant.getValue());
++    if (!op->hasTrait<OpTrait::Elementwise>() &&
++        !isa<triton::SplatOp, triton::BroadcastOp, triton::AddPtrOp,
++             triton::LoadOp, triton::StoreOp>(op))
++      return false;
++    for (Value v : op->getOperands())
++      if (!include(v, axis))
++        return false;
++    for (Value v : op->getResults())
++      if (!include(v, axis))
++        return false;
++    return true;
++  }
++
++public:
++  bool fold(Value root, unsigned axis) {
++    if (!include(root, axis))
++      return false;
++    while (!pending.empty()) {
++      Value v = pending.pop_back_val();
++      unsigned dim = drop.lookup(v);
++      if (!visit(v.getDefiningOp(), v, dim))
++        return false;
++      for (Operation *user : v.getUsers())
++        if (!visit(user, v, dim))
++          return false;
++    }
++    for (auto op : redundant)
++      if (drop.count(op.getSrc()))
++        return false;
++    for (auto [v, dim] : drop) {
++      auto ty = cast<RankedTensorType>(v.getType());
++      auto shape = llvm::to_vector(ty.getShape());
++      shape.erase(shape.begin() + dim);
++      auto narrowed = RankedTensorType::get(shape, ty.getElementType());
++      v.setType(narrowed);
++      if (auto c = v.getDefiningOp<arith::ConstantOp>())
++        c.setValueAttr(cast<DenseElementsAttr>(c.getValue()).reshape(narrowed));
++    }
++    for (auto [op, dim] : axes) {
++      if (auto expand = dyn_cast<triton::ExpandDimsOp>(op))
++        expand.setAxis(dim);
++      else
++        cast<triton::ReduceOp>(op).setAxis(dim);
++    }
++    for (auto op : redundant) {
++      op.replaceAllUsesWith(op.getSrc());
++      op.erase();
++    }
++    return true;
++  }
++};
++
++static void foldSingletonAxes(ModuleOp mod) {
++  foldIndexSqueezes(mod);
++  // Retry from live operations after a fold may have erased expand_dims.
++  while (mod.walk([&](Operation *op) {
++              for (Value v : op->getResults()) {
++                auto ty = dyn_cast<RankedTensorType>(v.getType());
++                if (!ty || ty.getRank() < 3)
++                  continue;
++                for (unsigned d = 0; d < ty.getRank(); ++d)
++                  if (ty.getDimSize(d) == 1 && SingletonAxis().fold(v, d))
++                    return WalkResult::interrupt();
++              }
++              return WalkResult::advance();
++            })
++             .wasInterrupted()) {
++  }
++}
++
+ class ConvertTritonToTritonXPU
+     : public ConvertTritonToTritonXPUBase<ConvertTritonToTritonXPU> {
+ public:
+@@ -911,6 +1120,8 @@
+     ModuleOp mod = getOperation();
+     // type converter. the reason that we cant use TT2TTGPass directly
+     bool tle = this->isTLE;
++    if (!tle && xpu_arch.getValue() == 3)
++      foldSingletonAxes(mod);
+     if (tle && xpu_arch.getValue() == 3)
+       stageTleBf16GlobalAccesses(mod);
+     TritonXPUTypeConverter typeConverter(context, buffer_size, core_num, tle);
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
+@@ -78,17 +78,9 @@
+   return arith::SelectOp::create(b, sel.getLoc(), sel.getCondition(), yes, no);
+ }
+ 
+-bool lowerStorage(FuncOp fn) {
+-  if (!fn.isPublic() || !llvm::hasSingleElement(fn.getBody()))
+-    return false;
+-  SmallVector<Value> pointers;
++bool lowerStorageGroup(FuncOp fn, SmallVector<Value> pointers) {
+   SmallVector<LoadOp> loads;
+   SmallVector<StoreOp> stores;
+-  for (auto arg : fn.getArguments()) {
+-    auto ptr = dyn_cast<PointerType>(arg.getType());
+-    if (ptr && ptr.getAddressSpace() == 1 && ptr.getPointeeType().isBF16())
+-      pointers.push_back(arg);
+-  }
+   // Prove all uses before changing any type. A dot, reduction, atomic, call
+   // or other computation leaves the original lowering untouched.
+   for (size_t i = 0; i < pointers.size(); ++i) {
+@@ -142,6 +134,28 @@
+   }
+   return true;
+ }
++
++bool lowerStorage(FuncOp fn) {
++  if (!fn.isPublic() || !llvm::hasSingleElement(fn.getBody()))
++    return false;
++  SmallVector<Value> pointers;
++  for (auto arg : fn.getArguments()) {
++    auto ptr = dyn_cast<PointerType>(arg.getType());
++    if (ptr && ptr.getAddressSpace() == 1 && ptr.getPointeeType().isBF16())
++      pointers.push_back(arg);
++  }
++  // A descriptor copy can join two parameters. Prove those chains
++  // together first. An unrelated arithmetic argument must not prevent an
++  // independent constant store from preserving its BF16 payload.
++  if (lowerStorageGroup(fn, pointers))
++    return true;
++  if (pointers.size() < 2)
++    return false;
++  bool changed = false;
++  for (Value arg : pointers)
++    changed |= lowerStorageGroup(fn, {arg});
++  return changed;
++}
+ } // namespace
+ 
+ // Only the host descriptor ABI needs expanding. TLE is handled separately.
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp
+@@ -3014,10 +3014,44 @@
+     createDiscreteOffset(m);
+   }
+ 
+-  void createLoadStore(scf::ForOp &forOp, scf::YieldOp &yieldOp, Value &yield,
+-                       int i, Block &block,
++  // A bounds check may guard a whole block transfer. Keep that guard
++  // outside the per-slice loop: slicing a nested DMA's result type does not
++  // slice its memory access. Move the state updates inside a branch only if
++  // the opposite exit forwards *each* corresponding incoming value unchanged.
++  // Follow the result numbers used by the loop, including permutations.
++  static scf::YieldOp getStateUpdate(scf::ForOp loop, scf::YieldOp exit) {
++    if (!exit.getNumOperands())
++      return exit;
++    auto cond = exit.getOperand(0).getDefiningOp<scf::IfOp>();
++    if (!cond || cond.getNumResults() != exit.getNumOperands())
++      return exit;
++    for (Value v : exit.getOperands())
++      if (v.getDefiningOp() != cond.getOperation() || !v.hasOneUse())
++        return exit;
++    for (auto skip : {cond.thenYield(), cond.elseYield()}) {
++      auto update = skip == cond.thenYield() ? cond.elseYield() : cond.thenYield();
++      auto forwards = [&](unsigned i) {
++        auto arg = loop.getRegionIterArgs()[i];
++        auto index = cast<OpResult>(exit.getOperand(i)).getResultNumber();
++        if (skip.getOperand(index) != arg)
++          return false;
++        for (auto *user : arg.getUsers())
++          if (user != skip.getOperation() &&
++              !update->getParentRegion()->isAncestor(user->getParentRegion()))
++            return false;
++        return true;
++      };
++      if (llvm::all_of(llvm::seq<unsigned>(0, exit.getNumOperands()), forwards))
++        return update;
++    }
++    return exit;
++  }
++
++  void createLoadStore(scf::ForOp &forOp, scf::YieldOp yieldOp, unsigned resultNo,
++                       int i,
+                        SmallVector<Operation *> &storeOps) {
+     OpBuilder builder(yieldOp);
++    Value yield = yieldOp.getOperand(resultNo);
+     auto loc = yieldOp->getLoc();
+     Type yieldType = yield.getType();
+     Type yieldElemType = getElementTypeOrSelf(yieldType);
+@@ -3055,15 +3089,15 @@
+       auto inputLoadOp = builder.create<triton::xpu::LoadOp>(
+           loc, yieldType, newAllocaOp, Value(), Value(), Value(), 1,
+           tensorColSize, false, false, false, MemorySyncMode::SYNC);
+-      auto notUsedForYield = [&](OpOperand &operand) {
+-        return !isa<scf::YieldOp>(operand.getOwner());
+-      };
++      // The load must dominate all consumers in the updating region.
++      // The unchanged sibling, if any, still forwards its own iter_args.
++      Block *block = yieldOp->getBlock();
++      inputLoadOp->moveBefore(&block->front());
+       auto forArg = forOp.getRegionIterArgs()[i];
+-      forArg.replaceUsesWithIf(inputLoadOp, notUsedForYield);
+-      // M119: the iter_arg is used by both conditional branches and
+-      // post-branch selects. The incoming value must dominate all of them;
+-      // the block containing the first store can be a child scf.if region.
+-      inputLoadOp->moveBefore(&forOp.getBody()->front());
++      forArg.replaceUsesWithIf(inputLoadOp, [&](OpOperand &operand) {
++        return block->getParent()->isAncestor(operand.getOwner()->getParentRegion());
++      });
++      yield = yieldOp.getOperand(resultNo);
+       // Create Store for Output
+       auto outputStoreOp = builder.create<triton::xpu::StoreOp>(
+           loc, newAllocaOp, yield, Value(), Value(), tensorColSize, false,
+@@ -3100,7 +3134,7 @@
+       }
+ 
+       // Discard Yield by setting initForArg to operand
+-      yieldOp->setOperand(i, initForArg);
++      yieldOp->setOperand(resultNo, initForArg);
+     }
+   }
+ 
+@@ -3141,18 +3175,14 @@
+                          << "[Unroll Control] Hit Unroll Control For\n");
+               vistedForOps.insert(forOp);
+               auto &forBlock = forOp.getRegion().front();
+-              // Materialize the loop's carried state from its own yield.
+-              // A nested if can reorder or partially update its results and
+-              // is not the loop's state contract. Using the then-yield swaps
+-              // Welford mean/m2, loses masked selects and loads in only one
+-              // branch. The regular DAG cloner handles the conditional body.
+               SetVector<Operation *> visitedOps;
+               {
+-
+                 SmallVector<Operation *> storeOps;
+-                auto yieldOp = cast<scf::YieldOp>(forBlock.getTerminator());
+-                for (auto [i, yield] : llvm::enumerate(yieldOp.getOperands())) {
+-                  createLoadStore(forOp, yieldOp, yield, i, forBlock, storeOps);
++                auto exit = cast<scf::YieldOp>(forBlock.getTerminator());
++                auto update = getStateUpdate(forOp, exit);
++                for (auto [i, value] : llvm::enumerate(exit.getOperands())) {
++                  unsigned index = update == exit ? i : cast<OpResult>(value).getResultNumber();
++                  createLoadStore(forOp, update, index, i, storeOps);
+                 }
+                 // Unroll control
+                 for (auto storeOp : storeOps) {
+@@ -3169,7 +3199,7 @@
+                   findDiscretePtrChains(unrollOpTrees, newUnrollOpTrees, plan);
+                   unrollControl(context, newUnrollOpTrees, plan);
+                 }
+-                            }
++              }
+             }
+           }
+         }
+diff --git a/third_party/xpu/python/test/unit/backends/test_xpu_guarded_reductions.py b/third_party/xpu/python/test/unit/backends/test_xpu_guarded_reductions.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_xpu_guarded_reductions.py
+@@ -0,0 +1,81 @@
++"""Offline XPU regressions. Require a real binary, including on the file path."""
++import re
++
++import pytest
++
++import triton
++import triton.language as tl
++from triton._C import libtriton
++from triton.backends.compiler import GPUTarget
++from triton.compiler.compiler import ASTSource
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu"), reason="XPU build required")
++
++
++@triton.jit
++def _masked_update(src, dst, REVERSE: tl.constexpr, HOLES: tl.constexpr):
++    row = tl.program_id(0) * 16 + tl.arange(0, 16)[:, None]
++    col = tl.arange(0, 32)[None, :]
++    total = tl.full((16, 32), 0., tl.float32)
++    weight = tl.full((16, 32), 0., tl.float32)
++    for start in range(0, 33, 32):
++        j = start + col
++        mask = (row < 17) & (j < 33)
++        if HOLES:
++            mask &= j % 7 != 2
++        x = tl.load(src + row * 33 + j, mask, other=0).to(tl.float32)
++        if REVERSE:
++            if start != 0:
++                n, t = weight + 1., total + x
++            else:
++                n, t = tl.full((16, 32), 1., tl.float32), x
++        else:
++            if start == 0:
++                n, t = tl.full((16, 32), 1., tl.float32), x
++            else:
++                n, t = weight + 1., total + x
++        total = tl.where(mask, t, total)
++        weight = tl.where(mask, n, weight)
++    out = tl.sum(total, 1) / tl.sum(weight, 1)
++    tl.store(dst + tl.reshape(row, (16,)), out, tl.reshape(row < 17, (16,)))
++
++
++@triton.jit
++def _singleton(src, dst, WIDTH: tl.constexpr, MIDDLE: tl.constexpr):
++    row = tl.program_id(0)
++    if MIDDLE:
++        i = tl.arange(0, 4)[:, None, None]
++        j = tl.arange(0, 1)[None, :, None]
++    else:
++        i = tl.arange(0, 4)[None, :, None]
++        j = tl.arange(0, 1)[:, None, None]
++    col = tl.arange(0, WIDTH)[None, None, :]
++    offset = ((4 * row + i) * (WIDTH + 5) + j + col)
++    mask = (col < WIDTH - 3) & (col % 7 != 2) & (i < 4)
++    x = tl.load(src + offset, mask, other=0.).to(tl.float32)
++    scale = tl.rsqrt(tl.sum(x * x, 2) + 1.e-5)
++    tl.store(dst + offset, x * scale[:, :, None], mask)
++
++
++def _compile(fn, dtype, kwargs, tmp_path, monkeypatch):
++    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "cache"))
++    monkeypatch.setenv("TRITON_REPRODUCER_PATH", str(tmp_path / "passes"))
++    src = ASTSource(fn, {"src": "*" + dtype, "dst": "*fp32"}, constexprs=kwargs)
++    k = triton.compile(src, target=GPUTarget("cuda", 3, 1), options={"is_sdnn": False, "buffer_size_limit": 512})
++    assert k.asm["xpubin"] and not k.metadata.is_sdnn
++    return (tmp_path / "passes.make_llir.repro.mlir").read_text()
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16"])
++@pytest.mark.parametrize("reverse", [False, True])
++@pytest.mark.parametrize("holes", [False, True])
++def test_masked_updates(dtype, reverse, holes, tmp_path, monkeypatch):
++    _compile(_masked_update, dtype, {"REVERSE": reverse, "HOLES": holes}, tmp_path, monkeypatch)
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16"])
++@pytest.mark.parametrize("middle", [False, True])
++@pytest.mark.parametrize("width", [32, 128])
++def test_singleton_layout(dtype, middle, width, tmp_path, monkeypatch):
++    output = _compile(_singleton, dtype, {"MIDDLE": middle, "WIDTH": width}, tmp_path, monkeypatch)
++    assert not re.search(r"tensor<\d+x\d+x\d+x", output)
+diff --git a/third_party/xpu/python/test/unit/backends/test_xpu_ir_retry.py b/third_party/xpu/python/test/unit/backends/test_xpu_ir_retry.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_xpu_ir_retry.py
+@@ -0,0 +1,86 @@
++"""Exercise the file entry point with real XPU passes and an isolated cache."""
++import hashlib
++
++import pytest
++
++import triton
++from triton._C import libtriton
++from triton.backends.compiler import GPUTarget
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu"), reason="XPU build required")
++
++
++def _input(dtype):
++    return """module {
++  tt.func public @retune(%x: !tt.ptr<T>, %y: !tt.ptr<T>) {
++    %r = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
++    %a = tt.splat %x : !tt.ptr<T> -> tensor<128x!tt.ptr<T>>
++    %b = tt.splat %y : !tt.ptr<T> -> tensor<128x!tt.ptr<T>>
++    %p = tt.addptr %a, %r : tensor<128x!tt.ptr<T>>, tensor<128xi32>
++    %q = tt.addptr %b, %r : tensor<128x!tt.ptr<T>>, tensor<128xi32>
++    %v = tt.load %p : tensor<128x!tt.ptr<T>>
++    tt.store %q, %v : tensor<128x!tt.ptr<T>>
++    tt.return
++  }
++}
++""".replace("<T>", f"<{dtype}>")
++
++
++@pytest.mark.parametrize("dtype", ["f32", "f16", "bf16", "i32"])
++def test_retry_uses_hashed_input(tmp_path, monkeypatch, dtype):
++    from triton.backends.xpu.compiler import XPUBackend
++    from triton.compiler.compiler import IRSource
++
++    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "cache"))
++    path = tmp_path / "retry.ttir"
++    content = _input(dtype)
++    path.write_text(content)
++    original = IRSource.make_ir
++    check = XPUBackend.is_elf_stack_size_oob
++    attempts = []
++    modules = []
++
++    def capture(self, *args, **kwargs):
++        module = original(self, *args, **kwargs)
++        assert module.verify()
++        assert self.hash() == hashlib.sha256(content.encode()).hexdigest()
++        assert all(module is not prev for prev in modules)
++        modules.append(module)
++        return module
++
++    def reject_first(elf, margin=0):
++        attempts.append(elf)
++        if len(attempts) == 1:
++            # Re-reading a replaced input would compile the wrong cache key.
++            path.write_text("replaced")
++            return True
++        return check(elf, margin)
++
++    monkeypatch.setattr(IRSource, "make_ir", capture)
++    monkeypatch.setattr(XPUBackend, "is_elf_stack_size_oob", staticmethod(reject_first))
++    k = triton.compile(str(path), target=GPUTarget("cuda", 3, 1), options={"buffer_size_limit": 512})
++    assert k.asm["xpubin"] and k.metadata.buffer_size_limit == 256
++    assert len(attempts) == len(modules) == 2
++    assert path.read_text() == "replaced"
++
++
++@pytest.mark.parametrize("budget,expected", [(16, [16]), (24, [24, 16]), (63, [63, 31, 16]), (128, [128, 64, 32, 16])])
++def test_oversize_terminates_at_minimum(tmp_path, monkeypatch, budget, expected):
++    from triton.backends.xpu.compiler import XPUBackend
++
++    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "cache"))
++    path = tmp_path / "minimum.ttir"
++    path.write_text(_input("f32"))
++    seen = []
++    lower = XPUBackend.make_ttxir
++
++    def track(module, metadata, options):
++        seen.append(metadata["buffer_size_limit"])
++        assert seen == expected[:len(seen)]
++        return lower(module, metadata, options)
++
++    monkeypatch.setattr(XPUBackend, "make_ttxir", staticmethod(track))
++    monkeypatch.setattr(XPUBackend, "is_elf_stack_size_oob", staticmethod(lambda elf, margin=0: True))
++    with pytest.raises(RuntimeError, match="Failed to tune buffer size"):
++        triton.compile(str(path), target=GPUTarget("cuda", 3, 1), options={"buffer_size_limit": budget})
++    assert seen == expected
+diff --git a/third_party/xpu/python/test/unit/backends/test_xpu_jit_identity.py b/third_party/xpu/python/test/unit/backends/test_xpu_jit_identity.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_xpu_jit_identity.py
+@@ -0,0 +1,106 @@
++"""Host-only regression for the XPU memoized key, warm grid proxy and hook ABI."""
++import json
++from types import SimpleNamespace
++
++import pytest
++import triton
++import triton.language as tl
++
++from triton import knobs
++from triton._C import libtriton
++from triton.runtime.jit import compute_cache_key
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu"), reason="XPU runtime required")
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16", "i32"])
++@pytest.mark.parametrize("case", ["argument", "nested", "option", "option_tuple", "default", "grid"])
++def test_hot_key_equals_cold_key(dtype, case):
++    memo = {}
++    for v in (1, True, 1., 0., -0., False, 0, -0., True):
++        actual = v if case == "argument" else ((v,), "x") if case == "nested" else 0
++        spec = [("*" + dtype, "D"), ("constexpr", actual)]
++        opts = dict(grid=(1,), num_warps=4)
++        if case == "option":
++            opts["enable_fp_fusion"] = v
++        elif case == "option_tuple":
++            opts["cluster_dims"] = (v, 1, 1)
++        elif case == "default":
++            opts = dict(debug=v, instrumentation_mode="", grid=(1,))
++        elif case == "grid":
++            opts = dict(debug=False, instrumentation_mode="", grid=(v,))
++        assert compute_cache_key(memo, spec, opts) == compute_cache_key({}, spec, opts)
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16", "i32"])
++@pytest.mark.parametrize("cooperative", [None, True, False])
++def test_hook_signature(dtype, cooperative):
++    @triton.jit
++    def f(x, k: tl.constexpr):
++        pass
++
++    opts = SimpleNamespace(num_warps=4, num_ctas=1, num_stages=1, enable_fp_fusion=True, extern_libs=())
++    if cooperative is not None:
++        opts.launch_cooperative_grid = cooperative
++    calls = []
++
++    def receive(**kwargs):
++        calls.append(kwargs)
++        return True
++
++    signature = {"x": "*" + dtype, "k": "constexpr"}
++    for warm in (True, False):
++        assert f._call_hook(receive, "memo", signature, 0, {(1,): 7}, opts, [{}], warm)
++        call = calls[-1]
++        assert call["is_manual_warmup"] is warm
++        assert call["compile"]["launch_cooperative_grid"] is bool(cooperative)
++        assert "x: *" + dtype + ", k: constexpr" in call["repr"]
++        assert json.loads(call["compile"]["specialization_data"])["signature"] == signature
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16", "i32"])
++@pytest.mark.parametrize("keyword", [False, True])
++def test_grid_proxy_preserves_key_and_observes_eviction(dtype, keyword, monkeypatch):
++    from triton.runtime import driver
++
++    @triton.jit
++    def f(x, k: tl.constexpr):
++        pass
++
++    mock = SimpleNamespace(get_current_device=lambda: 0, get_current_stream=lambda device: 0)
++    monkeypatch.setattr(driver, "_active", mock)
++    cache = {}
++    seen = []
++    built = []
++
++    def bind(x, k, **options):
++        return {"x": x, "k": k}, [("*" + dtype, "D"), ("constexpr", k)], options
++
++    def compile_kernel(key, *args, **kwargs):
++        built.append(key)
++        obj = SimpleNamespace(function=len(built), packed_metadata=None, launch_metadata=lambda *args: None,
++                              run=lambda *args: seen.append((key, args[-1])))
++        cache[key] = obj
++        return obj
++
++    f.device_caches[0] = (cache, {}, None, SimpleNamespace(binary_ext="xpubin"), bind)
++    monkeypatch.setattr(f, "_pack_args", lambda *args: (None, {}, {}, [{}]))
++    monkeypatch.setattr(f, "_do_compile", compile_kernel)
++    hooks = []
++    with knobs.runtime.scope():
++        knobs.runtime.disable_launch_fast_path = False
++        launch = f[(1,)]
++
++        def run(value):
++            return launch(x=7, k=value) if keyword else launch(7, value)
++
++        first = run(0.)
++        f.add_pre_run_hook(lambda *args, **kwargs: hooks.append(1))
++        assert run(-0.) is not first
++        assert run(0.) is first
++        cache.clear()
++        assert run(0.) is not first
++        assert len(hooks) == 3 and len(seen) == 4 and len(built) == 3
++        assert f[lambda args: (len(args) - 1,)](7, 0.) is run(0.)
++        assert f[lambda args: [2]](7, 0.) is not run(0.)
++        assert len(built) == 4
+diff --git a/third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py b/third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py
+@@ -0,0 +1,46 @@
++"""A masked gather must preserve the prefill even when the fallback address is valid."""
++import pytest
++import torch
++
++import triton
++import triton.language as tl
++from triton._C import libtriton
++
++
++@triton.jit
++def _masked_sum(a, o, N: tl.constexpr, B: tl.constexpr, MODE: tl.constexpr, OTHER: tl.constexpr):
++    lane = tl.arange(0, B)
++    if MODE == 3:
++        lane = lane.to(tl.int64)
++    valid = lane < N
++    if MODE == 1:
++        valid &= (lane % 3) != 1
++    if MODE == 2:
++        valid &= (lane & 1) != 0
++    addr = tl.where(valid, lane, 0)
++    v = tl.load(a + addr, mask=valid, other=OTHER)
++    tl.store(o, tl.sum(v, 0))
++
++
++CASES = [(33, 64, 0, 0), (33, 64, 0, -2), (47, 128, 1, -2), (47, 128, 2, 0), (0, 64, 0, -2),
++         (64, 64, 0, -2), (513, 1024, 1, 0), (33, 64, 3, -2)]
++
++
++@pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(), reason="requires a visible XPU")
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16, torch.int32])
++@pytest.mark.parametrize("n,b,mode,other", CASES)
++def test_masked_sum(dtype, n, b, mode, other):
++    lane = torch.arange(b)
++    valid = lane < n
++    if mode == 1:
++        valid &= lane % 3 != 1
++    if mode == 2:
++        valid &= (lane & 1) != 0
++    src = (lane + 1 if n == 33 else torch.ones_like(lane)).to(dtype)
++    expected = torch.where(valid, src.to(torch.float64), float(other)).sum().item()
++    out_dtype = torch.int32 if dtype == torch.int32 else torch.float32
++    dst = torch.full((17,), -777, dtype=out_dtype, device="cuda")
++    kernel = _masked_sum[(1,)](src.cuda(), dst, n, b, mode, other, num_warps=4, num_stages=1, is_sdnn=False)
++    actual = dst.cpu()
++    assert kernel.asm["xpubin"] and actual[0].item() == expected
++    assert torch.all(actual[1:] == -777)
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py b/third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py
+@@ -0,0 +1,58 @@
++"""KL3 must transport BF16 fill values as words, including on partially filled tiles."""
++import pytest
++import torch
++
++import triton
++import triton.language as tl
++from triton._C import libtriton
++
++
++@triton.jit
++def _fill(dst, V: tl.constexpr, DT: tl.constexpr, B: tl.constexpr, MODE: tl.constexpr):
++    lane = tl.arange(0, B)
++    i = tl.program_id(0) * B + lane
++    x = tl.full((B,), V, DT)
++    if MODE == 0:
++        tl.store(dst + i, x)
++    elif MODE == 1:
++        tl.store(dst + i, x, i < B * 2 - 13)
++    else:
++        tl.store(dst + i, x, lane < B - 7)
++
++
++@triton.jit
++def _independent_fill(dst, a, other, V: tl.constexpr, B: tl.constexpr):
++    i = tl.program_id(0) * B + tl.arange(0, B)
++    x = tl.load(a + i).to(tl.float32)
++    tl.store(other + i, x * 2.)
++    tl.store(dst + i, tl.full((B,), V, tl.bfloat16))
++
++
++@pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(), reason="requires a visible XPU")
++@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
++@pytest.mark.parametrize("mode", [0, 1, 2])
++def test_sdnn_fill_bits(dtype, mode):
++    block = 256
++    lane = torch.arange(2 * block)
++    mask = [lane < 2 * block, lane < 2 * block - 13, (lane % block) < block - 7][mode]
++    for value in (0., -0., 1., 2., -7., 1.e-9, -1.e-9, 1.00390625, 1.01171875, 0.):
++        reference = torch.full((2 * block + 32,), 39., dtype=dtype)
++        dst = reference.cuda()
++        reference[:2 * block][mask] = value
++        k = _fill[(2,)](dst, value, getattr(tl, str(dtype).split(".")[-1]), block, mode, is_sdnn=True)
++        assert k.metadata.is_sdnn
++        assert torch.equal(dst.cpu().view(torch.uint8), reference.view(torch.uint8))
++
++
++@pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(), reason="requires a visible XPU")
++@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
++def test_sdnn_fill_keeps_independent_math(dtype):
++    x = torch.linspace(-3., 3., 512, dtype=dtype)
++    out = torch.empty_like(x, device="cuda")
++    dst = torch.empty_like(out, dtype=torch.bfloat16)
++    for value in (-0., 2., -7.):
++        k = _independent_fill[(2,)](dst, x.cuda(), out, value, 256, is_sdnn=True)
++        assert k.metadata.is_sdnn
++        ref = torch.full((512,), value, dtype=torch.bfloat16)
++        assert torch.equal(dst.cpu().view(torch.uint8), ref.view(torch.uint8))
++        assert torch.equal(out.cpu(), x * 2)
+diff --git a/third_party/xpu/python/triton/compiler/compiler.py b/third_party/xpu/python/triton/compiler/compiler.py
+--- a/third_party/xpu/python/triton/compiler/compiler.py
++++ b/third_party/xpu/python/triton/compiler/compiler.py
+@@ -13,6 +13,7 @@
+ from pathlib import Path
+ import re
+ import functools
++import tempfile
+ import os
+ import time
+ import copy
+@@ -90,6 +91,7 @@
+ 
+     def __init__(self, path, context, backend):
+         self.path = path
++        self._consumed = False
+         self.backend = backend
+         path = Path(path)
+         self.ext = path.suffix[1:]
+@@ -118,8 +120,19 @@
+         return hashlib.sha256(self.src.encode("utf-8")).hexdigest()
+ 
+     def make_ir(self, target: GPUTarget, options, codegen_fns, module_map, context):
+-        self.module.context = context
+-        return self.module
++        # The XPU stack-budget loop can lower this source more than once.
++        # Passes mutate the module in place. A retry must start from the same
++        # text that was hashed, even if the original file no longer exists.
++        if self._consumed:
++            with tempfile.TemporaryDirectory() as tmp:
++                path = Path(tmp) / Path(self.path).name
++                path.write_text(self.src)
++                module = ir.parse_mlir_module(str(path), context)
++        else:
++            self._consumed = True
++            module = self.module
++        module.context = context
++        return module
+ 
+     def parse_options(self):
+         # Backends that select a whole pipeline from is_sdnn have
+@@ -457,9 +470,9 @@
+                                            "tle.gpu.alloc shape / block). Set "
+                                            "TRITONXPU_TILE_REPORT=1 for the compiler-side "
+                                            "breakdown.")
+-                    if metadata["buffer_size_limit"] == 16:
++                    if metadata["buffer_size_limit"] <= 16:
+                         raise RuntimeError("Failed to tune buffer size.")
+-                    metadata["buffer_size_limit"] = metadata["buffer_size_limit"] // 2
++                    metadata["buffer_size_limit"] = max(16, metadata["buffer_size_limit"] // 2)
+                     module = src.make_ir(target, options, codegen_fns, module_map, context)
+                 else:
+                     module = cur_module
+diff --git a/third_party/xpu/python/triton/runtime/jit.py b/third_party/xpu/python/triton/runtime/jit.py
+--- a/third_party/xpu/python/triton/runtime/jit.py
++++ b/third_party/xpu/python/triton/runtime/jit.py
+@@ -608,16 +608,21 @@
+         else:
+             spec = str(_replace_callables(specialization))
+             break
+-    # Look the memoized key up under the options dict itself rather than its repr:
+-    # `str(options)` costs ~0.5us and this runs on every launch. Two dicts that
+-    # differ only in insertion order get separate entries, which only duplicates a
+-    # cache line, never returns the wrong kernel.
+-    key = (spec, tuple(options.items()))
+-    try:
+-        cache_key = kernel_key_cache.get(key, None)
+-    except TypeError:  # an option value that is not hashable (e.g. a list)
++    # A warm lookup must select exactly the same key as a cold one.
++    # Tuple equality would conflate e.g. True and 1, also inside options.
++    # Keep the common XPU launch allocation-light. Its field order is fixed
++    # and all its values have distinct, unambiguous types.
++    if len(options) == 3 and tuple(options) == ("debug", "instrumentation_mode", "grid"):
++        debug, mode, grid = options.values()
++        if (type(debug) is bool and type(mode) is str and type(grid) is tuple and 1 <= len(grid) <= 3
++                and type(grid[0]) is int and (len(grid) == 1 or type(grid[1]) is int)
++                and (len(grid) < 3 or type(grid[2]) is int)):
++            key = (spec, (debug, mode, grid))
++        else:
++            key = (spec, str(options))
++    else:
+         key = (spec, str(options))
+-        cache_key = kernel_key_cache.get(key, None)
++    cache_key = kernel_key_cache.get(key)
+     if cache_key is not None:
+         return cache_key
+ 

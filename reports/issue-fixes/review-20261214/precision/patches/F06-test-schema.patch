@@ -1,0 +1,48 @@
+--- a/python/test/unit/runtime/test_graph_fusion_fp16_vendor_linear.py
++++ b/python/test/unit/runtime/test_graph_fusion_fp16_vendor_linear.py
+@@ -10,7 +10,7 @@
+ from triton.experimental.graph_fusion import _operator_precision as precision
+ 
+ 
+-@pytest.fixture
++@pytest.fixture(scope="session")
+ def vendor():
+     # Stock Torch CI has no P800 operator. A CPU-only fragment suffices to
+     # exercise discovery and the fake ABI without requiring accelerator kernels.
+@@ -19,6 +19,10 @@
+     else:
+         lib = torch.library.Library('_dynamo_workaround', 'FRAGMENT')
+         lib.define('linear(Tensor input, Tensor weight, Tensor? bias=None) -> Tensor')
++        # FX may keep an OpOverloadPacket after this test returns.
++        # Keep its schema alive for the lifetime of this test module.
++        global _linear_test_schema
++        _linear_test_schema = lib
+         yield torch.ops._dynamo_workaround.linear
+ 
+ 
+--- a/python/test/unit/runtime/test_graph_fusion_model_inductor.py
++++ b/python/test/unit/runtime/test_graph_fusion_model_inductor.py
+@@ -96,6 +96,10 @@
+         library = torch.library.Library('_dynamo_workaround', 'FRAGMENT')
+         if not hasattr(torch.ops._dynamo_workaround, 'linear'):
+             library.define('linear(Tensor input, Tensor weight, Tensor? bias=None) -> Tensor')
++            # FX may keep an OpOverloadPacket after this test returns.
++            # Keep its schema alive for the lifetime of this test module.
++            global _linear_test_schema
++            _linear_test_schema = library
+         x, weight, bias = torch.randn(2, 3), torch.randn(4, 3), torch.randn(4)
+         for target in (torch.ops._dynamo_workaround.linear, torch.ops._dynamo_workaround.linear.default):
+             with self.subTest(target=target):
+--- a/python/test/unit/runtime/test_graph_fusion_symbolic_linear.py
++++ b/python/test/unit/runtime/test_graph_fusion_symbolic_linear.py
+@@ -13,6 +13,10 @@
+     registry = torch.library.Library('_dynamo_workaround', 'FRAGMENT')
+     if not hasattr(torch.ops._dynamo_workaround, 'linear'):
+         registry.define('linear(Tensor input, Tensor weight, Tensor? bias=None) -> Tensor')
++        # FX may keep an OpOverloadPacket after this test returns.
++        # Keep its schema alive for the lifetime of this test module.
++        global _linear_test_schema
++        _linear_test_schema = registry
+     packet = torch.ops._dynamo_workaround.linear
+     target = packet.default if overload else packet
+     gm = torch.fx.symbolic_trace(lambda x,w: target(x,w,None))

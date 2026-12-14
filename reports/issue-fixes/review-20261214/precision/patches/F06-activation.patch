@@ -1,0 +1,142 @@
+--- a/python/triton/experimental/graph_fusion/_p800_native_activation.py
++++ b/python/triton/experimental/graph_fusion/_p800_native_activation.py
+@@ -316,6 +316,7 @@
+ def retune_gelu(mod, metadata):
+     """Preserve the native 512-entry ABI, refine the GELU interpolation grid."""
+     from triton._C.libtriton import xpu
++    from ._p800_tables import _function_name
+     with tempfile.TemporaryDirectory(prefix='gelu-lut-', dir=os.environ['TRITON_CACHE_DIR']) as directory:
+         text = serialize(mod, directory, 'before_gelu_lut_refinement')
+         records = []
+@@ -335,8 +336,9 @@
+         assert len(records) == 1
+         result = parse(mod, changed, Path(directory) / 'gelu-lut-refined.mlir')
+         info = xpu.get_lut_info(result)
+-        assert list(info) == ['tt.gelu']
+-        gelu = info['tt.gelu']
++        gelus = [value for key, value in info.items() if _function_name(key) == 'tt.gelu']
++        assert len(gelus) == 1, 'unknown native GELU table set'
++        gelu = gelus[0]
+         assert (gelu.dtype, gelu.mode, gelu.size, gelu.min, gelu.interval) == (0, 1, 512, -8.0, 0.015625)
+         metadata['native_gelu_lut_refinement'] = json.dumps(records)
+         return result
+@@ -368,6 +370,27 @@
+     if not (len(repairs) == repair_count == capture_count <= 1):
+         raise RuntimeError('unknown rank-1 wrap capture/repair pipeline')
+ 
++    # Backend versions can normalize the requested range before registering
++    # passes. Match the pass boundary, independently of the range variable.
++    def registers(stmt, name):
++        return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
++                and ast.unparse(stmt.value.func) == 'xpu.passes.ttsdnnir.' + name
++                and len(stmt.value.args) > 0 and ast.unparse(stmt.value.args[0]) == 'pm')
++
++    fuse = 'add_tritonsdnn_fuse_relu_activation_pass'
++    table = 'add_tritonsdnn_ew_act_table_pass'
++    boundaries = []
++    for parent in ast.walk(tree):
++        for _, block in ast.iter_fields(parent):
++            if not isinstance(block, list):
++                continue
++            for prior, choice in zip(block, block[1:]):
++                if (registers(prior, fuse) and isinstance(choice, ast.If) and choice.orelse
++                        and all(registers(branch[-1], table) for branch in (choice.body, choice.orelse))):
++                    boundaries.append(choice)
++    if len(boundaries) != 1 or sum(registers(n, table) for n in ast.walk(tree)) != 2:
++        raise RuntimeError('unknown native SDNN activation pipeline')
++
+     class InsertStage(ast.NodeTransformer):
+         count = 0
+         table_count = 0
+@@ -380,7 +403,7 @@
+                 late.body = [node]
+                 return late
+             self.generic_visit(node)
+-            if ast.unparse(node.test) == "opt.exp_range != ':0'":
++            if node is boundaries[0]:
+                 self.table_count += 1
+                 return [node] + ast.parse(
+                     "if metadata.get('native_exact_gelu', '[]') != '[]':\n    pm.run(mod, 'after_native_activation_table')\n    mod = _native_retune_gelu(mod, metadata)\n    pm = ir.pass_manager(mod.context)\n    pm.enable_debug()"
+--- a/python/test/unit/runtime/test_graph_fusion_p800_activation.py
++++ b/python/test/unit/runtime/test_graph_fusion_p800_activation.py
+@@ -51,6 +51,40 @@
+                 with self.assertRaisesRegex(RuntimeError, "unknown native SDNN"):
+                     activation.install_stage(pipeline)
+ 
++    def test_table_boundary_uses_passes_and_preserves_range_choice(self):
++        source = """def make_ttxir(mod, metadata, opt):
++    pm = mod
++    window = opt.exp_range
++    xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
++    if window != ':0':
++        value = parse_floating_range_string(window)
++        xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, value)
++    else:
++        xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
++    return mod
++"""
++        table = 'xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass'
++        for text in (source, source.replace('window', 'opt.exp_range').replace('    opt.exp_range = opt.exp_range\n', '')):
++            with self.subTest(source=text), mock.patch('inspect.getsource', return_value=text):
++                activation.install_stage.cache_clear()
++                run = activation.install_stage(_unsupported_pipeline)
++                manager, api = object(), mock.Mock()
++                run.__globals__.update(xpu=api, parse_floating_range_string=lambda s: s)
++                for value in (':0', '-10:5'):
++                    api.reset_mock()
++                    run(manager, {}, mock.Mock(exp_range=value, arch=3))
++                    self.assertEqual(api.passes.ttsdnnir.method_calls, [
++                        mock.call.add_tritonsdnn_fuse_relu_activation_pass(manager, 3),
++                        mock.call.add_tritonsdnn_ew_act_table_pass(manager, None if value == ':0' else value),
++                    ])
++        for text in (source.replace(table + '(pm, None)', 'pass'),
++                     source.replace(table + '(pm, value)', table + '(pm, value)\n        ' + table + '(pm, value)'),
++                     source.replace('if window', 'another_pass(pm)\n    if window')):
++            with self.subTest(source=text), mock.patch('inspect.getsource', return_value=text):
++                activation.install_stage.cache_clear()
++                with self.assertRaisesRegex(RuntimeError, 'unknown native SDNN'):
++                    activation.install_stage(_unsupported_pipeline)
++
+     def test_real_exp_cannot_be_reinterpreted_as_gelu_placeholder(self):
+         module = object()
+         text = "%actual = math.exp %x : tensor<32x32xf32>"
+--- a/python/triton/experimental/graph_fusion/_p800_tables.py
++++ b/python/triton/experimental/graph_fusion/_p800_tables.py
+@@ -6,9 +6,9 @@
+ 
+ 
+ def _function_name(name):
+-    # KL3 distinguishes exponent and sigmoid tables by range. Preserve the
++    # KL3 distinguishes activation tables by range. Preserve the
+     # complete record in the cache key and only strip it for dispatch.
+-    match = re.fullmatch(r'(math\.exp2?|tt\.sigmoid)@[0-9]+:[0-9]+', name)
++    match = re.fullmatch(r'(math\.(?:exp2?|log2?|rsqrt)|tt\.(?:sigmoid|gelu|silu|tanh))@[0-9]+:[0-9]+', name)
+     return match.group(1) if match else name
+ 
+ 
+@@ -25,6 +25,8 @@
+         'math.exp': np.exp,
+         'math.exp2': np.exp2,
+         'math.log2': np.log2,
++        'math.log': np.log,
++        'math.rsqrt': lambda x: 1.0 / np.sqrt(x),
+         'tt.gelu': lambda x: torch.nn.functional.gelu(torch.tensor(x)).item(),
+         'tt.tanh': np.tanh,
+         'tt.silu': lambda x: x / (1.0 + np.exp(-x)),
+--- a/python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py
++++ b/python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py
+@@ -663,9 +663,12 @@
+ 
+ def test_lut_range_suffix_preserves_the_activation():
+     from triton.experimental.graph_fusion._p800_tables import _function_name
+-    for op in ('math.exp', 'math.exp2', 'tt.sigmoid'):
++    for op in ('math.exp', 'math.exp2', 'math.log', 'math.log2', 'math.rsqrt', 'tt.sigmoid', 'tt.gelu',
++               'tt.silu', 'tt.tanh'):
+         assert _function_name(op) == _function_name(op + '@3246374912:4') == op
+-    for key in ('math.exp@bad', 'tt.sigmoid@bad', 'tt.gelu@1:2', 'math.exp3@1:2'):
++    assert _function_name('tt.gelu@3238002688:4') == _function_name('tt.gelu@1:2') == 'tt.gelu'
++    for key in ('math.exp@bad', 'tt.sigmoid@bad', 'tt.gelu@1:', 'tt.gelu@1:2x', 'tt.gelu@1:2@3:4',
++                'tt.fake@1:2', 'math.exp3@1:2'):
+         assert _function_name(key) == key
+ 
+ 

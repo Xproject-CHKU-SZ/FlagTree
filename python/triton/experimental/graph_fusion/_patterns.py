@@ -57,6 +57,54 @@ def _bind(node, names, defaults=None):
     return bound if all(name in bound for name in names) else None
 
 
+def _activation_args(node, *, product):
+    """Bind the pure tensor forms of multiplication and sigmoid only."""
+    if not isinstance(node, fx.Node):
+        return None
+    target = node.target
+    if product and node.op == 'call_function' and target is operator.mul:
+        return node.args if len(node.args) == 2 and not node.kwargs else None
+    methods = ('mul', 'multiply') if product else ('sigmoid',)
+    functions = (torch.mul, torch.multiply) if product else (torch.sigmoid,)
+    aten = torch.ops.aten
+    overloads = (aten.mul.Tensor, aten.mul.Scalar, aten.multiply.Tensor, aten.multiply.Scalar) if product else (
+        aten.sigmoid.default,)
+    names = ('self', 'other') if product else ('self',)
+    if len(node.args) > len(names):
+        return None
+    if node.op == 'call_method':
+        if target not in methods or not node.args:
+            return None
+        bound = _bind(node, names)
+    elif node.op == 'call_function' and any(target is fn for fn in functions):
+        names = ('input', *names[1:])
+        bound = _bind(node, (*names, 'out'), {'out': None})
+    elif node.op == 'call_function' and any(target is fn for fn in overloads):
+        bound = _bind(node, names)
+    else:
+        return None
+    if not bound or bound.get('out') is not None:
+        return None
+    return tuple(bound[key] for key in names)
+
+
+def _quickgelu(node):
+    """Return the exact expression. Consumers decide how to handle extra users."""
+    product = _activation_args(node, product=True)
+    if not product:
+        return None
+    for x, signal in (product, product[::-1]):
+        args = _activation_args(signal, product=False)
+        if not args or not isinstance(x, fx.Node):
+            continue
+        scale, = args
+        factors = _activation_args(scale, product=True)
+        if factors and any(factors[i] is x and type(factors[1 - i]) is float and factors[1 - i] == 1.702
+                           for i in (0, 1)):
+            return Match('quick_gelu', (scale, signal, node), (x,))
+    return None
+
+
 def _pair(node, kind):
     if not isinstance(node, fx.Node):
         return None

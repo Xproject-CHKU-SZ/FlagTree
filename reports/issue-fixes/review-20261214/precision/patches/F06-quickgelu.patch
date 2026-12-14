@@ -1,0 +1,327 @@
+--- a/python/triton/experimental/graph_fusion/_model_inductor.py
++++ b/python/triton/experimental/graph_fusion/_model_inductor.py
+@@ -44,6 +44,7 @@
+     across masks or other mutations is performed. Inductor may choose multiple
+     kernels when a supported reduction schedule is more profitable.
+     """
++    from ._patterns import _quickgelu
+     graph = gm.graph
+     records = []
+     for node in list(graph.nodes):
+@@ -90,24 +91,9 @@
+             node.replace_all_uses_with(result)
+             graph.erase_node(node)
+             graph.erase_node(add)
+-        elif _is_call(node, (operator.mul, torch.mul, torch.ops.aten.mul.Tensor)):
+-            if len(node.args) != 2 or node.kwargs:
+-                continue
+-            x, sig = node.args
+-            if not _is_call(sig, (torch.sigmoid, torch.ops.aten.sigmoid.default)):
+-                x, sig = sig, x
+-            if (not _is_call(sig, (torch.sigmoid, torch.ops.aten.sigmoid.default))
+-                    or len(sig.args) != 1 or sig.kwargs):
+-                continue
+-            scale = sig.args[0]
+-            # Inner operations must also be pure. Replacing an out= call
+-            # would discard its write even when the return has one user.
+-            if (not _is_call(scale, (operator.mul, torch.mul, torch.ops.aten.mul.Tensor))
+-                    or len(scale.args) != 2 or scale.kwargs):
+-                continue
+-            if not ((scale.args[0] is x and scale.args[1] == 1.702) or
+-                    (scale.args[1] is x and scale.args[0] == 1.702)):
+-                continue
++        elif (match := _quickgelu(node)) is not None:
++            x, = match.inputs
++            scale, sig, _ = match.nodes
+             if len(scale.users) != 1 or len(sig.users) != 1 or scale.next is not sig or sig.next is not node:
+                 continue
+             value = _value(x)
+--- a/python/triton/experimental/graph_fusion/_patterns.py
++++ b/python/triton/experimental/graph_fusion/_patterns.py
+@@ -55,6 +55,54 @@
+         bound[name] = value
+     bound.update(node.kwargs)
+     return bound if all(name in bound for name in names) else None
++
++
++def _activation_args(node, *, product):
++    """Bind the pure tensor forms of multiplication and sigmoid only."""
++    if not isinstance(node, fx.Node):
++        return None
++    target = node.target
++    if product and node.op == 'call_function' and target is operator.mul:
++        return node.args if len(node.args) == 2 and not node.kwargs else None
++    methods = ('mul', 'multiply') if product else ('sigmoid',)
++    functions = (torch.mul, torch.multiply) if product else (torch.sigmoid,)
++    aten = torch.ops.aten
++    overloads = (aten.mul.Tensor, aten.mul.Scalar, aten.multiply.Tensor, aten.multiply.Scalar) if product else (
++        aten.sigmoid.default,)
++    names = ('self', 'other') if product else ('self',)
++    if len(node.args) > len(names):
++        return None
++    if node.op == 'call_method':
++        if target not in methods or not node.args:
++            return None
++        bound = _bind(node, names)
++    elif node.op == 'call_function' and any(target is fn for fn in functions):
++        names = ('input', *names[1:])
++        bound = _bind(node, (*names, 'out'), {'out': None})
++    elif node.op == 'call_function' and any(target is fn for fn in overloads):
++        bound = _bind(node, names)
++    else:
++        return None
++    if not bound or bound.get('out') is not None:
++        return None
++    return tuple(bound[key] for key in names)
++
++
++def _quickgelu(node):
++    """Return the exact expression. Consumers decide how to handle extra users."""
++    product = _activation_args(node, product=True)
++    if not product:
++        return None
++    for x, signal in (product, product[::-1]):
++        args = _activation_args(signal, product=False)
++        if not args or not isinstance(x, fx.Node):
++            continue
++        scale, = args
++        factors = _activation_args(scale, product=True)
++        if factors and any(factors[i] is x and type(factors[1 - i]) is float and factors[1 - i] == 1.702
++                           for i in (0, 1)):
++            return Match('quick_gelu', (scale, signal, node), (x,))
++    return None
+ 
+ 
+ def _pair(node, kind):
+--- a/python/triton/experimental/graph_fusion/_template_local_fusion.py
++++ b/python/triton/experimental/graph_fusion/_template_local_fusion.py
+@@ -13,30 +13,12 @@
+ import torch
+ from torch import fx
+ 
+-from ._patterns import FusionTemplate, Match, Registry, default_registry, _pair, _bind
++from ._patterns import FusionTemplate, Registry, default_registry, _pair, _bind, _quickgelu
+ from ._local_fusion import _ambient_supported, _p800_model, _signature
+ 
+ 
+ class _NoCompiledRegion(ValueError):
+     """A recognized graph has no region with an admitted compilation ABI."""
+-
+-
+-def _quickgelu(node):
+-    def mul(n):
+-        return (isinstance(n, fx.Node) and n.op == 'call_function'
+-                and n.target in (operator.mul, torch.mul) and len(n.args) == 2 and not n.kwargs)
+-    if not mul(node):
+-        return None
+-    for x, sigmoid in (node.args, node.args[::-1]):
+-        if (not isinstance(x, fx.Node) or not isinstance(sigmoid, fx.Node)
+-                or sigmoid.op != 'call_function' or sigmoid.target is not torch.sigmoid
+-                or len(sigmoid.args) != 1 or sigmoid.kwargs):
+-            continue
+-        scale = sigmoid.args[0]
+-        if mul(scale) and any(scale.args[i] is x and type(scale.args[1-i]) in (int, float)
+-                             and scale.args[1-i] == 1.702 for i in (0, 1)):
+-            return Match('quick_gelu', (scale, sigmoid, node), (x,))
+-    return None
+ 
+ 
+ def discover_regions(gm, templates=None):
+@@ -46,7 +28,7 @@
+     computation, mutation, or use may be moved across that boundary.
+     """
+     registry = Registry((*default_registry(private_relu=True).templates,
+-                         FusionTemplate('quick_gelu', 1, 40, _quickgelu)))
++                         FusionTemplate('quick_gelu', 2, 40, _quickgelu)))
+     calls = [n for n in gm.graph.nodes if n.op.startswith('call_')]
+     position = {n:i for i,n in enumerate(calls)}
+     occupied, selected, rejected = set(), [], []
+@@ -426,8 +408,8 @@
+         return {}
+     families = sorted({r['template'] for g in discovery for r in g['regions']} - {'quick_gelu'})
+     quick = any(r['template']=='quick_gelu' for g in discovery for r in g['regions'])
+-    record.update(state='proposed' if families else 'no_supported_regions', discovery=discovery,
+-        registry_templates=[t.template_id for t in default_registry().templates],
++    record.update(state='proposed' if families or quick else 'no_supported_regions', discovery=discovery,
++        registry_templates=[t.template_id for t in default_registry().templates] + ['quick_gelu'],
+         capture_source='original_dtype', implementations={}, rejected_implementations=[],
+         scope='contiguous pure registry regions; live intermediates retained as extra outputs')
+     plans = [(family, (family,)) for family in families]
+@@ -435,6 +417,8 @@
+         plans.append(('all', tuple(families)))
+     if families and quick:
+         plans.append(('all_quickgelu', (*families, 'quick_gelu')))
++    elif quick:
++        plans.append(('quick_gelu', ('quick_gelu',)))
+     routes = {}
+     for plan, templates in plans:
+         for suffix, size, row_options in _template_schedules(templates, buffer_sizes):
+--- a/python/triton/experimental/graph_fusion/_local_fusion.py
++++ b/python/triton/experimental/graph_fusion/_local_fusion.py
+@@ -6,7 +6,6 @@
+ """
+ import copy
+ import hashlib
+-import operator
+ from pathlib import Path
+ 
+ import torch
+@@ -27,6 +26,7 @@
+ 
+ 
+ def _quickgelu_graph(module):
++    from ._patterns import _quickgelu
+     if (module.training or module._parameters or module._buffers or module._modules
+             or 'forward' in vars(module)
+             or any(getattr(module, key) for key in
+@@ -37,14 +37,8 @@
+     if len(nodes) != 5:
+         return None
+     x, scale, sigmoid, product, output = nodes
+-    def mul(node):
+-        return node.op == 'call_function' and node.target in (operator.mul, torch.mul) and not node.kwargs
+-    if (x.op != 'placeholder' or not mul(scale) or len(scale.args) != 2
+-            or not any(scale.args[i] is x and type(scale.args[1-i]) in (int, float)
+-                       and scale.args[1-i] == 1.702 for i in (0, 1))
+-            or sigmoid.op != 'call_function' or sigmoid.target is not torch.sigmoid
+-            or sigmoid.args != (scale,) or sigmoid.kwargs or not mul(product)
+-            or product.args not in ((x, sigmoid), (sigmoid, x))
++    match = _quickgelu(product)
++    if (x.op != 'placeholder' or match is None or match.nodes != (scale, sigmoid, product) or match.inputs != (x,)
+             or output.op != 'output' or output.args != (product,)):
+         return None
+     return graph
+--- /dev/null
++++ b/python/test/unit/runtime/test_graph_fusion_quickgelu_forms.py
+@@ -0,0 +1,131 @@
++"""QuickGELU graph contracts, independent of device scheduling and model names."""
++import copy
++from unittest.mock import patch
++
++import pytest
++import torch
++from torch import fx
++from triton.experimental.graph_fusion import _model_inductor as model
++from triton.experimental.graph_fusion import _template_local_fusion as regions
++from triton.experimental.graph_fusion import _local_fusion as leaves
++
++
++def _named(x):
++    return torch.multiply(input=torch.sigmoid(input=torch.mul(input=x, other=1.702)), other=x)
++
++
++def _methods(x):
++    return x.multiply(other=x.mul(other=1.702).sigmoid())
++
++
++def _aten(x):
++    a = torch.ops.aten
++    return a.mul.Tensor(self=x, other=a.sigmoid.default(self=a.mul.Scalar(self=x, other=1.702)))
++
++
++def _reversed(x):
++    return torch.sigmoid(1.702 * x) * x
++
++
++def _plain(x):
++    return x * torch.sigmoid(x * 1.702)
++
++
++def _trace(fn, *args):
++    gm = fx.symbolic_trace(fn)
++
++    class Values(fx.Interpreter):
++        def run_node(self, n):
++            value = super().run_node(n)
++            n.meta['example_value'] = value
++            return value
++
++    Values(gm).run(*args)
++    return gm
++
++
++@pytest.mark.parametrize("fn", [_named, _methods, _aten, _reversed, _plain])
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
++@pytest.mark.parametrize("layout", ["dense", "slice", "bias", "mixed"])
++def test_product_and_template_keep_their_own_precision_contract(fn, dtype, layout):
++    x = torch.linspace(-20, 20, 4 * 47).reshape(4, 47).to(dtype)
++    if layout == 'slice':
++        x = x.t().contiguous().t()
++    if layout in ('mixed', 'bias'):
++        b = torch.linspace(-2, 2, 47).to(torch.float32 if layout == 'mixed' else dtype)
++        args = (x, b)
++        gm = _trace(lambda a, bias: fn(a + bias), *args)
++        x = x + b
++    else:
++        args = (x,)
++        gm = _trace(fn, *args)
++    original = gm.code
++    optimized = copy.deepcopy(gm)
++    assert [r['kind'] for r in model.expose_fp32_patterns(optimized)] == ['quick_gelu']
++    expected = (x.float() * torch.sigmoid(x.float() * 1.702)).to(x.dtype)
++    torch.testing.assert_close(optimized(*args), expected, rtol=0, atol=0)
++    record = {}
++    edited = regions.partition_regions(gm, ('quick_gelu',), lambda g, _: g, record)
++    assert len(record['regions']) == 1
++    assert gm.code == original
++    torch.testing.assert_close(edited(*args), fn(x), rtol=0, atol=0)
++
++
++@pytest.mark.parametrize("fn", [_named, _methods, _aten, _reversed, _plain])
++def test_module_entry_uses_the_same_expression(fn):
++    class Leaf(torch.nn.Module):
++        def forward(self, x):
++            return fn(x)
++    assert leaves._quickgelu_graph(Leaf().eval()) is not None
++
++
++@pytest.mark.parametrize('fn', [
++    lambda x, y: x * torch.sigmoid(y * 1.702),
++    lambda x, y: x * torch.sigmoid(x * 1.7),
++    lambda x, y: x * torch.sigmoid(x * 1.702, out=y),
++    lambda x, y: x * torch.sigmoid(torch.mul(x, 1.702, out=y)),
++    lambda x, y: torch.mul(torch.sigmoid(x * 1.702), x, out=y),
++    lambda x, y: torch.sigmoid(x.mul_(1.702)) * x,
++    lambda x, y: x * (x * 1.702).sigmoid_(),
++    lambda x, y: x * torch.sigmoid((x * 1.702).float()),
++    lambda x, y: x * torch.sigmoid(x * y),
++])
++def test_mismatches_preserve_calls_and_outputs(fn):
++    gm = _trace(fn, torch.ones(47), torch.ones(47))
++    original = gm.code
++    assert not model.expose_fp32_patterns(gm)
++    assert not regions.discover_regions(gm, ('quick_gelu',))[0]
++    assert gm.code == original
++
++
++def test_live_scale_and_signal_are_not_promoted_or_dropped():
++    def fn(x):
++        scale = torch.multiply(input=x, other=1.702)
++        signal = torch.sigmoid(input=scale)
++        return x.mul(signal), signal, scale, signal
++    x = torch.linspace(-3., 3., 151).half()
++    gm = _trace(fn, x)
++    assert not model.expose_fp32_patterns(gm)
++    records = {}
++    fused = regions.partition_regions(gm, ('quick_gelu',), lambda g, _: g, records)
++    assert len(records['regions'][0]['outputs']) == 3
++    result = fused(x)
++    torch.testing.assert_close(result, fn(x), rtol=0, atol=0)
++    assert result[1] is result[3]
++
++
++def test_activation_only_has_a_real_candidate_and_checks_all_outputs():
++    class Only(torch.nn.Module):
++        def forward(self, x):
++            return _named(x)
++    x = torch.linspace(-10, 10, 65).half()
++    record = {}
++    with torch.no_grad(), patch.object(regions, '_p800_model', return_value=True), \
++            patch.object(regions, '_supported_args', return_value=True), \
++            patch.object(regions, 'compile_region', side_effect=lambda gm, args, *rest: gm.forward):
++        routes = regions.template_local_candidate_routes(Only().eval(), prepare=lambda x: ((x,), {}),
++                    validation_inputs=[((x,), {})], record=record, buffer_sizes=(512,))
++        assert record['state'] == 'proposed'
++        assert set(routes) == {'local_templates_quick_gelu_lm512'}
++        result = routes['local_templates_quick_gelu_lm512'].call(x)
++        torch.testing.assert_close(result, _named(x), rtol=0, atol=0)

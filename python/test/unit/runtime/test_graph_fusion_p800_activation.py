@@ -51,6 +51,40 @@ class NativeActivationSafetyTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "unknown native SDNN"):
                     activation.install_stage(pipeline)
 
+    def test_table_boundary_uses_passes_and_preserves_range_choice(self):
+        source = """def make_ttxir(mod, metadata, opt):
+    pm = mod
+    window = opt.exp_range
+    xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
+    if window != ':0':
+        value = parse_floating_range_string(window)
+        xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, value)
+    else:
+        xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
+    return mod
+"""
+        table = 'xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass'
+        for text in (source, source.replace('window', 'opt.exp_range').replace('    opt.exp_range = opt.exp_range\n', '')):
+            with self.subTest(source=text), mock.patch('inspect.getsource', return_value=text):
+                activation.install_stage.cache_clear()
+                run = activation.install_stage(_unsupported_pipeline)
+                manager, api = object(), mock.Mock()
+                run.__globals__.update(xpu=api, parse_floating_range_string=lambda s: s)
+                for value in (':0', '-10:5'):
+                    api.reset_mock()
+                    run(manager, {}, mock.Mock(exp_range=value, arch=3))
+                    self.assertEqual(api.passes.ttsdnnir.method_calls, [
+                        mock.call.add_tritonsdnn_fuse_relu_activation_pass(manager, 3),
+                        mock.call.add_tritonsdnn_ew_act_table_pass(manager, None if value == ':0' else value),
+                    ])
+        for text in (source.replace(table + '(pm, None)', 'pass'),
+                     source.replace(table + '(pm, value)', table + '(pm, value)\n        ' + table + '(pm, value)'),
+                     source.replace('if window', 'another_pass(pm)\n    if window')):
+            with self.subTest(source=text), mock.patch('inspect.getsource', return_value=text):
+                activation.install_stage.cache_clear()
+                with self.assertRaisesRegex(RuntimeError, 'unknown native SDNN'):
+                    activation.install_stage(_unsupported_pipeline)
+
     def test_real_exp_cannot_be_reinterpreted_as_gelu_placeholder(self):
         module = object()
         text = "%actual = math.exp %x : tensor<32x32xf32>"

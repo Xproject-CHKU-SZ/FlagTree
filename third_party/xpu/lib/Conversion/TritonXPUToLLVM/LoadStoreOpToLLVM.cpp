@@ -58,13 +58,19 @@ struct LoadStoreConversionBase {
       return {};
     auto loc = op->getLoc();
     auto shape = type.getShape();
-    auto perCore = layout.getSizePerCore();
+    // Legalize can slice a tensor over several loop iterations and retain
+    // the original cluster encoding. Derive the footprint of *this* slice
+    // just as the range and pointer lowerings do. The unsliced sizePerCore
+    // would discard valid groups when each iteration has fewer registers.
+    auto perCore = layout.getElemsPerThread(shape);
     auto perGroup = layout.getCoresPerGroup();
     auto groups = layout.getGroupsPerCluster();
     unsigned coreStride = 1, groupStride = product<unsigned>(perGroup);
     Value thread, valid;
     for (unsigned axis : layout.getOrder()) {
-      unsigned owners = llvm::divideCeil(uint64_t(shape[axis]), uint64_t(perCore[axis]));
+      // An empty dimension has no owners and may have zero elements per core.
+      unsigned owners = llvm::divideCeil(uint64_t(shape[axis]),
+                                         uint64_t(std::max(1u, perCore[axis])));
       // An input with a singleton broadcast dimension may deliberately supply
       // the same local value to every replica. Stores need one owner only.
       if (owners < perGroup[axis] * groups[axis] && !(reading && shape[axis] == 1)) {

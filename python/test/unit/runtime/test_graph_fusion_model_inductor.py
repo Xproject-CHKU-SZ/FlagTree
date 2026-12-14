@@ -10,6 +10,12 @@ from torch.fx.passes.shape_prop import ShapeProp
 from triton.experimental.graph_fusion._model_inductor import expose_fp32_patterns, expose_linear, _fp32_reference
 
 
+# XMLIR implements Linear in Python. Preserve its real target while
+# tracing, without passing an FX proxy into the vendor tensor-state API.
+_trace_linear = F.linear
+fx.wrap('_trace_linear')
+
+
 def trace(model, args):
     gm = fx.symbolic_trace(model)
     class Values(fx.Interpreter):
@@ -96,6 +102,10 @@ class WholeGraphTests(unittest.TestCase):
         library = torch.library.Library('_dynamo_workaround', 'FRAGMENT')
         if not hasattr(torch.ops._dynamo_workaround, 'linear'):
             library.define('linear(Tensor input, Tensor weight, Tensor? bias=None) -> Tensor')
+            # FX may keep an OpOverloadPacket after this test returns.
+            # Keep its schema alive for the lifetime of this test module.
+            global _linear_test_schema
+            _linear_test_schema = library
         x, weight, bias = torch.randn(2, 3), torch.randn(4, 3), torch.randn(4)
         for target in (torch.ops._dynamo_workaround.linear, torch.ops._dynamo_workaround.linear.default):
             with self.subTest(target=target):
@@ -264,6 +274,26 @@ class WholeGraphTests(unittest.TestCase):
                 self.assertTrue(stock.called)
                 expected = torch._TorchCompileInductorWrapper(kwargs.get('mode'), kwargs.get('options'), False).config
                 self.assertEqual(stock.call_args_list[0].kwargs, {'config_patches': expected} if expected else {})
+
+    def test_cpu_graph_without_device_timing(self):
+        from unittest.mock import patch
+        from triton.experimental.graph_fusion._model_inductor import inductor_backend, _cpu_only_graph
+        from triton.experimental.graph_fusion._resource_autotune import autotune_resource_backend
+
+        graph = fx.symbolic_trace(lambda x: (x + x, x.float(), x >= 0))
+        for dtype in (torch.float16, torch.bfloat16, torch.float32):
+            x = torch.arange(-5, 5).to(dtype)
+            self.assertTrue(_cpu_only_graph(graph, [x]))
+            self.assertFalse(_cpu_only_graph(graph, [x, torch.empty(1, device='meta')]))
+            self.assertFalse(_cpu_only_graph(fx.symbolic_trace(lambda y: y.to(device='meta')), [x]))
+            for build, extra in ((inductor_backend, {}), (autotune_resource_backend, {'native_cpu': True})):
+                records = []
+                lower = build(tolerance={}, environment_key='cpu', audit=records, **extra)
+                with patch('torch._inductor.compile_fx.compile_fx', side_effect=lambda g, xs: g.forward), \
+                        patch('torch.cuda.synchronize', side_effect=AssertionError), \
+                        patch('triton.experimental.graph_fusion._resource_codegen.baidu_target', side_effect=AssertionError):
+                    torch.testing.assert_close(lower(graph, [x])(x), graph(x))
+                self.assertEqual([(r['route'], r['state']) for r in records], [('inductor_cpu', 'compiled')])
 
     def test_native_no_replay_on_mutated_module_state(self):
         from unittest.mock import patch
@@ -1565,10 +1595,10 @@ def test_grouped_linear_binds_named_weights_and_crosses_only_pure_calls():
     from triton.experimental.graph_fusion._p800_model_gemm import grouped_projection_candidate, GroupedProjectionPack
 
     def fn(x, q, k, v, a, b, c):
-        query = F.linear(input=x, weight=q, bias=a)
+        query = _trace_linear(input=x, weight=q, bias=a)
         side = F.relu(torch.add(input=x, other=1.), False)
-        key = F.linear(x, weight=k, bias=b)
-        value = F.linear(input=x, weight=v, bias=c)
+        key = _trace_linear(x, weight=k, bias=b)
+        value = _trace_linear(input=x, weight=v, bias=c)
 
         def heads(y):
             return y.view(2, 7, 2, 6).transpose(1, 2)

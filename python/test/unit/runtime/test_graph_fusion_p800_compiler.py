@@ -15,6 +15,20 @@ class P800CompilerTests(InferenceCPUTestBase):
         super().setUpClass()
         cls.codegen = _load_module('_resource_codegen')
 
+    def test_driver_without_visible_devices_has_no_target(self):
+        import triton
+        driver = type('XPUDriver', (), {'__module__': 'triton.backends.xpu.driver'})()
+        driver.get_current_target = mock.Mock(side_effect=RuntimeError('visible device failed'))
+        runtime = types.SimpleNamespace(driver=types.SimpleNamespace(active=driver))
+        with mock.patch.object(triton, 'runtime', runtime):
+            with mock.patch.object(torch.cuda, 'device_count', return_value=0):
+                self.assertIsNone(self.codegen.baidu_target())
+                driver.get_current_target.assert_not_called()
+            with mock.patch.object(torch.cuda, 'device_count', return_value=1):
+                with self.assertRaisesRegex(RuntimeError, 'visible device failed'):
+                    self.codegen.baidu_target()
+                driver.get_current_target.assert_called_once()
+
     def test_native_tracing_marks_only_materialized_low_precision_boundary(self):
         from torch._inductor import config
 

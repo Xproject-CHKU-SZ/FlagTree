@@ -30,6 +30,7 @@ def graph_with_residual(rows, dtype=torch.half, write=False, with_norm=True):
 @pytest.mark.parametrize('rows,dtype,write,device,expected', [
     (256, torch.half, False, True, True), (257, torch.half, False, True, True),
     (255, torch.half, False, True, False), (257, torch.float, False, True, False),
+    (257, torch.bfloat16, False, True, False),
     (257, torch.half, True, True, False), (257, torch.half, False, False, False)])
 def test_tile_invitation(rows, dtype, write, device, expected):
     gm, _ = graph_with_residual(rows, dtype, write)
@@ -44,21 +45,27 @@ def test_full_factorial_preserves_stock_graph_and_appends_matching_options():
     with patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800', return_value=True), \
          patch.object(m, '_fp16_linear_regions', return_value=[dict(kind='vendor_fp16_linear')]), \
          patch.object(m, '_fp16_norm_regions', return_value=[dict(kind='vendor_fp16_layernorm')]), \
+         patch.object(m, '_fp16_softmax_regions', return_value=[dict(kind='vendor_fp16_softmax')]), \
          patch.object(m, 'compile_native_inductor', side_effect=lambda *a, **kw: kw):
         native = m.native_inductor_backend(audit=audit, environment_key='test', discover_fp16_islands=True)(gm, examples)
         assert 'fp16_lm_audit' not in native and not native.get('vendor_fp16_linear') and not native.get('vendor_fp16_norm')
         assert set(m.FP16_SCHEDULE_ROUTES) <= set(audit[0]['precision_proposals'])
-        assert len(m.FP16_SCHEDULE_ROUTES) == 5
+        assert len(m.FP16_SCHEDULE_ROUTES) == 6
         for k, options in m.FP16_SCHEDULE_ROUTES.items():
             kw = m.native_inductor_backend(audit=audit, environment_key='test', **options)(gm, examples)
             assert audit[-1]['route'] == k
-            for label in ('vendor_fp16_linear', 'vendor_fp16_norm'):
-                assert kw.get(label, False) == options.get(label, False)
+            expected = dict(options)
+            if expected.get('vendor_fp16_softmax'):
+                expected['vendor_fp16_norm'] = True
+            for label in ('vendor_fp16_linear', 'vendor_fp16_norm', 'vendor_fp16_softmax'):
+                assert kw.get(label, False) == expected.get(label, False)
             assert ('fp16_lm_audit' in kw) == options.get('fp16_lm', False)
             record = dict(rejected=[], candidate_regions={})
             direct = {}
             m._append_fp16_norm_and_schedule(direct, gm, examples, record, {k})
             assert list(direct) == [k] and not record['rejected']
+            for label in ('vendor_fp16_linear', 'vendor_fp16_norm', 'vendor_fp16_softmax'):
+                assert direct[k].get(label, False) == expected.get(label, False)
             assert ('fp16_lm_audit' in direct[k]) == ('fp16_lm_audit' in kw)
         assert before == gm.code
 
@@ -68,6 +75,29 @@ def test_missing_component_does_not_create_an_alias():
     assert not m._fp16_combinations([1], [], [])
     assert m._fp16_combinations([1], [1], []) == [m.FP16_LINEAR_NORM_ROUTE]
     assert set(m._fp16_combinations([], [1], [1])) == {m.FP16_LM_ROUTE, m.FP16_NORM_ROUTE + '_lm'}
+    assert set(m._fp16_combinations([], [], [1], [1])) == {m.FP16_LM_ROUTE, m.FP16_SOFTMAX_ROUTE + '_lm'}
+    assert not m._fp16_combinations([], [], [], [1])
+
+
+@pytest.mark.parametrize('norm,softmax,lm,expected', [
+    (True, True, True, m.FP16_SOFTMAX_ROUTE + '_lm'), (False, True, True, m.FP16_SOFTMAX_ROUTE + '_lm'),
+    (True, True, False, m.FP16_SOFTMAX_ROUTE), (True, False, True, m.FP16_NORM_ROUTE + '_lm'),
+    (True, False, False, m.FP16_NORM_ROUTE), (False, False, True, m.FP16_LM_ROUTE),
+])
+def test_softmax_combination_only_attributes_active_tower_sites(norm, softmax, lm, expected):
+    gm, examples = graph_with_residual(257)
+    audit = []
+    with patch('triton.experimental.graph_fusion._p800_inductor_gelu._on_p800', return_value=True), \
+         patch.object(m, '_fp16_norm_regions', return_value=['norm'] if norm else []), \
+         patch.object(m, '_fp16_softmax_regions', return_value=['softmax'] if softmax else []), \
+         patch.object(m, '_fp16_lm_regions', return_value=['lm'] if lm else []), \
+         patch.object(m, 'compile_native_inductor', side_effect=lambda *a, **kw: kw):
+        kw = m.native_inductor_backend(audit=audit, environment_key='test', fp16_lm=True,
+                                        vendor_fp16_softmax=True)(gm, examples)
+    assert audit[-1]['route'] == expected
+    assert kw.get('vendor_fp16_norm', False) is norm
+    assert kw.get('vendor_fp16_softmax', False) is softmax
+    assert ('fp16_lm_audit' in kw) is lm
 
 
 def test_scoped_schedule_is_restored_on_compile_error():
