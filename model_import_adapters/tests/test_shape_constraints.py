@@ -52,6 +52,33 @@ class ShapeConstraintTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "metadata missing"):
             build(ep, {"positional": ["arg_0"], "keyword": []})
 
+    def test_orphan_ranges_do_not_change_static_input_contract(self):
+        schema = {"positional": ["arg_0"], "keyword": []}
+        before = program({"ids": (2, 27)}, {"s0": NS(lower=2, upper=64)})
+        restored = program({"ids": (2, 27)})
+        self.assertEqual(build(before, schema), build(restored, schema))
+
+    def test_real_input_bounds_remain_observable(self):
+        schema = {"positional": ["arg_0"], "keyword": []}
+        shape = {"ids": (Symbolic("s0", ["s0"]), 27)}
+        before = program(shape, {"s0": NS(lower=2, upper=8), "u0": NS(lower=1, upper=64)})
+        restored = program(shape, {"s0": NS(lower=2, upper=8)})
+        changed = program(shape, {"s0": NS(lower=2, upper=16)})
+        self.assertEqual(build(before, schema), build(restored, schema))
+        self.assertNotEqual(build(before, schema), build(changed, schema))
+        self.assertEqual(build(before, schema)["range_constraints"], [
+            {"expression": "s0", "lower": "2", "upper": "8"}])
+
+    def test_derived_axis_bound_is_retained(self):
+        schema = {"positional": ["arg_0"], "keyword": []}
+        shape = {"ids": (Symbolic("2*s0 + 1", ["s0"]),)}
+        result = build(program(shape, {
+            "s0": NS(lower=2, upper=8), "2*s0 + 1": NS(lower=5, upper=17),
+            "u0": NS(lower=1, upper=64),
+        }), schema)
+        self.assertEqual({row["expression"] for row in result["range_constraints"]}, {"s0", "2*s0 + 1"})
+        self.assertEqual(result["inputs"][0]["axes"][0]["bounds"]["upper"], "17")
+
     def test_scalar_tensor_and_static_export(self):
         result = build(program({"value": ()}), {"positional": ["arg_0"], "keyword": []})
         self.assertEqual(result["symbols"], [])

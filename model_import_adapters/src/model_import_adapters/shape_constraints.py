@@ -12,6 +12,9 @@ def build_input_shape_constraints(exported_program: Any, input_schema: Mapping[s
     This records the constraints actually retained by torch.export, not an
     inference that every shape in those ranges has been executed successfully.
     The archive currently supports flat Tensor positional and keyword inputs.
+    Only ranges bound to input axes belong to this contract. Export may retain
+    orphan/internal symbols that PT2 serialization drops; the manifest retains
+    the raw graph-level ranges separately. No ExportedProgram guard is modified.
     """
     bindings = [
         {"archive_key": key, "source": "positional", "position": index}
@@ -57,6 +60,19 @@ def build_input_shape_constraints(exported_program: Any, input_schema: Mapping[s
                     "axis": axis, "expression": expression,
                 })
         inputs.append({**binding, "input_node": name, "dtype": str(value.dtype), "rank": len(axes), "axes": axes})
+    input_expressions = {
+        axis["expression"]
+        for item in inputs for axis in item["axes"]
+        if axis["kind"] == "symbolic"
+    }
+    bound_symbols = set(symbol_uses)
+    input_range_keys = {
+        str(symbol)
+        for symbol in exported_program.range_constraints
+        if str(symbol) in input_expressions
+        or str(symbol) in bound_symbols
+        or bound_symbols.intersection(str(item) for item in getattr(symbol, "free_symbols", ()))
+    }
     return {
         "schema_version": 1,
         "provenance": "ExportedProgram user-input FakeTensor metadata and range_constraints",
@@ -66,5 +82,5 @@ def build_input_shape_constraints(exported_program: Any, input_schema: Mapping[s
             {"symbol": symbol, "bounds": ranges.get(symbol), "input_axes": symbol_uses[symbol]}
             for symbol in sorted(symbol_uses)
         ],
-        "range_constraints": [ranges[key] for key in sorted(ranges)],
+        "range_constraints": [ranges[key] for key in sorted(input_range_keys)],
     }
