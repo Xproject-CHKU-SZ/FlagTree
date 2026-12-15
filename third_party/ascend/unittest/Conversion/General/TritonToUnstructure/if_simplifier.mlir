@@ -1,4 +1,4 @@
-// RUN: triton-opt --triton-to-unstructure --split-input-file %s | FileCheck %s --implicit-check-not="DiscreteMemAccess"
+// RUN: triton-opt --triton-to-unstructure-incubated --split-input-file %s | FileCheck %s --implicit-check-not="DiscreteMemAccess"
 // CHECK-LABEL: tt.func public @triton_for_if_load
 // CHECK:       %[[CST:.*]] = arith.constant dense<0> : tensor<16xi32>
 // CHECK:       %[[CST0:.*]] = arith.constant dense<1> : tensor<16xi32>

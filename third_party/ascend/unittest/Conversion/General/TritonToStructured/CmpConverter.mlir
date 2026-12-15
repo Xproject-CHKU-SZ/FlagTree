@@ -1,4 +1,4 @@
-// RUN: triton-opt  '--triton-to-structured=enable-mask-fallback-conversion=false optimize-dynamic-offset=true'  --split-input-file %s | FileCheck %s
+// RUN: triton-opt  '--triton-to-structured-incubated=enable-mask-fallback-conversion=false optimize-dynamic-offset=true'  --split-input-file %s | FileCheck %s
 
 module {
   tt.func public @test_cmp(%arg0: tensor<128xi32>) -> tensor<128xi1> {

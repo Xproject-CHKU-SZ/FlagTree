@@ -1,4 +1,4 @@
-// RUN: triton-opt --triton-to-unstructure --split-input-file %s | FileCheck %s
+// RUN: triton-opt --triton-to-unstructure-incubated --split-input-file %s | FileCheck %s
 
 tt.func public @test_kernel(%arg0: !tt.ptr<i32> {tt.divisibility = 16 : i32}, %arg1: !tt.ptr<i32> {tt.divisibility = 16 : i32}, %arg2: !tt.ptr<i32> {tt.divisibility = 16 : i32}, %arg3: !tt.ptr<i32> {tt.divisibility = 16 : i32}) attributes {noinline = false} {
   %c3_i32 = arith.constant 3 : i32

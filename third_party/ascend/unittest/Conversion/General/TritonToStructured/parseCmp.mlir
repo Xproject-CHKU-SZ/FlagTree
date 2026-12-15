@@ -1,4 +1,4 @@
-// RUN: triton-opt  '--triton-to-structured=enable-mask-fallback-conversion=false optimize-dynamic-offset=true'  --split-input-file %s | FileCheck %s
+// RUN: triton-opt  '--triton-to-structured-incubated=enable-mask-fallback-conversion=false optimize-dynamic-offset=true'  --split-input-file %s | FileCheck %s
 
 tt.func public @test_cmp_ult(%arg0: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg1: !tt.ptr<f32> {tt.divisibility = 16 : i32}) attributes {noinline = false} {
   %cst = arith.constant dense<0.000000e+00> : tensor<1024xf32>

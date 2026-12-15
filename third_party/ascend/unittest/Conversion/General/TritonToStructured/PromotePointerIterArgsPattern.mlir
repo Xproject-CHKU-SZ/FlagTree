@@ -1,4 +1,4 @@
-// RUN: triton-opt  '--triton-to-structured=enable-mask-fallback-conversion=false optimize-dynamic-offset=true'  --split-input-file %s | FileCheck %s
+// RUN: triton-opt  '--triton-to-structured-incubated=enable-mask-fallback-conversion=false optimize-dynamic-offset=true'  --split-input-file %s | FileCheck %s
 
 module {
   tt.func public @test_promote_pointer_iter(%base_ptr: !tt.ptr<f32> {tt.divisibility = 16 : i32}) -> !tt.ptr<f32> {

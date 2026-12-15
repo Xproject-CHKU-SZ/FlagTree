@@ -1,4 +1,4 @@
-// RUN: triton-opt  '--triton-to-structured=enable-mask-fallback-conversion=false optimize-dynamic-offset=true'  --split-input-file %s | FileCheck %s
+// RUN: triton-opt  '--triton-to-structured-incubated=enable-mask-fallback-conversion=false optimize-dynamic-offset=true'  --split-input-file %s | FileCheck %s
 
 tt.func public @test_non_splat_mask(%arg0: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %arg1: !tt.ptr<f32> {tt.divisibility = 16 : i32}) {
   %non_splat_mask = arith.constant dense<[false, true]> : tensor<2xi1>

@@ -1,4 +1,4 @@
-// RUN: triton-opt %s --triton-to-unstructure | FileCheck %s
+// RUN: triton-opt %s --triton-to-unstructure-incubated | FileCheck %s
 
 // CHECK-LABEL: tt.func @test_unstructure_splatandloadscenario
 // CHECK: %[[EXT:.*]] = tensor.extract %{{.*}}[%{{.*}}] {DiscreteMemAccess} : tensor<128x!tt.ptr<f32>>
