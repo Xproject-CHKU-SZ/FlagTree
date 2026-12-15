@@ -217,7 +217,9 @@ def linalg_to_bc_by_triton_mlir_opt(linalg: str, metadata, opt):
     with tempfile.TemporaryDirectory() as tmpdir:
         ttadapter_path = os.path.join(tmpdir, "kernel.ttadapter.mlir")
         bc_path = os.path.join(tmpdir, "kernel.mlirbc")
-        Path(ttadapter_path).write_text(linalg)
+        # The bytecode is read back by bishengir-opt, which cannot parse
+        # `llvm.intr.assume`, so the op has to be gone before it is emitted.
+        Path(ttadapter_path).write_text(_strip_llvm_intr_assume(linalg))
 
         triton_mlir_opt_path = _get_triton_mlir_opt_path()
 
@@ -301,18 +303,44 @@ def _downgrade_mlir_syntax(linalg: str) -> str:
     return pattern.sub(r"\1\2", linalg)
 
 
+# `llvm.intr.assume` is a pure optimization hint. The bishengir toolchain of
+# CANN is built against LLVM 19, which does not know the op at all and rejects
+# it in every spelling:
+#
+#     error: custom op 'llvm.intr.assume' has no custom assembly form
+#
+# The op is matched on a whole line because MLIR prints one operation per line.
+_ASSUME_OP_RE = re.compile(r"^[ \t]*(?:llvm\.intr\.assume\b|\"llvm\.intr\.assume\")[^\n]*\n?", re.MULTILINE)
+
+
+def _strip_llvm_intr_assume(linalg: str) -> str:
+    """
+    Drop the `llvm.intr.assume` operations from the MLIR text.
+
+    `llvm.intr.assume` tells the compiler that a condition holds. It carries no
+    result and no side effect, so removing it only gives up the hint and keeps
+    the behaviour of the module.
+
+    Triton emits the op for `tl.assume`, but the CANN toolchain cannot parse
+    it, so it has to be removed before the IR is handed to bishengir-opt.
+    """
+    return _ASSUME_OP_RE.sub("", linalg)
+
+
 def normalize_mlir_syntax(linalg: str, metadata, opt):
     """
     Normalize the Linalg IR so that the CANN bishengir toolchain can parse it.
 
     The Triton side of the Ascend backend is built against a newer LLVM than
     the bishengir tools shipped by CANN, so a few op custom assembly formats
-    differ between the two. The IR is first rewritten to the older syntax and
-    then round-tripped through bishengir-opt, which parses it with CANN's MLIR
-    and prints it back with the assembly formats bishengir-compile expects.
-    The semantics of the module are not changed.
+    differ between the two and some ops are unknown to CANN's MLIR. The IR is
+    first rewritten to the older syntax and then round-tripped through
+    bishengir-opt, which parses it with CANN's MLIR and prints it back with
+    the assembly formats bishengir-compile expects. The semantics of the
+    module are not changed, only the optimization hints of `llvm.intr.assume`
+    are dropped.
     """
-    linalg = _downgrade_mlir_syntax(linalg)
+    linalg = _strip_llvm_intr_assume(_downgrade_mlir_syntax(linalg))
     with tempfile.TemporaryDirectory() as tmpdir:
         src_path = os.path.join(tmpdir, "kernel.ttadapter.mlir")
         out_path = os.path.join(tmpdir, "kernel.normalized.mlir")
