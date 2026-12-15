@@ -56,7 +56,25 @@ the original and what was changed during the port.
 * The Ascend build needs `TRITON_APPEND_CMAKE_ARGS="-DNPUIR_OUT_OF_TREE_LLVM=ON"`
   and a matching LLVM. See `third_party/ascend/patches/README.md` for the
   full recipe.
-* `llvm.intr.assume` has no custom assembly form in the LLVM 19 bishengir
-  dialect, so a kernel that lowers to it fails to compile. `normalize_mlir_syntax()`
-  in `third_party/ascend/backend/compiler.py` is the place to rewrite such
-  constructs away.
+* The Triton side is built against LLVM 22 while the CANN `bishengir`
+  toolchain is built against LLVM 19, so the two disagree on the syntax and
+  the supported ops of a few constructs. `normalize_mlir_syntax()` in
+  `third_party/ascend/backend/compiler.py` is the place where the IR is
+  rewritten into something CANN can parse.
+  * `bufferization.to_tensor` lost its explicit result type in LLVM 20, so
+    `_downgrade_mlir_syntax()` removes it.
+  * `llvm.intr.assume` cannot be parsed by LLVM 19 in any spelling, so
+    `_strip_llvm_intr_assume()` drops the op. It is a pure optimization hint
+    without a result, so removing it only gives up the hint.
+* The rewrite happens on the way to `bishengir-opt` only. The IR that Triton
+  reports as `asm['ttadapter']` is the one before the rewrite and stays
+  untouched.
+* The kernel launcher is a shared object that is compiled and linked per
+  kernel. GCC drops a library whose symbols the launcher does not use
+  (`--as-needed` is the default), so the launcher used to end up without any
+  torch dependency even though it calls into ATen. The `c10` symbols were
+  then looked up in the global scope, where libtorch is only visible if it
+  was loaded with `RTLD_GLOBAL`, and the launcher failed to load with
+  `undefined symbol: ...UndefinedTensorImpl..._singleton`. The torch
+  libraries are therefore linked with `--no-as-needed` in
+  `get_cc_cmd()` of `third_party/ascend/backend/backend_register.py`.
