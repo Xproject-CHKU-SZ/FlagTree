@@ -1,0 +1,350 @@
+{
+  "id": "M198",
+  "title": "同址加载合并使旋转后的 K 全零",
+  "original_title": "MemoryCache 合并不同条件的同址读取使旋转后 K 全零",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "Triton XPU / KL3",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "该组有独立补丁。",
+  "target": "M198",
+  "assessment": "新补",
+  "selected": "M198",
+  "issue": "drafts/M198/issue.md",
+  "pr_group": "M198",
+  "status": "已修复并验证原算子，剩余 15 项存储偏差与正式任务仍待核对",
+  "fix": "核对掩码、回填、类型和搬运属性，只在中间无写入冲突时复用。",
+  "observation": "每版 78 项 pass 测试和 9 个原算子重编对照。其余存储偏差和整模另验。",
+  "files": [
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/MemoryCache.cpp",
+    "third_party/xpu/python/test/unit/language/test_row_loads.py"
+  ],
+  "related": [
+    "M58",
+    "U26d"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "M198",
+    "row-tests",
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "cpurows3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows3/result.json"
+    },
+    {
+      "label": "cpurows4 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows4/result.json"
+    },
+    {
+      "label": "cpurows5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows5/result.json"
+    },
+    {
+      "label": "双版本结果及源文件哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/interpreter-39.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 70,
+  "unavailable": [],
+  "pr": "drafts/M198/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + PR 草稿",
+  "type": "新增草稿",
+  "editorial": "**定位**　仅凭相同地址复用不同谓词和回填值的读取（MemoryCache.cpp）。\n\n**后果**　Nomic 的 FP16 旋转位置编码错误复用了先前的结果。\n\n**处理**　核对掩码、回填、类型和搬运属性，只在中间无写入冲突时复用。\n\n**验证**　每版 78 项 pass 测试和 9 个原算子重编对照。其余存储偏差和整模另验。\n\n该组有独立补丁。",
+  "baseline": "N69、FP16、P800 KL3，Nomic v1.5 的 K 共 4976640 项全零，4962481 项超差。Jina v3 的两个序列长度也少两次装入。",
+  "original_evidence": "双版本各 78 个 pass 测试、9 个原始算子重编对照以及 Nomic FP16 实卡镜像哈希。",
+  "latest_notes": [
+    "2026-12-15 跨精度续验，掩码读取的栈重试和最终二进制，M198。跟进原 Jina v3 两种长度的链接超时。按原工具链哈希和参数重放实际 LLVM 19 输入，逐个用本版 libtriton 检查目标文件。官方 6380a8882 加 P72 及工作区 N71 配 v24，每版 90 项，含 Jina v3 的 195、34 两种长度和 1024 至 16 的 7 个缓冲参数，以及 Nomic 原参数。Jina 首个满足 8000 B 栈限制的参数在两版均为 FP16、BF16 64 及 FP32 128，未经检查的首个目标文件不可用。再直接编译所选参数，每版 9 组默认与关闭缓存的最终镜像分别一致。P72 另从原上限自动重试的两组 FP16 对照也一致。对默认镜像逐字反汇编、回编，P72 51666/51666，N71 74765/74765。本轮补足 Jina 机器码，未修改默认缓冲策略，未作设备数值及性能声明。",
+    "2026-12-15 跨精度续验，XPU 解释执行与舍入回归，M198。另用 CPU 解释原 JIT 函数。两套修订各通过 12 个掩码与尾部保护检查、9 个短行用例和 9 个全尺寸 RoPE 对照。每版 RoPE 三精度合计 71267328 个输出，使用可精确表示的二进制分数，Q、K、V 对 CPU FP64 逐元素相同。解释器未执行设备优化或设备镜像。"
+  ],
+  "source_refs": [
+    {
+      "label": "全局读取消除与旋转位置编码逐项复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/next39k.json"
+    },
+    {
+      "label": "全局读取消除与旋转位置编码可回放增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/memory-cache-m198.patch"
+    },
+    {
+      "label": "ir69 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/ir69/result.json"
+    },
+    {
+      "label": "ir71 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/ir71/result.json"
+    },
+    {
+      "label": "ir72 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/ir72/result.json"
+    },
+    {
+      "label": "nom1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/nom1/result.json"
+    },
+    {
+      "label": "nom2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/nom2/result.json"
+    },
+    {
+      "label": "cse2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cse2/result.json"
+    },
+    {
+      "label": "cse3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cse3/result.json"
+    },
+    {
+      "label": "smoke1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/smoke1/result.json"
+    },
+    {
+      "label": "smoke2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/smoke2/result.json"
+    },
+    {
+      "label": "独立对照的设备指标及哈希",
+      "path": "work/2026-12-14/f06-retest-749-post-issues/ir-regressions/measurements.json"
+    },
+    {
+      "label": "独立分析、写回与诊断得分",
+      "path": "work/2026-12-14/f06-retest-749-post-issues/ir-regressions/report.md"
+    },
+    {
+      "label": "完整的独立 MLIR 用例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/cse.py"
+    },
+    {
+      "label": "三份原始算子按精度重编",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/rotir.py"
+    },
+    {
+      "label": "同一批回归测试",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/test-row-loads.patch"
+    },
+    {
+      "label": "混合整数掩码、K 的视图及缓存二进制对照逐项复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/next39l.json"
+    },
+    {
+      "label": "混合整数掩码、K 的视图及缓存二进制对照可回放增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/f06-v24-attention.patch"
+    },
+    {
+      "label": "attn0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/attn0/result.json"
+    },
+    {
+      "label": "tests11 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/tests11/result.json"
+    },
+    {
+      "label": "tests12 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/tests12/result.json"
+    },
+    {
+      "label": "k24a 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/k24a/result.json"
+    },
+    {
+      "label": "k24b 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/k24b/result.json"
+    },
+    {
+      "label": "fast0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/fast0/result.json"
+    },
+    {
+      "label": "fast1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/fast1/result.json"
+    },
+    {
+      "label": "fast2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/fast2/result.json"
+    },
+    {
+      "label": "v24 运行包清单",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/v24/build.json"
+    },
+    {
+      "label": "原掩码、分块与偏置的指令对照",
+      "path": "work/2026-12-14/f06-retest-749-post-issues/ir-regressions/experiments.json"
+    },
+    {
+      "label": "掩码读取的栈重试和最终二进制逐项复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/next39q.json"
+    },
+    {
+      "label": "linkp2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/linkp2/result.json"
+    },
+    {
+      "label": "linkn2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/linkn2/result.json"
+    },
+    {
+      "label": "rp-512 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rp-512/result.json"
+    },
+    {
+      "label": "rn-512 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rn-512/result.json"
+    },
+    {
+      "label": "rp-low 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rp-low/result.json"
+    },
+    {
+      "label": "rn-low 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rn-low/result.json"
+    },
+    {
+      "label": "jina1fp16a 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/jina1fp16a/result.json"
+    },
+    {
+      "label": "jina2fp16a 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/jina2fp16a/result.json"
+    },
+    {
+      "label": "endp 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/endp/result.json"
+    },
+    {
+      "label": "endn 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/endn/result.json"
+    },
+    {
+      "label": "P72 逐次栈、最终镜像与回编计数",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/local-link/p72.json"
+    },
+    {
+      "label": "N71 逐次栈、最终镜像与回编计数",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/local-link/n71.json"
+    },
+    {
+      "label": "核验链 trace39.py",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/trace39.py"
+    },
+    {
+      "label": "核验链 linkinput.py",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/linkinput.py"
+    },
+    {
+      "label": "核验链 stackcheck.py",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/stackcheck.py"
+    },
+    {
+      "label": "核验链 leg.py",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/leg.py"
+    },
+    {
+      "label": "核验链 linked.py",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/linked.py"
+    },
+    {
+      "label": "核验链 link-tools.json",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/link-tools.json"
+    },
+    {
+      "label": "XPU 解释执行与舍入回归逐项复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/next39r.json"
+    },
+    {
+      "label": "rnd0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd0/result.json"
+    },
+    {
+      "label": "rnd1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd1/result.json"
+    },
+    {
+      "label": "rnd5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd5/result.json"
+    },
+    {
+      "label": "rnd6 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd6/result.json"
+    },
+    {
+      "label": "rnd7 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd7/result.json"
+    },
+    {
+      "label": "formats0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats0/result.json"
+    },
+    {
+      "label": "formats1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats1/result.json"
+    },
+    {
+      "label": "formats2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats2/result.json"
+    },
+    {
+      "label": "formats3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats3/result.json"
+    },
+    {
+      "label": "cpurows1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows1/result.json"
+    },
+    {
+      "label": "cpurows2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows2/result.json"
+    },
+    {
+      "label": "cpurows3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows3/result.json"
+    },
+    {
+      "label": "cpurows4 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows4/result.json"
+    },
+    {
+      "label": "cpurows5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows5/result.json"
+    },
+    {
+      "label": "双版本结果及源文件哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/interpreter-39.json"
+    },
+    {
+      "label": "相邻舍入与完整位型回归",
+      "path": "third_party/xpu/python/test/unit/language/test_interpreter_bits.py"
+    },
+    {
+      "label": "原始核解释执行",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/cpurows.py"
+    },
+    {
+      "label": "写回前后对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/roundprobe.py"
+    },
+    {
+      "label": "official 解释器专用增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-interpreter-39.patch"
+    },
+    {
+      "label": "workspace 解释器专用增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-interpreter-39.patch"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/MemoryCache.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/MemoryCache.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_row_loads.py",
+      "path": "third_party/xpu/python/test/unit/language/test_row_loads.py"
+    }
+  ]
+}

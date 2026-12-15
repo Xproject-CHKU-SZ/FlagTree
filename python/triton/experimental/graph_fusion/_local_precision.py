@@ -18,6 +18,57 @@ def _state(model):
                 list(model.named_buffers(remove_duplicate=False)))
 
 
+def _inference_snapshot(x):
+    from ._resource_benchmark import _tensor_bytes
+    metadata = (x.dtype, x.device, x.shape, x.stride(), x.storage_offset(), x.data_ptr())
+    return metadata, _tensor_bytes(x).clone()
+
+
+def _input_changed(tensor, state):
+    if isinstance(state, int):
+        return tensor._version != state
+    metadata, contents = _inference_snapshot(tensor)
+    return metadata != state[0] or not torch.equal(contents, state[1])
+
+
+def _observe_region_state(active, state, reads):
+    # Inference tensors have no version counters. Comparing the final
+    # bytes alone misses writes that restore the old value, including
+    # through a view. Observe mutable dispatcher arguments during the
+    # cold example forward only, before capture or candidate execution.
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    # Direct .weight reads have no module call boundary. Observe them
+    # with the same dispatch mode as the input write guard so that the
+    # dispatcher never needs to install a nested guard from a pre-hook.
+    state_ids = {id(t) for t in state.values() if t.is_floating_point()}
+
+    class ObserveState(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            reads.update(id(t) for t in tree_flatten((args, kwargs))[0] if id(t) in state_ids)
+            if func._schema.is_mutable:
+                for index, argument in enumerate(func._schema.arguments):
+                    if argument.alias_info is None or not argument.alias_info.is_write:
+                        continue
+                    target = args[index] if index < len(args) else kwargs.get(argument.name)
+                    for value in tree_flatten(target)[0]:
+                        if not isinstance(value, torch.Tensor):
+                            continue
+                        for path, calls in active.items():
+                            if any(torch._C._is_alias_of(value, t) for call in calls for t, _ in call):
+                                raise ValueError('Precision-region mutates its input: '+path)
+            return func(*args, **kwargs)
+
+    return ObserveState()
+
+
+def _selected_elements(space, selected):
+    # A tied storage object is bound once, even across region boundaries.
+    state = (space.original[n] for key in selected for n in space.groups[key]['tensors'])
+    return sum({id(v): v.numel() for v in state}.values())
+
+
 class _InputBoundary(torch.nn.Module):
     def __init__(self, module, contract, promoted):
         super().__init__()
@@ -81,11 +132,17 @@ class LocalPrecisionSpace:
         self.arithmetic_contracts = None
         self.promotable_parents = None
         self.groups, self.contracts, self.boundaries = {}, {}, set()
-        # Tied state needs an indivisible precision group. Reject rather than
-        # silently assigning two precisions to a shared mutable tensor.
-        ids = [id(v) for v in self.original.values()]
-        if len(ids) != len(set(ids)):
-            raise ValueError('Tied parameter/buffer precision regions need explicit grouping')
+        # Only coalesce exact aliases with a proven common FP32 source.
+        # Merely equal rounded values do not prove that two masters agree.
+        aliases = {}
+        for name, value in self.original.items():
+            if value.is_floating_point():
+                aliases.setdefault(id(value), []).append(name)
+        tied = [names for names in aliases.values() if len(names) > 1]
+        for names in tied:
+            source = self.sources.get(names[0])
+            if source is None or any(self.sources.get(n) is not source for n in names):
+                raise ValueError('Tied state requires a shared original FP32 source: ' + str(names))
         for name, value in self.original.items():
             if not value.is_floating_point():
                 continue
@@ -125,9 +182,17 @@ class LocalPrecisionSpace:
             for name, child in children:
                 visit(path+'.'+name if path else name, child)
         visit('', model)
-        assigned = [n for group in self.groups.values() for n in group['tensors']]
-        assert len(assigned) == len(set(assigned))
-        assert set(assigned) == {n for n, v in self.original.items() if v.is_floating_point()}
+        # named_children and direct state iterators deduplicate aliases.
+        # Retain all qualified names for selection and provenance.
+        owners = {name: key for key, group in self.groups.items() for name in group['tensors']}
+        for names in tied:
+            key = next(k for n in names if (k := owners.get(n)) is not None)
+            for n in names:
+                if n not in owners:
+                    self.groups[key]['tensors'].append(n)
+                    owners[n] = key
+        assert set(owners) == {n for n, v in self.original.items() if v.is_floating_point()}
+        reads = set()
         handles, active_inputs = [], {}
         def observe(path):
             def hook(module, args, kwargs):
@@ -137,8 +202,10 @@ class LocalPrecisionSpace:
                 if path in self.contracts and self.contracts[path] != contract:
                     raise ValueError('Precision-region contract varies across calls: '+path)
                 self.contracts[path] = contract
+                tensors = [v for v in values if isinstance(v, torch.Tensor)]
                 try:
-                    versions = [(v, v._version) for v in values if isinstance(v, torch.Tensor)]
+                    versions = [(v, _inference_snapshot(v) if torch.is_inference(v) else v._version)
+                                for v in tensors]
                 except RuntimeError as exc:
                     raise ValueError('Cannot verify precision-region input mutation: '+path) from exc
                 active_inputs.setdefault(path, []).append(versions)
@@ -146,12 +213,11 @@ class LocalPrecisionSpace:
         def check_effects(path):
             def hook(module, args, kwargs, result):
                 versions = active_inputs[path].pop()
-                if any(v._version != version for v, version in versions):
+                if any(_input_changed(v, state) for v, state in versions):
                     raise ValueError('Precision-region mutates its input: '+path)
                 values, _ = tree_flatten(result)
-                inputs = {v.untyped_storage().data_ptr() for v, _ in versions}
                 if any(isinstance(v, torch.Tensor) and v.is_floating_point() and
-                       v.untyped_storage().data_ptr() in inputs for v in values):
+                       any(torch._C._is_alias_of(v, x) for x, _ in versions) for v in values):
                     raise ValueError('Precision-region returns a floating input alias: '+path)
             return hook
         try:
@@ -162,14 +228,30 @@ class LocalPrecisionSpace:
                 handles.append(model.get_submodule(path).register_forward_hook(check_effects(key), with_kwargs=True))
             for args, kwargs in validation_inputs:
                 prepared, keywords = prepare(*args, **kwargs)
-                result = model(*prepared, **keywords)
-                del result
+                with _observe_region_state(active_inputs, self.original, reads):
+                    result = model(*prepared, **keywords)
+                    del result
         finally:
             for handle in handles:
                 handle.remove()
-        missing = [k for k, v in self.groups.items() if v['kind'] == 'module' and k not in self.contracts]
-        if missing:
-            raise ValueError('Unobserved precision regions: '+str(missing))
+        self.boundaries.intersection_update(self.contracts)
+        direct, inactive = [], []
+        self.inactive_names = set()
+        for key, group in list(self.groups.items()):
+            if group['kind'] != 'module' or key in self.contracts:
+                continue
+            if any(id(self.original[n]) in reads for n in group['tensors']):
+                # Keep functional state access intact. A wrapper would hide
+                # .weight, or invent an input contract that does not exist.
+                group['kind'] = 'state'
+                direct.append(key)
+            else:
+                # No call and no observed tensor use in any validation input.
+                # Keep the original module and bindings outside this search.
+                self.inactive_names.update(group['tensors'])
+                inactive.append(key)
+                del self.groups[key]
+        record.update(direct_state_regions=direct, inactive_regions=inactive, tied_state_names=tied)
         # Infer same-dtype joins from the original captured graph, before any
         # precision changes. For example, two projection outputs may meet at
         # an unwrapped final matmul. Their precision must be chosen together.
@@ -177,6 +259,11 @@ class LocalPrecisionSpace:
         from ._source_precision import module_path
         enable_vendor_capture()
         self.joints, joins = [], []
+        for names in tied:
+            regions = {owners[n] for n in names if owners[n] in self.groups}
+            if len(regions) > 1:
+                self.joints.append(regions)
+                joins.append(dict(operator='tied_state', tensors=names, regions=sorted(regions)))
         same_dtype = {torch.matmul, torch.mm, torch.bmm, operator.matmul, torch.cat, torch.stack,
                       torch.nn.functional.scaled_dot_product_attention,
                       torch.ops.aten.mm.default, torch.ops.aten.bmm.default,
@@ -273,7 +360,7 @@ class LocalPrecisionSpace:
         promoted = {name for key in self.close_selected(selected) for name in self.groups[key]['tensors']}
         seed = {key for key, group in fine.groups.items() if set(group['tensors']) <= promoted}
         covered = {name for key in seed for name in fine.groups[key]['tensors']}
-        if covered != promoted:
+        if covered != promoted - fine.inactive_names:
             raise ValueError('Refined precision groups must partition the original promoted state')
         return fine, fine.close_selected(seed)
 
@@ -294,25 +381,31 @@ class LocalPrecisionSpace:
             raise ValueError('Undiscovered precision region')
         # Copy structure, not full checkpoint storage. Only selected region
         # bindings change; the caller's original model remains untouched.
-        model = copy.deepcopy(self.model, {id(v):v for v in self.original.values()})
+        memo = {id(v): v for v in self.original.values()}
         for key in selected:
             for name in self.groups[key]['tensors']:
-                parent, _, field = name.rpartition('.')
-                target = model.get_submodule(parent) if parent else model
+                original = self.original[name]
+                if memo[id(original)] is not original:
+                    continue
                 value = self.sources[name]
-                if field in target._parameters:
-                    if not isinstance(value, torch.nn.Parameter):
-                        value = torch.nn.Parameter(value, requires_grad=False)
-                    target._parameters[field] = value
-                else:
-                    target._buffers[field] = value
+                if isinstance(original, torch.nn.Parameter) and not isinstance(value, torch.nn.Parameter):
+                    value = torch.nn.Parameter(value, requires_grad=False)
+                memo[id(original)] = value
+        model = copy.deepcopy(self.model, memo)
+        wrappers = {}
         for key, group in self.groups.items():
             if group['kind'] != 'module':
                 continue
             path = group['path']; parent, _, field = path.rpartition('.')
             container = model.get_submodule(parent) if parent else model
             child = container._modules[field]
-            container._modules[field] = _InputBoundary(child, self.contracts[key], key in selected).eval()
+            if id(child) not in wrappers:
+                wrappers[id(child)] = _InputBoundary(child, self.contracts[key], key in selected).eval()
+        # Shared child modules must remain identical through every access.
+        for parent in list(model.modules()):
+            for name, child in parent._modules.items():
+                if id(child) in wrappers:
+                    parent._modules[name] = wrappers[id(child)]
         # Wrapping leaves alone leaves raw source inputs on residual bypasses.
         # Preserve each split parent's original boundary when all descendants
         # stay native; promote its residual stream only with a selected child.
@@ -376,7 +469,7 @@ def discover_local_precision_profiles(space, *, output_template, validation_inpu
             del output
         row = dict(name=name, phase=phase, selected=list(key), passed=passed,
                    rank=list(max(ranks)), errors=errors,
-                   promoted_state_elements=sum(space.original[n].numel() for k in key for n in space.groups[k]['tensors']))
+                   promoted_state_elements=_selected_elements(space, key))
         record['trials'].append(row);cache[key]=row
         del candidate
         if progress: progress()
@@ -529,7 +622,7 @@ def refine_local_precision_profiles(space, seed, *, output_template, validation_
             ranks.append(rank)
             del output
         row = dict(name=name, selected=list(key), passed=passed, rank=list(max(ranks)), errors=errors,
-                   promoted_state_elements=sum(space.original[n].numel() for k in key for n in space.groups[k]['tensors']))
+                   promoted_state_elements=_selected_elements(space, key))
         record['trials'].append(row)
         cache[key] = row
         del candidate

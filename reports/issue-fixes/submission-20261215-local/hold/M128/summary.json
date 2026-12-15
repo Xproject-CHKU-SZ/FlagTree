@@ -1,0 +1,433 @@
+{
+ "main": "c4133920ea8851ec60f756f3c8b2a75425b7c778",
+ "patch": "6b060f5161a6d283a89a95799e98397f40bf7df170e7a91b087dc33b910d1f42",
+ "tree": "d2bb3e6be2294cf50e490274e9eede4556077c5b",
+ "lib": "4b0490242b0ef4ad70bf70dfdbaeac49986eb67f117441b3afb920555f5f5cee",
+ "parent": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+ "previous_base": "6380a8882c7baf29e932801a9e908a67c31c53d0",
+ "diff_between_bases": [
+  ".github/workflows/benchmark/xpu/xpu3.6-qwen3.6/start.sh"
+ ],
+ "issue_id": "M128",
+ "variant": "R128",
+ "verified_on": "2026-12-15",
+ "issue": "XPU 掩码读取有两个独立风险。假谓词仍搬入第 0 项会覆盖 other。逐地址搬运写入连续 LM 后，读取者若再乘 GM 步幅，会读错槽位。",
+ "scope": {
+  "files": [
+   "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+   "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp",
+   "third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp",
+   "third_party/xpu/lib/Dialect/TritonXPU/Transforms/OtherSim.cpp",
+   "third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h",
+   "third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py",
+   "third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py",
+   "third_party/xpu/python/test/unit/language/test_predicate_dma.py"
+  ],
+  "insertions": 289,
+  "deletions": 47,
+  "apply": "在 main 的干净索引上直接应用，严格空白检查通过。重导出的完整补丁逐字节一致，无需前置补丁。",
+  "revision": "较首轮保留 69 项，补入掩码归约 32 项和未知行距 120 项。撤回独立多行块搬运的行首索引修改，保留基线的 i * tensorColSize。此分支的修复不在本补丁内。",
+  "changes": [
+   "LoadStoreOpToLLVM.cpp 在逐元素路径用原始 i1 谓词控制实际 DMA。整数长度按标量剩余计数或逐项正后缀判定。跨行复用列掩码要求静态形状与每核完整列布局，无法证明时拒绝匹配。",
+   "局部连续、行距未知且逻辑行长不是每包元素数的整数倍时按原始 GM 指针逐项读，避免按逻辑宽度回退到错误行首。",
+   "Legalize.cpp 和 OffsetAnalysis.cpp 共用 PredicateDMALayout.h。i1 搬运的 GM 固定步幅保持未知，直接 LM LoadOp 按步幅 1 读，关闭相应离散和 SV 优化。",
+   "OtherSim.cpp 对不能证明为常量重复值的张量 other 完整预填一次，防止重复首片。"
+  ]
+ },
+ "build": {
+  "base_tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+  "clean_rebuild": true,
+  "objects": 230,
+  "matched_changed": 4,
+  "matched_unchanged": 226,
+  "provenance": "previous_base 仅标识原增量构建复用对象的来源。两版只差一份工作流脚本。用 main 加此补丁在空构建目录中使用本地 SDK 重编，230 个对象、libtriton.so 及设备位码均与原记录匹配。"
+ },
+ "comparison": {
+  "#1720": {
+   "head": "cd7886aebb240173d958c866800b0943a19897f0",
+   "files": [
+    "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+    "third_party/xpu/python/test/unit/language/test_xpu_masked_dma.py"
+   ],
+   "applies": false,
+   "test_applies": true,
+   "test_sha256": "f8b11fe96f960684ff43cf6244e644a46637b9aec23ba304220321ab7d824267",
+   "fixture_sha256": "26c67df564ce877b22db8d1dbef25b8ad76a8610c11436636a5a77c636e181be",
+   "application": "所存 C++ 差异在 LoadStoreOpToLLVM.cpp 的原第 2494 行上下文失配。此基线已区分 i1 与整数长度，并将 i1 导入逐元素路径。仅新增测试可直接应用。",
+   "overlap": "同样跳过假谓词以保留 other。该快照要求谓词、GM 指针、LM 指针等长。满足连续条件时全真整块搬运、全假跳过，混合时分项搬运。",
+   "delta": "R128 对残留 i1 按项保护，未引入上述全真整块快路。还处理受限广播、整数后缀、非均匀 other、GM 与 LM 布局及未知行距。未移植或执行 #1720 实现。",
+   "test": "G1720-test.py 与快照 30 行测试的差异仅为追加 device 夹具。32 和 1024 两种长度，other 为 0 或 -7，谓词全真、全假或交替，均保留末 3 项屏蔽。12 组输入共 8 种编译配置，全真与全假共享标量谓词代码。没有设备断言结果。"
+  },
+  "#1954": {
+   "head": "b04de340da968ea688b5c2f6ab13e5b37eb3ff75",
+   "files": [
+    "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
+   ],
+   "applies": true,
+   "tree": "f4900f75e7255915b71e9cc204a8c6de32d94508",
+   "patch": "9606364818f699c90df61824ea6fbd0c28b06f26e5c6cecdb1a595b4fb5893df",
+   "stacks": false,
+   "application": "可单独应用。与 R128 修改同一谓词分支，两个顺序均不能直接叠加。",
+   "overlap": "保留假分支选择第 0 项地址的逻辑，将字节数选为 0，再用 createGuardedGM2LMOp 跳过搬运。R128 用原谓词直接保护原地址的搬运。",
+   "delta": "只改一处调用，不含测试，未改布局分析、直接 LM 读取者、非均匀预填、整数后缀或未知行距。"
+  }
+ },
+ "P800": {
+  "R128": {
+   "test_masked_repeated_physical_stride": {
+    "passed": 42
+   },
+   "test_strided_masked_read": {
+    "passed": 27
+   },
+   "test_masked_sum": {
+    "passed": 32
+   },
+   "test_unknown_row_pitch": {
+    "passed": 120
+   }
+  }
+ },
+ "device": {
+  "source": "runs/r1/R128-R128/receipt.json",
+  "reused": true,
+  "arch": "KL3",
+  "rc": 0,
+  "passed": 221,
+  "failed": 0,
+  "skipped": 0,
+  "health_before": true,
+  "health_after": true,
+  "test_inputs_sha256": {
+   "test_predicate_dma.py": "d5c394948d1ea42aa2302e416b4f6f3ca35adeea559cb99031fed663c9165d4e",
+   "test_gm_masked_reduction.py": "06c308dab2bcbc1d58d061b3d61e46e9f0bddeee0eead0d8f92732d3895f88bf",
+   "test_dma_unknown_row_pitch.py": "6402799891aad428c6385b959cf4c354e558c75962e3ff19c23e3b6393233aea"
+  },
+  "verification": "按补丁中的参数枚举逐项核对 221 个唯一用例。解压日志中的原始 REPORT 与请求一起重现回执。三份测试、运行程序、运行树和加载库均匹配。由基线库与增量包还原的库哈希相同。",
+  "coverage": [
+   "42 项重复行跨列读取，步幅 1、2、3、4、5、8、16，FP32、FP16、BF16、Int32、Int8、Bool，检查输出与尾部哨兵。",
+   "27 项逐位置 other，步幅 -3、0、3，前缀、带孔、全无效掩码，三种浮点类型。",
+   "32 项掩码求和，8 组参数与三种浮点及 Int32，含全真、全假、带孔和 64 位索引。检查精确和与哨兵。",
+   "120 项未知行距，5 组宽度与行距，索引读取或行重排、有无掩码、两种分块、三种浮点。检查输出、哨兵和输入不变。"
+  ]
+ },
+ "evidence_sha256": {
+  "request": "30ac55dc1e6e7d301db865f68b3f45efe5662b5d32c7594a0bc43c5433ad7e2d",
+  "receipt": "112d575ebd16b93a2f99dc7df5aa84af7f83b795a4e4fe1526f4b1d6ee5b8293",
+  "run_log": "f66614b6390c5854ab0180f0c07f3e5417bbc20f0f1278e6539d31a864ac5d7f",
+  "program": "1bd0abc0951f0a3b9e4cdd98e4b97e3e94ff06b219b42acbad57e7ed6d39ef05",
+  "built": "a3693ce442eb21515f3af307f6a4f760243d4120c5072fbd991bc64fbc4aa0ca",
+  "stage": "06c2e92db47a20774898ed964345523249b811be52ae55386cd1ae8c2de66c81",
+  "archive": "41c3375a0c7033998611c2a40709a79bade63c6434adece3ed8e6ea17289063c",
+  "libdevice": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae",
+  "snapshot": "365c7caa9ec332c82cefb7c1103a6540dd1f3495057c3bc69820b50f5bf7b358"
+ },
+ "offline": {
+  "base": [
+   {
+    "gm_step": 1,
+    "lm_stride": "[1]",
+    "transfers_per_branch": "[8]",
+    "has_branch": true,
+    "cases": 1
+   },
+   {
+    "gm_step": 1,
+    "lm_stride": "[]",
+    "transfers_per_branch": "[8]",
+    "has_branch": true,
+    "cases": 5
+   },
+   {
+    "gm_step": 2,
+    "lm_stride": "[2]",
+    "transfers_per_branch": "[8]",
+    "has_branch": true,
+    "cases": 6
+   },
+   {
+    "gm_step": 3,
+    "lm_stride": "[3]",
+    "transfers_per_branch": "[8]",
+    "has_branch": true,
+    "cases": 6
+   },
+   {
+    "gm_step": 4,
+    "lm_stride": "[4]",
+    "transfers_per_branch": "[8]",
+    "has_branch": true,
+    "cases": 6
+   },
+   {
+    "gm_step": 5,
+    "lm_stride": "[5]",
+    "transfers_per_branch": "[8]",
+    "has_branch": true,
+    "cases": 6
+   },
+   {
+    "gm_step": 8,
+    "lm_stride": "[8]",
+    "transfers_per_branch": "[8]",
+    "has_branch": true,
+    "cases": 6
+   },
+   {
+    "gm_step": 16,
+    "lm_stride": "[16]",
+    "transfers_per_branch": "[8]",
+    "has_branch": true,
+    "cases": 6
+   }
+  ],
+  "G1954": [
+   {
+    "gm_step": 1,
+    "lm_stride": "[1]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 1
+   },
+   {
+    "gm_step": 1,
+    "lm_stride": "[]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 5
+   },
+   {
+    "gm_step": 2,
+    "lm_stride": "[2]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 6
+   },
+   {
+    "gm_step": 3,
+    "lm_stride": "[3]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 6
+   },
+   {
+    "gm_step": 4,
+    "lm_stride": "[4]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 6
+   },
+   {
+    "gm_step": 5,
+    "lm_stride": "[5]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 6
+   },
+   {
+    "gm_step": 8,
+    "lm_stride": "[8]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 6
+   },
+   {
+    "gm_step": 16,
+    "lm_stride": "[16]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 6
+   }
+  ],
+  "R128": [
+   {
+    "gm_step": 1,
+    "lm_stride": "[1]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 1
+   },
+   {
+    "gm_step": 1,
+    "lm_stride": "[]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 5
+   },
+   {
+    "gm_step": 2,
+    "lm_stride": "[1]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 1
+   },
+   {
+    "gm_step": 2,
+    "lm_stride": "[]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 5
+   },
+   {
+    "gm_step": 3,
+    "lm_stride": "[1]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 1
+   },
+   {
+    "gm_step": 3,
+    "lm_stride": "[]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 5
+   },
+   {
+    "gm_step": 4,
+    "lm_stride": "[1]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 1
+   },
+   {
+    "gm_step": 4,
+    "lm_stride": "[]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 5
+   },
+   {
+    "gm_step": 5,
+    "lm_stride": "[1]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 1
+   },
+   {
+    "gm_step": 5,
+    "lm_stride": "[]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 5
+   },
+   {
+    "gm_step": 8,
+    "lm_stride": "[1]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 1
+   },
+   {
+    "gm_step": 8,
+    "lm_stride": "[]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 5
+   },
+   {
+    "gm_step": 16,
+    "lm_stride": "[1]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 1
+   },
+   {
+    "gm_step": 16,
+    "lm_stride": "[]",
+    "transfers_per_branch": "[1, 1, 1, 1, 1, 1, 1, 1]",
+    "has_branch": true,
+    "cases": 5
+   }
+  ]
+ },
+ "offline_comparison": {
+  "method": "使用相同的本地 KL3 工具链和从测试提取的 JIT 内核，假设指针按 16 字节对齐。离线环境显式设置 xpu 后端标记，未逐字节复刻整套设备环境。对每个版本离线编译 221 个候选配置和 8 个外部对照配置。按配置比较 xpubin 的 SHA-256。未启动设备。",
+  "layout": "下表为 42 个重复行配置。步幅大于 1 的 36 项中，基线与 #1954 的 LM 都保留 GM 步幅。R128 中 Bool 显式步幅为 1，其余类型不再出现显式 LM 步幅。空列表只表示未见显式步幅。分支计数是 LLVM 基本块中的静态 DMA 调用数。",
+  "result": "候选 221 项中，R128 与 #1954 的镜像有 24 项相同、197 项不同。重复行中，6 项单位步幅相同，36 项非单位步幅全部不同。独立的 #1720 测试内核在这两个版本上的 8 种编译配置均相同。镜像差异不能直接判定数值对错。",
+  "base": {
+   "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+   "compiled": 229,
+   "report_sha256": "906756b43f32f679427e7ba46268b4cedd901d0d98f3c740b335a731f809f55d",
+   "matched_prior_stride_images": 42
+  },
+  "G1954": {
+   "lib": "fbc01bcd2909dfad74065296f50b5fe4507d3a19b9b6030658cb1a2d8ad08a59",
+   "compiled": 229,
+   "report_sha256": "dfe69c78a8ad6ec8f1a71611d2c147a26d9b2a63c7dd16ad11551229a9c80b6b",
+   "matched_prior_stride_images": 42
+  },
+  "R128": {
+   "lib": "4b0490242b0ef4ad70bf70dfdbaeac49986eb67f117441b3afb920555f5f5cee",
+   "compiled": 229,
+   "report_sha256": "3362b3fa986ce287c74f84aa33158461f356185f337ea979bfedd382ad82b2f1",
+   "matched_prior_stride_images": 42
+  },
+  "R128_vs_base": {
+   "test_masked_repeated_physical_stride": {
+    "same": 0,
+    "different": 42
+   },
+   "test_strided_masked_read": {
+    "same": 0,
+    "different": 27
+   },
+   "test_masked_sum": {
+    "same": 0,
+    "different": 32
+   },
+   "test_unknown_row_pitch": {
+    "same": 6,
+    "different": 114
+   },
+   "test_masked_load_with_runtime_predicate": {
+    "same": 0,
+    "different": 8
+   }
+  },
+  "R128_vs_G1954": {
+   "test_masked_repeated_physical_stride": {
+    "same": 6,
+    "different": 36
+   },
+   "test_strided_masked_read": {
+    "same": 0,
+    "different": 27
+   },
+   "test_masked_sum": {
+    "same": 12,
+    "different": 20
+   },
+   "test_unknown_row_pitch": {
+    "same": 6,
+    "different": 114
+   },
+   "test_masked_load_with_runtime_predicate": {
+    "same": 8,
+    "different": 0
+   }
+  },
+  "G1954_vs_base": {
+   "test_masked_repeated_physical_stride": {
+    "same": 0,
+    "different": 42
+   },
+   "test_strided_masked_read": {
+    "same": 9,
+    "different": 18
+   },
+   "test_masked_sum": {
+    "same": 20,
+    "different": 12
+   },
+   "test_unknown_row_pitch": {
+    "same": 120,
+    "different": 0
+   },
+   "test_masked_load_with_runtime_predicate": {
+    "same": 0,
+    "different": 8
+   }
+  }
+ },
+ "limits": "仅使用本地快照。P800 结果仅复用本轮 R128 的 221 项，未另行上卡。外部 12 组运行时谓词输入不计入其中。未在基线或两个上游实现上做同套设备对照，未验证补丁等价、全部广播布局、整模任务精度或性能。"
+}

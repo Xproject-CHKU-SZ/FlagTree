@@ -1,0 +1,132 @@
+{
+  "id": "M171",
+  "title": "导入的等宽张量位转换被拒绝",
+  "original_title": "导入 TTIR 中的 arith.bitcast 张量被 cluster 拒绝，BF16 又先被提升",
+  "date": "2026-12-14",
+  "group": "全清单测试与环境兼容",
+  "component": "KL3 位模式与混合精度",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "U44、M171 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "U44",
+  "assessment": "新补",
+  "selected": "M171",
+  "issue": "drafts/M171/issue.md",
+  "pr_group": "U44",
+  "status": "本地已修，三类编译通过，新设备数值待验",
+  "fix": "同形、同布局、等位宽时规范化为 tt.bitcast。",
+  "observation": "原版 0/6，三种类型的编译对照已过。设备数值仍待复验。",
+  "files": [
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Elementwise.cpp",
+    "third_party/xpu/python/test/unit/backends/test_xpu_tensor_bitcast.py"
+  ],
+  "related": [
+    "U44",
+    "U29a",
+    "U29b"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "CPU 补偿复算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/stats-adjusted.json"
+    },
+    {
+      "label": "独立候选及验证哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/stats-candidate.json"
+    },
+    {
+      "label": "选择条件异常原日志",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs3/variant-p11/run.log.zst"
+    },
+    {
+      "label": "交换分支对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select1/variant-p15/receipt.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 16,
+  "unavailable": [],
+  "pr": "drafts/U44/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　导入的 arith.bitcast 未进入后端已支持的位转换路径（KL3Elementwise.cpp）。\n\n**后果**　含 IEEE 乘法补偿的归一化 TTIR 编译失败。\n\n**处理**　同形、同布局、等位宽时规范化为 tt.bitcast。\n\n**验证**　原版 0/6，三种类型的编译对照已过。设备数值仍待复验。\n\nU44、M171 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "原始 2048×2048 与 128×1024 归一化的 IEEE 乘法补偿含 arith.bitcast，cluster 转换只识别 tt.bitcast。若等布局转换时再处理，BF16 原始位已在类型转换中被拓宽。",
+  "original_evidence": "官方 c85deb785 原版、官方加修订 P15 与工作区 N11，独立 KL3 离线复测。FP32、FP16、BF16 各有 128 和 1024 两种块。原版 0/6，布局阶段修正各 4/6，提前修正各 6/6，与直接 tt.bitcast 的二进制逐位相同。原两份 cluster 图均编译通过。",
+  "latest_notes": [
+    "2026-12-14 跨精度复核，原始归一化图及位转换，M171。KL3Elementwise.cpp 在检查 BF16 存储链前把同形状、同编码且逐元素等宽的算术位转换统一到 tt.bitcast，不重解释标量或修改计算精度。官方 c85deb785 原版、官方加修订 P15 与工作区 N11，独立 KL3 离线复测。FP32、FP16、BF16 各有 128 和 1024 两种块。原版 0/6，布局阶段修正各 4/6，提前修正各 6/6，与直接 tt.bitcast 的二进制逐位相同。原两份 cluster 图均编译通过。"
+  ],
+  "source_refs": [
+    {
+      "label": "P15、N11 回归逐项核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-p15.json"
+    },
+    {
+      "label": "历史图、对照版本及 CPU 校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-graphs.json"
+    },
+    {
+      "label": "累计修订清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p15.json"
+    },
+    {
+      "label": "官方累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p15.patch"
+    },
+    {
+      "label": "原版向量化及诊断",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/legacy2/base/receipt.json"
+    },
+    {
+      "label": "官方修订向量化及诊断",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/legacy2/variant-p15/receipt.json"
+    },
+    {
+      "label": "原两图官方版本反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs2/base/receipt.json"
+    },
+    {
+      "label": "修订后两图",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs7/variant-p15/receipt.json"
+    },
+    {
+      "label": "独立归约实验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs9/variant-p17/receipt.json"
+    },
+    {
+      "label": "CPU 初版对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/stats-unshifted.json"
+    },
+    {
+      "label": "CPU 补偿复算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/stats-adjusted.json"
+    },
+    {
+      "label": "独立候选及验证哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/stats-candidate.json"
+    },
+    {
+      "label": "选择条件异常原日志",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs3/variant-p11/run.log.zst"
+    },
+    {
+      "label": "交换分支对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select1/variant-p15/receipt.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Elementwise.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Elementwise.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/backends/test_xpu_tensor_bitcast.py",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_tensor_bitcast.py"
+    }
+  ]
+}

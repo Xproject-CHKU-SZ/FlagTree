@@ -1,0 +1,57 @@
+{
+  "id": "M174",
+  "validation": "数学重载离线编译 3/6 → 6/6。独立补丁的饱和、低精度 tanh 8/8，与目标链接修订合用的 raw 用例 3/3。",
+  "scope": "P800 KL3 · 独立补丁",
+  "note": "原 FP16 标量路径只做离线编译。向量 raw 的数值依赖同目标设备库。若已有 tanh 饱和修复，只能选适配增量。",
+  "cause": "按输入类型分派时找不到 BF16 tanh 和低精度 erf 的入口。",
+  "effect": "同一表达式只有显式升精度后才能编译。",
+  "fix": "缺失的类型先调用 FP32 重载，在原算子处回转一次。",
+  "state": "Issue 可提，PR 待复核",
+  "source": [
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release6/base-overloads/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release6/Math16-overloads/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-independent/Math16-tanh/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-independent/MathRaw-raw/receipt.json"
+  ],
+  "receipts": {
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release6/base-overloads/receipt.json": "5686061b153b1be896aebdc783824f3043164d2deaee28b37d26d8fdf17170e0",
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release6/Math16-overloads/receipt.json": "0f1ab997740d47cd31733d54f8297916b67f7239c7c6ceb38fc1bae030bf2a68",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-independent/Math16-tanh/receipt.json": "19ff820fc60c0ab8f8ff5fd5d9dcf52ff91a057a8913f546767ee70c68bcf20b",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-independent/MathRaw-raw/receipt.json": "e9163fd62e24dd7b6fd1c873def988f544fd777beec8273c63d0d23f2cdaf10d"
+  },
+  "variants": {
+    "base": {
+      "tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "Math16": {
+      "tree": "af9be5b8c8acf3c8605a336d6a6a8ef7f0d5fd7d",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "f3018e90d906eb21cef841e80e7289cb4dbe828a30d75ad56c0dc3fce4dcc049"
+    },
+    "MathRaw": {
+      "tree": "7e8238eb282684458798ba9eab2703f5a956ceb1",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "f3018e90d906eb21cef841e80e7289cb4dbe828a30d75ad56c0dc3fce4dcc049"
+    }
+  },
+  "patch_sha256": {
+    "M174.patch": "77421813a50aa03c9f8ecc9d18f4d5a02c7c701b8456ee0e2e42496941bf7560",
+    "M174-after-U05.patch": "971bcd6fe038b32277eecb797690d52a22304308b4d958c82148a5c54ab0789e"
+  },
+  "original_title": "KL3 的 libdevice 缺少 BF16 tanh 与 FP16、BF16 erf 重载",
+  "local_reference": {
+    "label": "五版本跨精度对照",
+    "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-short.json"
+  },
+  "pr_verification": {
+    "status": "待复核",
+    "local": "suite3 离线编译或 IR 6/6",
+    "device": "tanh 8/8",
+    "scope": "同树 tanh 8/8。raw 路径仅有组合通过记录，需补独立设备对照。",
+    "receipt": "evidence/pr-verification/M174/receipt.json",
+    "tree": "af9be5b8c8acf3c8605a336d6a6a8ef7f0d5fd7d"
+  },
+  "historical_scope": "原 receipts、variants 及下列旧运行结果仅作历史对照。验收以 pr_verification 为准。"
+}

@@ -220,7 +220,7 @@ def test_dense_multiple_outputs_require_a_verified_packet():
                             output_count=count) is None
 
 
-@pytest.mark.parametrize('dtype', [torch.float16, torch.float32])
+@pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16, torch.float32])
 def test_p800_direct_single_3d_row_preserves_storage_stream_and_shared_winner(dtype):
     from triton.experimental.graph_fusion import _p800_generated, _resource_codegen, _template_local_fusion
 

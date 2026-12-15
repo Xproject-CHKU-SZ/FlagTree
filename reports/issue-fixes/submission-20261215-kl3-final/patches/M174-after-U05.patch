@@ -1,0 +1,82 @@
+diff --git a/third_party/xpu/device/trigonometric.xpu b/third_party/xpu/device/trigonometric.xpu
+index 63dfd2ff2b330542275ec1076545f5754aba225a..7ad6cb8ed1aee5185a69ff124e7e378601d3d550 100644
+--- a/third_party/xpu/device/trigonometric.xpu
++++ b/third_party/xpu/device/trigonometric.xpu
+@@ -1311,8 +1311,8 @@ __device__ inline float16x32_t vsigmoidf(float16x32_t input) {
+ __device__ inline float16x32_t hvtanh(float16x32_t input) {
+   float32x16_t vl_input = vfp162float_l(input);
+   float32x16_t vh_input = vfp162float_h(input);
+-  float32x16_t vl_tanh = vcosf(vl_input);
+-  float32x16_t vh_tanh = vcosf(vh_input);
++  float32x16_t vl_tanh = vtanhf(vl_input);
++  float32x16_t vh_tanh = vtanhf(vh_input);
+   float16x32_t v_tanh = vfloat2fp16_lh(vl_tanh, vh_tanh);
+   return v_tanh;
+ }
+diff --git a/third_party/xpu/language/xpu/libdevice.py b/third_party/xpu/language/xpu/libdevice.py
+index 45b1bd4d08f3da99df5bf7e7e9a305b44e805661..fff1089ab015d6d402dd2a6535e46465748afddc 100644
+--- a/third_party/xpu/language/xpu/libdevice.py
++++ b/third_party/xpu/language/xpu/libdevice.py
+@@ -1533,9 +1533,17 @@ def sinh(arg0, _semantic=None):
+ 
+ @core.extern
+ def tanh(arg0, _semantic=None):
++    value = _semantic.to_tensor(arg0)
++    if value.dtype in (core.float16, core.bfloat16):
++        # KL3 cannot reliably use the half entry. Evaluate in FP32
++        # and round once at the original operation's result, before reuse.
++        wide = _semantic.cast(value, core.float32)
++        result = core.extern_elementwise(
++            "", "", [wide], {(core.float32, ): ("_ZN3xpu5tanhfEf", core.float32)},
++            is_pure=True, _semantic=_semantic)
++        return _semantic.cast(result, value.dtype)
+     return core.extern_elementwise(
+         "", "", [arg0], {
+-            (core.dtype("fp16"), ): ("_ZN3xpu5htanhEDF16_", core.dtype("fp16")),
+             (core.dtype("fp32"), ): ("_ZN3xpu5tanhfEf", core.dtype("fp32")),
+             (core.dtype("fp64"), ): ("Unsupported.tanh", core.dtype("fp64")),
+         }, is_pure=True, _semantic=_semantic)
+@@ -1926,6 +1934,15 @@ def cyl_bessel_i1(arg0, _semantic=None):
+ 
+ @core.extern
+ def erf(arg0, _semantic=None):
++    value = _semantic.to_tensor(arg0)
++    if value.dtype in (core.float16, core.bfloat16):
++        # No native overload for this width. Match explicit FP32 evaluation
++        # and round once at the original operation's result, before reuse.
++        wide = _semantic.cast(value, core.float32)
++        result = core.extern_elementwise(
++            "", "", [wide], {(core.float32, ): ("_ZN3xpu3erfEf", core.float32)},
++            is_pure=True, _semantic=_semantic)
++        return _semantic.cast(result, value.dtype)
+     return core.extern_elementwise(
+         "", "", [arg0], {
+             (core.dtype("fp32"), ): ("_ZN3xpu3erfEf", core.dtype("fp32")),
+diff --git a/third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py b/third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py
+index 3e66d8eaaf35b1269a63f8f288b952408973d62b..b18964f9c1ac169b6db2d49f9974ec3734b343dc 100644
+--- a/third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py
++++ b/third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py
+@@ -71,3 +71,23 @@ def test_kl3_tanh_saturation(local, scalar):
+     assert torch.equal(got[tiny].view(torch.int32), x[tiny].view(torch.int32))
+     saturated = x.abs() >= 16
+     assert torch.equal(got[saturated], x[saturated].sign())
++
++@pytest.mark.parametrize("scalar", [False, True])
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
++def test_kl3_tanh_narrow(dtype, scalar):
++    if not torch.cuda.is_available():
++        pytest.skip("requires KL3")
++    target = triton.runtime.driver.active.get_current_target()
++    if target.arch != 3 or target.warp_size != 1:
++        pytest.skip("requires KL3")
++    x = torch.arange(65536, dtype=torch.int32).short().view(dtype)
++    src = x.cuda()
++    out = torch.empty_like(src)
++    _regular[(x.numel() // 128,)](src, out, 128, isCloseVectorization=scalar, num_warps=4)
++    got = out.cpu()
++    ref = x.double().tanh().to(dtype)
++    torch.testing.assert_close(got, ref, rtol=torch.finfo(dtype).eps, atol=0, equal_nan=True)
++    tiny = x.float().abs() <= 2.**-12
++    assert torch.equal(got[tiny].view(torch.int16), x[tiny].view(torch.int16))
++    saturated = x.float().abs() >= 16
++    assert torch.equal(got[saturated], x[saturated].sign())

@@ -1,0 +1,25 @@
+# [XPU] 解释器忽略显式向零舍入
+
+**错误定位**　`interpreter.py`　窄化时使用 NumPy 默认舍入，没有执行显式 RTZ。
+
+**影响**　处于相邻表示值之间的输入被写成远离零的结果。
+
+**修复建议**　只把绝对值增大的结果向零修正一档，分别处理溢出和非有限值。
+
+**对照结果**　舍入、位模式和写回检查 14/21 → 21/21。
+
+仅覆盖解释器，使用 TRITON_INTERPRET=1。
+
+FlagTree `c4133920e` · 2026-12-15 · 测试机 · Python 解释器
+
+<details>
+<summary>复现步骤</summary>
+
+解压 `M202-repro.zip`，在解压目录执行。各版本使用独立缓存。
+
+```bash
+export TRITON_CACHE_DIR="$(mktemp -d)"
+TRITON_INTERPRET=1 python3 -m pytest -q test_interpreter_bits.py
+```
+
+</details>

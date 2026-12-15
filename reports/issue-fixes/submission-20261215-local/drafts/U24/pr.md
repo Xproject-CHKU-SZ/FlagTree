@@ -1,0 +1,23 @@
+**修改**　常用区间用 FP32 多项式，边界继续查表，正溢出返回正无穷。
+
+**原因**　公开设备函数在常用区间走软件双精度路径，正溢出分支返回零（`trigonometric.xpu`）。正溢出结果错误，调用该函数的 SiLU 也变慢。
+
+公开设备库的 exp2 与 F17 的 cluster 编译路径分开验证。最大有限误差为 1 ULP。
+
+**验证**　589,848 个输入的分类错误 9,218 → 0。419 万元素 SiLU 中位耗时 15.573 → 0.794 ms。
+
+P800 KL3 · [FlagTree c4133920e](https://github.com/flagos-ai/FlagTree/commit/c4133920ea8851ec60f756f3c8b2a75425b7c778) · 原版与 19 项组合版对照
+
+<details>
+<summary>在 P800 上复现</summary>
+
+在 KL3 环境中使用待测 XPU 构建，解压 `U24-repro.zip` 后运行以下命令。
+
+```bash
+export TRITON_CACHE_DIR="$(mktemp -d)"
+python -m pytest -q test_public_exp2.py
+```
+
+配对计时前，将 `FLAG_FILL_BASE_BC` 和 `FLAG_FILL_CANDIDATE_BC` 指向两版设备库，`FLAG_FILL_RESULT` 指向新的 JSON 文件，再执行 `python -m pytest -q test_silu_same_process.py`。
+
+</details>

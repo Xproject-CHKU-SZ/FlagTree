@@ -35,6 +35,17 @@ def _lower_reviewed(target, op):
         _lower_direct(target, torch.ops.aten.relu.default)
     elif op is _clamp:
         _lower_direct(target, torch.ops.aten.clamp.default)
+    elif op is _embedding_bag:
+        @register_lowering(target, type_promotion_kind=None)
+        def lower(ids, weight, offsets, mode, last, padding, sample_weights):
+            if offsets is None:
+                # F.embedding_bag builds the implicit offsets for a 2D input.
+                return fallback_handler(target, add_to_fallback_set=False)(
+                    ids, weight, offsets, mode, last, padding, sample_weights)
+            native = torch.ops.aten.embedding_bag.padding_idx
+            return fallback_handler(native, add_to_fallback_set=False)(
+                weight, ids, offsets, False, {'sum': 0, 'mean': 1, 'max': 2}[mode],
+                False, sample_weights, last, padding)[0]
     elif op is _matmul:
         @register_lowering(target, type_promotion_kind=None)
         def lower(x, y, kind):
@@ -68,6 +79,116 @@ def _native_schema(op):
 
 def _value(node):
     return node.meta.get('example_value', node.meta.get('val')) if isinstance(node, fx.Node) else node
+
+
+# The XMLIR forward schema returns aliases of two private output buffers.
+# AOT can functionalize the writes, but cannot functionalize aliased returns.
+@torch.library.custom_op('flagtree_p800::rms_write', mutates_args=('y', 'rstd'))
+def _rms_write(x: torch.Tensor, eps: float, is_rstd: bool, scale: torch.Tensor | None,
+               y: torch.Tensor, rstd: torch.Tensor) -> None:
+    torch.ops.custom_ops.rms_layer_norm.default(x, eps, is_rstd, scale, y=y, rstd=rstd)
+
+
+@_rms_write.register_fake
+def _rms_write_fake(x, eps, is_rstd, scale, y, rstd):
+    return None
+
+
+def protect_p800_rms(gm):
+    """Keep the vendor writes and redirect returned aliases to their owners."""
+    packet = getattr(torch.ops.custom_ops, 'rms_layer_norm', None)
+    target = getattr(packet, 'default', None)
+    schema = ('custom_ops::rms_layer_norm(Tensor x, float eps, bool is_rstd=False, '
+              'Tensor? scale=None, *, Tensor(a!) y, Tensor(b!) rstd) -> (Tensor(a!), Tensor(b!))')
+    if target is None or str(target._schema) != schema:
+        return 0
+    count = 0
+    for node in list(gm.graph.nodes):
+        if node.op != 'call_function' or node.target not in (packet, target):
+            continue
+        keys = ('x', 'eps', 'is_rstd', 'scale')
+        if len(node.args) > len(keys) or set(node.kwargs).intersection(keys[:len(node.args)]):
+            continue
+        bound = dict(zip(keys, node.args), **node.kwargs)
+        if set(bound) - {*keys, 'y', 'rstd'} or not {'x', 'eps', 'y', 'rstd'} <= bound.keys():
+            continue
+        args = (bound['x'], bound['eps'], bound.get('is_rstd', False), bound.get('scale'))
+        outputs = (bound['y'], bound['rstd'])
+        # Restrict this rewrite to fresh storage. Never hide an input mutation
+        # or change the graph's public output/alias contract.
+        if (outputs[0] is outputs[1] or any(not isinstance(out, fx.Node) or out.op != 'call_method'
+                or out.target != 'new_empty' or any(user < node for user in out.users) for out in outputs)):
+            continue
+        users = list(node.users)
+        if any(user.op != 'call_function' or user.target is not operator.getitem
+               or len(user.args) != 2 or type(user.args[1]) is not int or user.args[1] not in (-2, -1, 0, 1)
+               for user in users):
+            continue
+        for user in users:
+            user.replace_all_uses_with(outputs[user.args[1]])
+            gm.graph.erase_node(user)
+        node.target = _rms_write._opoverload
+        node.args, node.kwargs = (*args, *outputs), {}
+        node.meta.pop('example_value', None)
+        node.meta.pop('val', None)
+        count += 1
+    if count:
+        gm.graph.lint()
+        gm.recompile()
+    return count
+
+
+def protect_p800_direct(gm, config_patches):
+    """Apply the P800 graph policies before the direct candidate returns."""
+    from torch._inductor.lowering import make_fallback
+    aten = torch.ops.aten
+    cat = (torch.cat, torch.concat, torch.concatenate, aten.cat, aten.cat.default,
+           aten.concat, aten.concat.default, aten.concatenate, aten.concatenate.default)
+    matrices = ('mm', 'bmm', 'addmm', 'baddbmm', 'matmul', 'linear')
+    entries = {torch.mm, torch.bmm, torch.addmm, torch.baddbmm, torch.matmul, operator.matmul, F.linear}
+    for name in matrices:
+        packet = getattr(aten, name)
+        entries.update((packet, packet.default))
+    changed = False
+    matrix = False
+    for node in gm.graph.nodes:
+        if node.op == 'call_method' and node.target in matrices:
+            matrix = True
+        if node.op != 'call_function':
+            continue
+        matrix |= node.target in entries or str(node.target) in (
+            '_dynamo_workaround.linear', '_dynamo_workaround.linear.default')
+        if node.target not in cat or len(node.args) > 2:
+            continue
+        kw = dict(node.kwargs)
+        if 'axis' in kw and 'dim' not in kw and node.target in (torch.cat, torch.concat, torch.concatenate):
+            kw['dim'] = kw.pop('axis')
+        if set(kw) - {'tensors', 'dim'} or set(kw).intersection(('tensors', 'dim')[:len(node.args)]):
+            continue
+        tensors = node.args[0] if node.args else kw.get('tensors')
+        dim = node.args[1] if len(node.args) == 2 else kw.get('dim', 0)
+        if not isinstance(tensors, (list, tuple)) or not tensors or type(dim) is not int:
+            continue
+        # A missing or symbolic stride is not evidence of contiguous storage.
+        values = [_value(x) for x in tensors]
+        if all(isinstance(x, torch.Tensor) and x.layout == torch.strided
+               and all(type(d) is int for d in (*x.shape, *x.stride())) and x.is_contiguous()
+               for x in values):
+            continue
+        opaque = _native_schema(aten.cat.default)
+        make_fallback(opaque, warn=False)
+        _lower_direct(opaque, aten.cat.default)
+        node.target, node.args, node.kwargs = opaque, (list(tensors), dim), {}
+        changed = True
+    if changed:
+        gm.graph.lint()
+        gm.recompile()
+    if matrix:
+        # M08: avoid a separate shape-padding graph capture in cold selection.
+        # Keep explicit caller choices and the independent whole-graph timer.
+        config_patches = dict(config_patches or {})
+        config_patches.setdefault('shape_padding', False)
+    return config_patches
 
 
 def _tensors(tree):
@@ -289,6 +410,56 @@ def _normalize_fake(x, p, dim, eps):
     return F.normalize(x, p=p, dim=dim, eps=eps)
 
 
+@torch.library.custom_op('flagtree_p800::precision_embedding_bag', mutates_args=())
+def _embedding_bag(ids: torch.Tensor, weight: torch.Tensor, offsets: torch.Tensor | None,
+                   mode: str, last: bool, padding: int | None, sample_weights: torch.Tensor | None) -> torch.Tensor:
+    return F.embedding_bag(ids, weight, offsets, mode=mode, include_last_offset=last,
+                           padding_idx=padding, per_sample_weights=sample_weights)
+
+
+@_embedding_bag.register_fake
+def _bag_fake(ids, weight, offsets, mode, last, padding, sample_weights):
+    return F.embedding_bag(ids, weight, offsets, mode=mode, include_last_offset=last,
+                           padding_idx=padding, per_sample_weights=sample_weights)
+
+
+def _bag_operands(node):
+    names = ('input', 'weight', 'offsets', 'max_norm', 'norm_type', 'scale_grad_by_freq',
+             'mode', 'sparse', 'per_sample_weights', 'include_last_offset', 'padding_idx')
+    if (len(node.args) > len(names) or set(node.kwargs) - set(names)
+            or set(names[:len(node.args)]) & node.kwargs.keys()):
+        return None
+    bound = dict(zip(names, node.args), **node.kwargs)
+    ids, weight, offsets = (bound.get(k) for k in names[:3])
+    x, w, o = map(_value, (ids, weight, offsets))
+    mode = bound.get('mode', 'mean')
+    last = bound.get('include_last_offset', False)
+    pad = bound.get('padding_idx')
+    sample = bound.get('per_sample_weights')
+    # max_norm mutates the weight. Sparse gradients, malformed indices,
+    # and mixed sample weights must retain the original functional call.
+    if (bound.get('max_norm') is not None or bound.get('sparse', False) is not False
+            or bound.get('scale_grad_by_freq', False) is not False
+            or type(mode) is not str or mode not in ('sum', 'mean', 'max')
+            or type(last) is not bool or (pad is not None and type(pad) is not int)
+            or not isinstance(x, torch.Tensor) or not isinstance(w, torch.Tensor)
+            or w.ndim != 2 or w.dtype not in LOW or x.dtype not in (torch.int32, torch.int64)
+            or x.device != w.device):
+        return None
+    if offsets is None:
+        if x.ndim != 2:
+            return None
+    elif (x.ndim != 1 or not isinstance(o, torch.Tensor) or o.ndim != 1
+          or o.dtype != x.dtype or o.device != w.device):
+        return None
+    if sample is not None:
+        v = _value(sample)
+        if (mode != 'sum' or not isinstance(v, torch.Tensor) or v.device != w.device
+                or v.dtype != w.dtype or v.shape != x.shape):
+            return None
+    return ids, weight, offsets, mode, last, pad, sample
+
+
 def preserve_native_compute(gm):
     """Protect reviewed pure native entries; retain all other original nodes.
 
@@ -429,6 +600,10 @@ ops. Unknown arithmetic is not authorized for FP32 promotion by this pass.
                 op, args = _conv2d, (bound['input'], bound['weight'], bound.get('bias'),
                     pair(bound.get('stride', 1)), pair(bound.get('padding', 0)),
                     pair(bound.get('dilation', 1)), bound.get('groups', 1))
+        elif node.op == 'call_function' and node.target is F.embedding_bag:
+            bound = _bag_operands(node)
+            if bound is not None:
+                op, args = _embedding_bag, bound
         elif node.op == 'call_function' and node.target is F.embedding:
             names = ('input', 'weight', 'padding_idx', 'max_norm', 'norm_type', 'scale_grad_by_freq', 'sparse')
             bound = dict(zip(names, node.args), **node.kwargs)

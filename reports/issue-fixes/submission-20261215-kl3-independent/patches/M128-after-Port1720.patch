@@ -1,0 +1,534 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+index 942b9b654000e830a686b5e7436aa224661b617b..1e1f9e7a32613e06e4c0bf9f79f8a30f9e182935 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -2608,20 +2608,6 @@ struct XPUGM2LMOpConversion
+       : ConvertOpToLLVMPattern<triton::xpu::GM2LMOp>(converter, benefit),
+         LoadStoreConversionBase(targetInfo, axisAnalysisPass) {}
+ 
+-  void emitPredicatedCopy(Location loc, ConversionPatternRewriter &rewriter,
+-                          MLIRContext *ctx, Value predicate, Value src,
+-                          Value dst, Value bytes) const {
+-    Block *block = rewriter.getInsertionBlock();
+-    Block *next = rewriter.splitBlock(block, rewriter.getInsertionPoint());
+-    Block *copy = rewriter.createBlock(next);
+-    rewriter.setInsertionPointToEnd(block);
+-    rewriter.create<LLVM::CondBrOp>(loc, predicate, copy, next);
+-    rewriter.setInsertionPointToStart(copy);
+-    createGM2LMOp(rewriter, ctx, loc, src, dst, i32_val(0), bytes);
+-    rewriter.create<LLVM::BrOp>(loc, next);
+-    rewriter.setInsertionPointToStart(next);
+-  }
+-
+   LogicalResult
+   matchAndRewrite(triton::xpu::GM2LMOp op, OpAdaptor adaptor,
+                   ConversionPatternRewriter &rewriter) const override {
+@@ -2667,71 +2653,6 @@ struct XPUGM2LMOpConversion
+     Value elemBytes = i32_val(elemNbits / 8u);
+     Value offsetBytes = i32_val(0);
+ 
+-    OffsetState offsetState = static_cast<OffsetState>(op.getOffsetState());
+-    int32_t fixedStride = op.getFixedStride();
+-
+-    // Mask.cpp converts supported prefix masks to element counts. The other
+-    // i1 masks still need predication. Masked lanes retain the value staged in
+-    // the local buffer by OtherSim (or consumed by the explicit select).
+-    if (len && getElementTypeOrSelf(len.getType()).isInteger(1)) {
+-      auto predicates = unpackLLElements(loc, llLen, rewriter);
+-      if (predicates.size() != llGMPtrs.size() ||
+-          predicates.size() != llLMPtrs.size() || predicates.empty())
+-        return rewriter.notifyMatchFailure(op,
+-                                           "incompatible masked DMA layout");
+-
+-      auto source = [&](unsigned i) {
+-        return bitcast(llGMPtrs[i], ptr_ty(ctx, 1));
+-      };
+-      auto destination = [&](unsigned i) {
+-        return bitcast(llLMPtrs[i], ptr_ty(ctx, 0));
+-      };
+-      auto copyLanes = [&]() {
+-        for (unsigned i = 0; i < predicates.size(); ++i)
+-          emitPredicatedCopy(loc, rewriter, ctx, predicates[i], source(i),
+-                             destination(i), elemBytes);
+-      };
+-
+-      // Use the same contiguous cases as the unmasked lowering below.
+-      bool contiguous =
+-          offsetState == OffsetState::Continuous ||
+-          (offsetState == OffsetState::LocallyContinuous &&
+-           op.getRowLen() > 0 && op.getRowLen() % numElems == 0) ||
+-          (offsetState == OffsetState::Unknown && fixedStride == 1 &&
+-           numElems <= targetInfo.getXPUBufferSize());
+-      if (!coreDealMultiRows && contiguous && predicates.size() == numElems &&
+-          numElems > 1) {
+-        Value allActive = predicates[0];
+-        Value anyActive = predicates[0];
+-        for (Value predicate : llvm::drop_begin(predicates)) {
+-          allActive = and_(allActive, predicate);
+-          anyActive = or_(anyActive, predicate);
+-        }
+-        Block *block = rewriter.getInsertionBlock();
+-        Block *next = rewriter.splitBlock(block, rewriter.getInsertionPoint());
+-        Block *dense = rewriter.createBlock(next);
+-        Block *checkMixed = rewriter.createBlock(next);
+-        Block *mixed = rewriter.createBlock(next);
+-        rewriter.setInsertionPointToEnd(block);
+-        rewriter.create<LLVM::CondBrOp>(loc, allActive, dense, checkMixed);
+-        rewriter.setInsertionPointToStart(dense);
+-        createGM2LMOp(rewriter, ctx, loc, source(0), destination(0),
+-                      offsetBytes, mul(i32_val(numElems), elemBytes));
+-        rewriter.create<LLVM::BrOp>(loc, next);
+-        rewriter.setInsertionPointToStart(checkMixed);
+-        rewriter.create<LLVM::CondBrOp>(loc, anyActive, mixed, next);
+-        rewriter.setInsertionPointToStart(mixed);
+-        copyLanes();
+-        rewriter.create<LLVM::BrOp>(loc, next);
+-        rewriter.setInsertionPointToStart(next);
+-      } else {
+-        copyLanes();
+-      }
+-      if (!async)
+-        createMfenceLMOp(rewriter, loc);
+-      rewriter.replaceOp(op, {resultStruct});
+-      return success();
+-    }
+     // The `len` operand doubles as the mask carrier: CreateGM2LM parks the
+     // tt.load mask or a suffix length in the same slot.
+     //   * 32/64-bit int -> suffix length (a prefix of the tile is copied, which
+@@ -2777,9 +2698,20 @@ struct XPUGM2LMOpConversion
+     }
+     Value readBytes = mul(readLen, elemBytes);
+ 
++    OffsetState offsetState = static_cast<OffsetState>(op.getOffsetState());
++    int32_t fixedStride = op.getFixedStride();
+     // A per-element predicate is incompatible with every block DMA below.
+     if (predMask)
+       offsetState = OffsetState::Unknown;
++    // With an unknown row pitch, a logical boundary need not be a
++    // multiple of rowLen in GM. Rounding a padded row start down (e.g.
++    // 256 to 235 for 47 columns) reads the wrong row. Keep the original
++    // addresses for packets that can straddle such a boundary.
++    if (offsetState == OffsetState::LocallyContinuous &&
++        op.getRowStride() == -1 && op.getRowLen() % numElems != 0) {
++      offsetState = OffsetState::Unknown;
++      fixedStride = INT32_MIN;
++    }
+     if (offsetState == OffsetState::Unknown) {
+       /*  Small Col Size Opt Mask(14 < 16)
+ 
+@@ -2792,30 +2724,49 @@ struct XPUGM2LMOpConversion
+               T T T T T T T F
+       */
+       SmallVector<bool> maskLists;
+-      if (predMask) {
+-        // Per-element masked load. Each lane gets its own DMA whose address is
+-        // clamped to llGMPtrs[0] for masked-off lanes and whose length stays
+-        // the full element size: a zero-length descriptor is only safe when
+-        // the DMA engine ignores its address field (dma_excp_mask=1), which
+-        // not all runtime stacks guarantee. The clamped full-length copy may
+-        // overwrite a masked-off lane's LM slot with GM[0] data; consumers
+-        // that need the `other` prefill must re-apply the mask downstream.
+-        readBytes = elemBytes;
+-        for (size_t i = 0; i < llGMPtrs.size(); ++i) {
+-          Value laneMask = i < llMasks.size() ? llMasks[i] : llMasks[0];
+-          Value base = select(laneMask, llGMPtrs[i], llGMPtrs[0]);
+-          Value dstPtr = bitcast(llLMPtrs[i], ptr_ty(ctx, 0));
+-          Value srcPtr = bitcast(base, ptr_ty(ctx, 1));
+-          createGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes,
+-                        readBytes);
++      // Replacing a masked address with lane zero still overwrites the
++      // prefilled LM slot. Guard the transfer itself using the original
++      // predicate, even if this core owns just one element.
++      // A column suffix (or predicate) can be shared by several rows.
++      // Reuse it only when both layouts cover the entire last dimension
++      // on this core. A divisor of the pointer count alone proves nothing.
++      auto expandColumns = [&](SmallVectorImpl<Value> &values) {
++        if (values.size() == 1 || values.size() == llGMPtrs.size())
++          return true;
++        auto address = dyn_cast<RankedTensorType>(ptrTy);
++        auto control = dyn_cast<RankedTensorType>(op.getLen().getType());
++        if (!address || !control || !address.hasStaticShape() ||
++            !control.hasStaticShape() || address.getRank() != 2 ||
++            control.getRank() != 2 || control.getDimSize(0) != 1 ||
++            address.getDimSize(1) != control.getDimSize(1) || values.empty() ||
++            values.size() != size_t(control.getDimSize(1)))
++          return false;
++        for (auto ty : {address, control}) {
++          auto layout = dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(
++              ty.getEncoding());
++          if (!layout || layout.getSizePerCore().back() != values.size() ||
++              layout.getCoresPerGroup().back() != 1 ||
++              layout.getGroupsPerCluster().back() != 1)
++            return false;
+         }
+-        if (!async)
+-          createMfenceLMOp(rewriter, loc);
+-        resultStruct = packLLElements(loc, typeConverter, llLMPtrs, rewriter,
+-                                      llvmResultStructTy);
+-        rewriter.replaceOp(op, {resultStruct});
+-        return success();
+-      }
++        size_t cols = values.size();
++        if (llGMPtrs.size() % cols || llLMPtrs.size() < llGMPtrs.size())
++          return false;
++        // A block transfer would consume only the first row's suffix.
++        fixedStride = INT32_MIN;
++        values.reserve(llGMPtrs.size());
++        for (size_t i = cols; i < llGMPtrs.size(); ++i)
++          values.push_back(values[i % cols]);
++        return true;
++      };
++      if (predMask && !expandColumns(llMasks))
++        return rewriter.notifyMatchFailure(
++            op, "DMA predicate/pointer arity mismatch");
++      if (mask && !expandColumns(llLens))
++        return rewriter.notifyMatchFailure(op,
++                                           "DMA length/pointer arity mismatch");
++      if (predMask)
++        fixedStride = INT32_MIN;
+       if (coreDealMultiRows) {
+         auto shape = cast<RankedTensorType>(ptrTy).getShape();
+         auto tensorRowSize =
+@@ -2849,33 +2800,26 @@ struct XPUGM2LMOpConversion
+         offsetBytes = add(offsetBytes, i32_val(byteOffset));
+       } else {
+         // Unknown
+-        readBytes = elemBytes;
+         for (size_t i = 0; i < llGMPtrs.size(); ++i) {
+-          //  Protect Ptr Boundary Condition
+-          Value base;
+-          if (coreDealMultiRows) {
+-            base = mask ? select(int_val(1, maskLists[i]), llGMPtrs[i],
+-                                 llGMPtrs[0])
+-                        : llGMPtrs[i];
+-          } else {
+-            if (mask) { // Has Mask
+-              if (llLens[0].getType().isInteger(32)) {
+-                base = select(icmp_slt(i32_val(i), llLens[0]), llGMPtrs[i],
+-                              llGMPtrs[0]);
+-              } else if (llLens[0].getType().isInteger(64)) {
+-                base = select(icmp_slt(i64_val(i), llLens[0]), llGMPtrs[i],
+-                              llGMPtrs[0]);
+-              } else {
+-                llvm_unreachable("Unsupported Mask Int Type");
+-              }
+-            } else {
+-              base = llGMPtrs[i];
+-            }
++          Value active;
++          if (predMask) {
++            active = llMasks[llMasks.size() == 1 ? 0 : i];
++          } else if (mask) {
++            // A scalar counts remaining elements from the packet head.
++            // Tensor suffixes already subtract each lane's logical index.
++            if (llLens.size() == 1)
++              active = icmp_slt(int_val(lenElemBit, i), llLens.front());
++            else
++              active = icmp_sgt(llLens[i], int_val(lenElemBit, 0));
++            if (coreDealMultiRows && i < maskLists.size() && !maskLists[i])
++              continue;
+           }
+           Value dstPtr = bitcast(llLMPtrs[i], ptr_ty(ctx, 0));
+-          Value srcPtr = bitcast(base, ptr_ty(ctx, 1));
+-          createGuardedGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes,
+-                               readBytes);
++          Value srcPtr = bitcast(llGMPtrs[i], ptr_ty(ctx, 1));
++          emitGuardedDma(rewriter, loc, active, [&] {
++            createGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes,
++                          elemBytes);
++          });
+         }
+         // Fence once after issuing all per-element DMAs. A per-iteration fence
+         // would serialize every element's DMA; a single trailing fence still
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
+index 4468a475a4c82e332c372469c6c3c380e8ab58bc..ee7c9a0f0139a5b8ecccecbebfe946ef8ffbc0ca 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
+@@ -2,6 +2,7 @@
+ // TODO[dyq]: Pass Description
+ //===----------------------------------------------------------------------===//
+ 
++#include "PredicateDMALayout.h"
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "mlir/IR/BuiltinOps.h"
+ #include "mlir/IR/Diagnostics.h"
+@@ -5541,6 +5542,8 @@ struct TritonXPULegalizePass
+ 
+     // Hoist loop-invariant GM2LM[Mask] chains to FuncOp entry block.
+     hoistGm2lmCacheChains(m);
++    // The offset analysis may be disabled for this pipeline.
++    m.walk([](GM2LMOp transfer) { applyDensePredicateLayout(transfer); });
+   }
+ };
+ 
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp
+index 69f7d217257604056808d2dfbc9313ae4921ea92..9a0c447d649b683da4174d8f1a91a7be9c994b40 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp
+@@ -2,6 +2,7 @@
+ // TODO: Pass Description
+ //===----------------------------------------------------------------------===//
+ 
++#include "PredicateDMALayout.h"
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "triton/Analysis/NewAnalysis/Utility.h"
+ #include "triton/Dialect/Triton/IR/Dialect.h"
+@@ -1506,6 +1507,9 @@ public:
+                    << *gm2lmOp << "\n");
+         ++gm2lmNoLoadConsumer;
+       }
++      // The exact i1 transfer stores a dense LM view even if the
++      // source GM addresses have a non-unit or zero stride.
++      applyDensePredicateLayout(gm2lmOp);
+       if (!handwritten) {
+         fixedStride = INT32_MIN;
+         rowLen = -1;
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OtherSim.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OtherSim.cpp
+index a30fb222b674c96e22e53ac091f0c50ef3272e6d..3e6cec16213c958836f3222209ee86c90e1b3044 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OtherSim.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OtherSim.cpp
+@@ -72,6 +72,21 @@ public:
+       auto loc = gm2lmOp.getLoc();
+       OpBuilder builder(gm2lmOp);
+       if (auto other = gm2lmOp.getOther()) {
++        // Repeating the first slice only preserves a uniform fill. When
++        // other varies by lane, store the entire local value once. Index
++        // zero limits writes to the value extent in a reused allocation.
++        if (isa<RankedTensorType>(other.getType())) {
++          auto c = other.getDefiningOp<arith::ConstantOp>();
++          auto dense = c ? dyn_cast<DenseElementsAttr>(c.getValue())
++                         : DenseElementsAttr();
++          if (!dense || !dense.isSplat()) {
++            auto zero = builder.create<arith::ConstantIntOp>(loc, 0, 32);
++            builder.create<triton::xpu::StoreOp>(
++                loc, gm2lmOp.getBufPtr(), other, Value(), zero, -1, false,
++                Dtype::UNKNOWN, MemorySyncMode::SYNC);
++            return;
++          }
++        }
+         Value extractOther = other;
+         unsigned iterNum = 1;
+         if (auto otherTy = dyn_cast<RankedTensorType>(other.getType())) {
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f4b34f644fa0a238f42aacd3f6076e2a44add6a8
+--- /dev/null
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h
+@@ -0,0 +1,36 @@
++#ifndef TRITON_XPU_TRANSFORMS_PREDICATEDMALAYOUT_H
++#define TRITON_XPU_TRANSFORMS_PREDICATEDMALAYOUT_H
++
++#include "mlir/IR/TypeUtilities.h"
++#include "triton/Analysis/NewAnalysis/Utility.h"
++#include "triton/Dialect/TritonXPU/IR/Dialect.h"
++
++namespace mlir::triton::xpu {
++
++// An i1 length selects individual GM pointers. The DMA writes the selected
++// values into consecutive LM slots, regardless of the GM pointer stride.
++inline bool applyDensePredicateLayout(GM2LMOp transfer) {
++  Value len = transfer.getLen();
++  if (!len || !getElementTypeOrSelf(len.getType()).isInteger(1))
++    return false;
++
++  transfer.setOffsetState(static_cast<int32_t>(OffsetState::Unknown));
++  // A subsequent prefix-mask pass can replace i1 lanes by an integer
++  // suffix length. Unit stride belongs to LM only. Keep GM addresses
++  // independent when the transfer is later lowered as a length.
++  transfer.setFixedStride(INT32_MIN);
++  transfer.setSVOpt(false);
++  for (Operation *user : transfer->getUsers()) {
++    auto load = dyn_cast<LoadOp>(user);
++    if (!load || load.getPtr() != transfer.getResult())
++      continue;
++    load.setStride(1);
++    load.setIsDiscrete(false);
++    load.setSVOpt(false);
++  }
++  return true;
++}
++
++} // namespace mlir::triton::xpu
++
++#endif // TRITON_XPU_TRANSFORMS_PREDICATEDMALAYOUT_H
+diff --git a/third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py b/third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa35ddbd9ee714ecbf0bdbd9fa25dd31e9dc8737
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py
+@@ -0,0 +1,52 @@
++"""KL3 GM reads must preserve physical row bases in cross-row packets (M156)."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _read_rows(src, indices, out, WIDTH: tl.constexpr, PITCH: tl.constexpr, GATHER: tl.constexpr,
++               MASKED: tl.constexpr, BLOCK: tl.constexpr):
++    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    mask = i < 104 * WIDTH
++    row = i // WIDTH
++    if GATHER:
++        physical = tl.load(indices + row, mask, other=0)
++    else:
++        physical = row % 13 * 4 + row // 13 % 4 + row // 52 * 52
++    ptr = src + (physical * PITCH + i % WIDTH)
++    if MASKED:
++        x = tl.load(ptr, mask, other=0.)
++    else:
++        x = tl.load(ptr)
++    tl.store(out + i, x, mask)
++
++
++@pytest.mark.parametrize('width,pitch', [(47, 47), (47, 64), (48, 64), (63, 64), (33, 80)])
++@pytest.mark.parametrize('gather', [False, True])
++@pytest.mark.parametrize('masked', [False, True])
++@pytest.mark.parametrize('block', [256, 1024])
++@pytest.mark.parametrize('dtype', [torch.float32, torch.float16, torch.bfloat16])
++def test_unknown_row_pitch(width, pitch, gather, masked, block, dtype):
++    target = triton.runtime.driver.active.get_current_target()
++    if target.arch != 3 or target.warp_size != 1:
++        pytest.skip('requires KL3')
++    # Include full rows for the unmasked final tile. Keep addresses distinguishable
++    # even in formats with few mantissa bits.
++    x = torch.arange(512 * pitch, dtype=torch.float32)
++    if dtype != torch.float32:
++        x = (x % 61 - 30).to(dtype)
++    index = (torch.arange(512, dtype=torch.int32) * 7 + 2) % 107
++    n = 104 * width
++    src, table = x.cuda(), index.cuda()
++    out = torch.full((n + 128,), -99., dtype=dtype, device='cuda')
++    _read_rows[(triton.cdiv(n, block),)](src, table, out, width, pitch, gather, masked, block)
++    if gather:
++        ref = x.reshape(-1, pitch)[index[:104].long(), :width]
++    else:
++        ref = x[:104 * pitch].reshape(2, 13, 4, pitch)[..., :width].transpose(1, 2)
++    actual = out.cpu()
++    assert torch.equal(actual[:n], ref.flatten())
++    assert (actual[n:] == -99).all()
++    assert torch.equal(src.cpu(), x) and torch.equal(table.cpu(), index)
+diff --git a/third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py b/third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..15a2b614b76e7829a96efe83032b128c7368889b
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py
+@@ -0,0 +1,46 @@
++"""A masked gather must preserve the prefill even when the fallback address is valid."""
++import pytest
++import torch
++
++import triton
++import triton.language as tl
++from triton._C import libtriton
++
++
++@triton.jit
++def _masked_sum(a, o, N: tl.constexpr, B: tl.constexpr, MODE: tl.constexpr, OTHER: tl.constexpr):
++    lane = tl.arange(0, B)
++    if MODE == 3:
++        lane = lane.to(tl.int64)
++    valid = lane < N
++    if MODE == 1:
++        valid &= (lane % 3) != 1
++    if MODE == 2:
++        valid &= (lane & 1) != 0
++    addr = tl.where(valid, lane, 0)
++    v = tl.load(a + addr, mask=valid, other=OTHER)
++    tl.store(o, tl.sum(v, 0))
++
++
++CASES = [(33, 64, 0, 0), (33, 64, 0, -2), (47, 128, 1, -2), (47, 128, 2, 0), (0, 64, 0, -2),
++         (64, 64, 0, -2), (513, 1024, 1, 0), (33, 64, 3, -2)]
++
++
++@pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(), reason="requires a visible XPU")
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16, torch.int32])
++@pytest.mark.parametrize("n,b,mode,other", CASES)
++def test_masked_sum(dtype, n, b, mode, other):
++    lane = torch.arange(b)
++    valid = lane < n
++    if mode == 1:
++        valid &= lane % 3 != 1
++    if mode == 2:
++        valid &= (lane & 1) != 0
++    src = (lane + 1 if n == 33 else torch.ones_like(lane)).to(dtype)
++    expected = torch.where(valid, src.to(torch.float64), float(other)).sum().item()
++    out_dtype = torch.int32 if dtype == torch.int32 else torch.float32
++    dst = torch.full((17,), -777, dtype=out_dtype, device="cuda")
++    kernel = _masked_sum[(1,)](src.cuda(), dst, n, b, mode, other, num_warps=4, num_stages=1, is_sdnn=False)
++    actual = dst.cpu()
++    assert kernel.asm["xpubin"] and actual[0].item() == expected
++    assert torch.all(actual[1:] == -777)
+diff --git a/third_party/xpu/python/test/unit/language/test_predicate_dma.py b/third_party/xpu/python/test/unit/language/test_predicate_dma.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..64ba58d173525f318c3f26a5580fcdff36834582
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_predicate_dma.py
+@@ -0,0 +1,65 @@
++"""A predicated read packs LM even when the GM view skips physical columns."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _repeat_rows(src, dst, STRIDE: tl.constexpr, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
++    offset = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    col = offset % 32
++    batch = offset // 96
++    active = (offset < 192) & (col < WIDTH)
++    x = tl.load(src + batch * (WIDTH * STRIDE) + col * STRIDE, mask=active, other=0)
++    tl.store(dst + offset, x, mask=offset < 192)
++
++
++@pytest.mark.parametrize("step", [1, 2, 3, 4, 5, 8, 16])
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16, torch.int32, torch.int8, torch.bool])
++def test_masked_repeated_physical_stride(step, dtype):
++    data = torch.arange(2 * 17 * step).reshape(2, 17 * step)
++    data = (data % 7 > 2 if dtype == torch.bool else (data % 113 - 50).to(dtype))
++    expected = torch.zeros((2, 3, 32), dtype=dtype)
++    expected[:, :, :17] = data[:, None, ::step]
++    out = torch.ones(256, dtype=dtype, device="cuda")
++    _repeat_rows[(1, )](data.cuda(), out, step, 17, 512, num_warps=4, num_stages=1, is_sdnn=False)
++    actual = out.cpu()
++    assert torch.equal(actual[:192].reshape(2, 3, 32), expected)
++    assert torch.equal(actual[192:], torch.ones(64, dtype=dtype))
++
++
++@triton.jit
++def strided_read(a, out, N, STEP: tl.constexpr, B: tl.constexpr, MODE: tl.constexpr):
++    r = tl.arange(0, B)
++    offset = r * STEP + B * 3
++    valid = r < N
++    if MODE == 1:
++        valid = valid & (r % 3 != 0)
++    if MODE == 2:
++        valid = valid & (r >= N)
++    other = r % 17 - 8
++    value = tl.load(a + offset, valid, other=other)
++    tl.store(out + r, value)
++
++
++@pytest.mark.parametrize('dtype', [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize('step', [-3, 0, 3])
++@pytest.mark.parametrize('mode', [0, 1, 2])
++def test_strided_masked_read(dtype, step, mode):
++    block = 512
++    r = torch.arange(block, dtype=torch.int64)
++    data = (torch.arange(7 * block + 64) % 59 + 3).to(dtype)
++    valid = r < 129
++    if mode == 1:
++        valid &= r % 3 != 0
++    if mode == 2:
++        valid &= r >= 129
++    other = (r % 17 - 8).to(dtype)
++    expected = torch.where(valid, data[r * step + block * 3], other)
++    sentinel = -33
++    out = torch.full((block + 64, ), sentinel, dtype=dtype, device='cuda')
++    strided_read[(1, )](data.cuda(), out, 129, step, block, mode, num_warps=4, num_stages=1, is_sdnn=False)
++    actual = out.cpu()
++    assert torch.equal(actual[:block], expected)
++    assert bool((actual[block:] == sentinel).all())

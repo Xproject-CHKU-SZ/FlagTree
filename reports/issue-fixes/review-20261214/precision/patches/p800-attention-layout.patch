@@ -1,0 +1,148 @@
+diff --git a/review-local/f06-all-models-20261119/check_sdpa_layout.py b/review-local/f06-all-models-20261119/check_sdpa_layout.py
+new file mode 100644
+--- /dev/null
++++ b/review-local/f06-all-models-20261119/check_sdpa_layout.py
+@@ -0,0 +1,64 @@
++"""M51 and M102. Check metadata and compiled results on an isolated P800."""
++
++def main():
++    from contextlib import ExitStack
++    from itertools import product
++
++    import torch
++    from torch._subclasses.fake_tensor import FakeTensorMode
++    from torch._subclasses.fake_impls import op_implementations_dict
++    from sdpa_layout_compat import (install_p800_flash_fake_layout, install_vendor_sdpa_fake_layout,
++                                    reviewed_p800_attention_runtime)
++
++    assert reviewed_p800_attention_runtime()
++    flash = torch.ops.aten._scaled_dot_product_flash_attention.default
++    efficient = torch.ops.aten._scaled_dot_product_efficient_attention.default
++
++    def describe(values):
++        return [(tuple(t.shape), tuple(t.stride()), t.dtype, t.device)
++                if isinstance(t, torch.Tensor) else t for t in values]
++
++    def run_flash(q, k, v):
++        return flash(q, k, v)[0]
++
++    def run_efficient(q, k, v):
++        return efficient(q, k, v, None, False)[0]
++
++    torch.manual_seed(446)
++    layouts = compiled = 0
++    with torch.no_grad(), ExitStack() as stack:
++        record, restore = install_vendor_sdpa_fake_layout()
++        stack.callback(restore)
++        flash_record = {}
++        stack.callback(install_p800_flash_fake_layout(flash_record))
++        stack.enter_context(torch._dynamo.config.patch(recompile_limit=64))
++        for op, dtype in product((flash, efficient), (torch.float16, torch.bfloat16, torch.float32)):
++            args = () if op is flash else (None, False)
++            fn = torch.compile(run_flash if op is flash else run_efficient, fullgraph=True, dynamic=False)
++            cases = [(16, width, order) for width in range(8, 257, 8)
++                     for order in ((0, 0, 0), (0, 1, 0), (1, 1, 1))]
++            cases += list(product((1, 37), (32, 64, 80), product((0, 1), repeat=3)))
++            for size, width, order in cases:
++                raw = [torch.randn(2, 3, size, width, dtype=dtype, device='cuda') for _ in range(3)]
++                xyz = [t.transpose(1, 2).contiguous().transpose(1, 2) if alternate else t
++                       for t, alternate in zip(raw, order)]
++                options = {'scale': width ** -0.5} if size == 16 else {}
++                expected = op(*xyz, *args, **options)
++                with FakeTensorMode() as mode:
++                    actual = op(*(mode.from_tensor(t) for t in xyz), *args, **options)
++                assert describe(actual) == describe(expected), (op, dtype, size, width, order)
++                layouts += 1
++                if size == 37 and order in ((0, 0, 0), (1, 0, 1)):
++                    for q in (xyz[0], -xyz[0]):
++                        trial = fn(q, xyz[1], xyz[2])
++                        ref = op(q, xyz[1], xyz[2], *args)[0]
++                        assert describe([trial]) == describe([ref]) and torch.equal(trial, ref)
++                    compiled += 1
++    assert all(x['restored'] and x['calls'] for x in (record, flash_record))
++    assert flash not in op_implementations_dict and efficient not in op_implementations_dict
++    assert (layouts, compiled) == (864, 36)
++    print('metadata', layouts, 'compiled', compiled, 'registration restored')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/review-local/f06-all-models-20261119/model_probe.py b/review-local/f06-all-models-20261119/model_probe.py
+--- a/review-local/f06-all-models-20261119/model_probe.py
++++ b/review-local/f06-all-models-20261119/model_probe.py
+@@ -1994,7 +1994,10 @@
+             source_role='only original unrounded parameter/buffer values and preprocessing')
+     from sdpa_layout_compat import (install_p800_flash_fake_layout, install_vendor_sdpa_fake_layout,
+                                     reviewed_p800_attention_runtime)
+-    reviewed_attention = a.dtype in ('float16', 'float32') and reviewed_p800_attention_runtime()
++    reviewed_attention = (
++        a.dtype in ('float16', 'float32')
++        or (a.dtype == 'checkpoint' and 'torch.bfloat16' in state['actual_parameter_dtypes'])
++    ) and reviewed_p800_attention_runtime()
+     # BioCLIP's non-contiguous masked text tower has its own calibrated dispatcher below.
+     bioclip_efficient = supports_v64_fixes and checkpoint_identity == (
+         'imageomics/bioclip', 'ce901ab3c6a913f9e9ef94ce6d27761069f4f01c')
+diff --git a/review-local/f06-all-models-20261119/sdpa_layout_compat.py b/review-local/f06-all-models-20261119/sdpa_layout_compat.py
+--- a/review-local/f06-all-models-20261119/sdpa_layout_compat.py
++++ b/review-local/f06-all-models-20261119/sdpa_layout_compat.py
+@@ -34,26 +34,36 @@
+     assert reviewed_p800_attention_runtime()
+     op = torch.ops.aten._scaled_dot_product_efficient_attention.default
+     assert op not in impls.op_implementations_dict, 'An existing fake implementation requires separate review'
+-    record = dict(scope='Candidate P800 all-contiguous-QKV inference FakeTensor layout only; actual operator unchanged',
++    record = dict(scope='P800 inference FakeTensor layout for dense attention, including CPU RNG metadata',
+                   calls=0, skipped=0, restored=False)
+ 
+     def fake_layout(mode, func, query, key, value, attn_bias, compute_log_sumexp,
+                     dropout_p=0.0, is_causal=False, *, scale=None):
+-        if (query.device.type != 'cuda' or query.dtype not in (torch.float16, torch.float32)
+-                or query.ndim != 4 or key.ndim != 4 or value.ndim != 4
+-                or not all(t.is_contiguous() for t in (query, key, value))
+-                or any(t.requires_grad for t in (query, key, value))
++        tensors = (query, key, value)
++        if (query.device.type != 'cuda' or query.dtype not in (torch.float16, torch.bfloat16, torch.float32)
++                or any(t.device != query.device or t.dtype != query.dtype or t.requires_grad
++                       or t.ndim != 4 or t.layout != torch.strided or t.is_nested for t in tensors)
+                 or compute_log_sumexp or dropout_p != 0.0):
++            record['skipped'] += 1
++            return NotImplemented
++        contiguous = all(t.is_contiguous() for t in tensors)
++        if not contiguous and not all(t.is_contiguous() or t.transpose(1, 2).is_contiguous()
++                                      for t in tensors):
+             record['skipped'] += 1
+             return NotImplemented
+         with mode:
+             output = meta.meta__scaled_dot_product_efficient_attention(
+                 query, key, value, attn_bias, compute_log_sumexp, dropout_p,
+                 is_causal, scale=scale)
+-            # Only fake tensors are handled here; this never copies real data.
+-            contiguous_output = output[0].contiguous()
++            # A dense BHSD triplet yields BHSD. A BSHD operand selects a
++            # sequence-major result. No real tensor is copied by this rule.
++            # contiguous() keeps arbitrary strides on singleton axes.
++            result = (torch.empty(output[0].shape, dtype=query.dtype, device=query.device)
++                      if contiguous else output[0])
++            seed = torch.empty((), device='cpu', dtype=torch.int64)
++            offset = torch.empty_like(seed)
+         record['calls'] += 1
+-        return (contiguous_output, *output[1:])
++        return result, output[1], seed, offset
+ 
+     impls.op_implementations_dict[op] = fake_layout
+     fake.FakeTensorMode.cache_clear()
+@@ -84,13 +94,13 @@
+         tensors = (query, key, value)
+         if (dropout_p != 0. or is_causal or return_debug_mask
+                 or query.device.type != 'cuda' or query.ndim != 4
+-                or query.dtype not in (torch.float16, torch.float32)
++                or query.dtype not in (torch.float16, torch.bfloat16, torch.float32)
+                 or any(t.device != query.device or t.dtype != query.dtype or t.requires_grad
+                        or t.ndim != 4 or type(t.storage_offset()) is not int or t.storage_offset() != 0
+                        or any(type(n) is not int for n in (*t.shape, *t.stride())) for t in tensors)):
+             return NotImplemented
+         b, h, seq, width = query.shape
+-        if min(b, h, seq) < 1 or width not in (32, 64, 80) or any(t.shape != query.shape for t in tensors):
++        if min(b, h, seq) < 1 or not (8 <= width <= 256 and width % 8 == 0) or any(t.shape != query.shape for t in tensors):
+             return NotImplemented
+         # SDPA can make its default scale explicit before calling FlashAttention.
+         if scale not in (None, 0.125, 1., 1 / (width ** 0.5), width ** -0.5):

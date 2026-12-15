@@ -1,0 +1,129 @@
+{
+  "id": "M135",
+  "title": "二分查找展开后循环状态宽度冲突",
+  "original_title": "colSmol 的 bucketize 二分查找在 XPU 展开时生成类型不一致的整数比较",
+  "date": "2026-12-15",
+  "group": "本地 F06 与集成",
+  "component": "TritonXPUUnrollControl 和 Inductor 的 bucketize 搜索",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M32、M135 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M32",
+  "assessment": "新补",
+  "selected": "M135",
+  "issue": "drafts/M135/issue.md",
+  "pr_group": "M32",
+  "status": "已复现原 pass 错误并核对候选机器码，整模状态见逐项补测。",
+  "fix": "统一切分循环参数、条件转交的值和退出结果。",
+  "observation": "P61、N61 已复核循环边界。与 M32 共用改动，保留整数二分反例。",
+  "files": [
+    "review-local/f06-all-models-20261119/loader_compat.py",
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+    "third_party/xpu/python/test/unit/language/test_xpu_region_tiles.py"
+  ],
+  "related": [
+    "M103",
+    "M119"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "完整套件与编译器检查",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-61.json"
+    },
+    {
+      "label": "原生成内核、124 份实发 ELF 和指令段哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-regions61.json"
+    },
+    {
+      "label": "原二进制交错回放",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-perf61.json"
+    },
+    {
+      "label": "工作区逐文件核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied61.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 15,
+  "unavailable": [],
+  "pr": "drafts/M32/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　while 内部值已切片，条件和循环参数仍用整宽张量（UnrollControl.cpp）。\n\n**后果**　bucketize 无法通过类型检查。\n\n**处理**　统一切分循环参数、条件转交的值和退出结果。\n\n**验证**　P61、N61 已复核循环边界。与 M32 共用改动，保留整数二分反例。\n\nM32、M135 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "colSmol 256M 与 500M 的原 FP32 模型均在相同的 31 边界查找失败。",
+  "original_evidence": "两个模型的包装器哈希一致。原 XBLOCK=256 的 arith.cmpi 两个操作数类型不同，缓存止于 TTIR；XBLOCK=128 的相同源码生成设备指令。",
+  "latest_notes": [
+    "colSmol 500M 的 M130 后继复测已完成，20 个公开输出有 8 个通过。与 256M 的原配置结果一并记录于 M130。",
+    "2026-12-15 原生编译器复测，循环边界与整块 DMA，M135。官方 6380a8882 加 P61 和工作区 N61，P800 KL3。循环展开缩小 while 区域内的值，但循环参数与条件仍传整宽张量，引发 arith.cmpi 类型不同。仅在相关运算树保留完整循环状态。旧两版 128 通过、256 与 512 均失败，临时关闭展开两版均 15/15。修订后默认保留展开，复放原始二分查找，FP32、FP16、BF16、INT32、INT64 输入和 INT64 输出两版各 15/15，每组 4544 个索引和 64 个哨兵正确。未重跑原模型。"
+  ],
+  "source_refs": [
+    {
+      "label": "原模型编译产物",
+      "path": "work/2026-12-01/fp16-failures/original-pass-artifacts.json"
+    },
+    {
+      "label": "同一源码的分块与机器码",
+      "path": "work/2026-12-01/fp16-failures/original-pass-alternate-configs.json"
+    },
+    {
+      "label": "256M 原输入的后继布局错误",
+      "path": "review-local/f06-all-models-20261119/results/3fcfbed17f6f51d1c976-float32-1796069464928465815/status.json.zst"
+    },
+    {
+      "label": "500M 原输入的后继布局错误",
+      "path": "review-local/f06-all-models-20261119/results/ab8c2385f8619a1a704f-float32-1796070571883403402/status.json.zst"
+    },
+    {
+      "label": "500M 越过已修编译和布局错误后的公开输出",
+      "path": "review-local/f06-all-models-20261119/results/ab8c2385f8619a1a704f-float32-1796073432510348466/status.json.zst"
+    },
+    {
+      "label": "P60 到 P61 的编译器及回归增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-to-p61.patch"
+    },
+    {
+      "label": "N60 到 N61 的工作区增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n61.patch"
+    },
+    {
+      "label": "累计补丁与二进制指纹",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p61n61.json"
+    },
+    {
+      "label": "完整套件与编译器检查",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-61.json"
+    },
+    {
+      "label": "原生成内核、124 份实发 ELF 和指令段哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-regions61.json"
+    },
+    {
+      "label": "原二进制交错回放",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-perf61.json"
+    },
+    {
+      "label": "工作区逐文件核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied61.json"
+    },
+    {
+      "label": "本地源码 review-local/f06-all-models-20261119/loader_compat.py",
+      "path": "review-local/f06-all-models-20261119/loader_compat.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_xpu_region_tiles.py",
+      "path": "third_party/xpu/python/test/unit/language/test_xpu_region_tiles.py"
+    }
+  ]
+}

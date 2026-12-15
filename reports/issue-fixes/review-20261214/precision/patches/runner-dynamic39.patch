@@ -1,0 +1,252 @@
+diff --git a/review-local/f06-all-models-20261119/tensor_pipeline.py b/review-local/f06-all-models-20261119/tensor_pipeline.py
+--- a/review-local/f06-all-models-20261119/tensor_pipeline.py
++++ b/review-local/f06-all-models-20261119/tensor_pipeline.py
+@@ -796,7 +796,7 @@
+         source_sha256={k: digest for k, (_, digest) in signatures.items()}, backbone_sha256=backbone_hash)
+ 
+ 
+-def build_tensor_boundary(adapter):
++def _build_original_tensor_boundary(adapter):
+     """Return (complete tensor module, preparation function, audit metadata).
+ 
+     Unknown encode implementations fail explicitly: they must not silently
+@@ -1492,3 +1492,239 @@
+     value = load_file(str(path), device='cpu')['embeddings']
+     assert value.shape == (64, 1024) and value.dtype == torch.float32 and torch.isfinite(value).all()
+     return value
++
++
++# An operator that returns checked data cannot be dropped as a dead assertion.
++# The checks below are for the inference boundary only. No per-input data is cached.
++def _score_check_op():
++    if hasattr(torch.ops.f06_review, 'checked_logits'):
++        return torch.ops.f06_review.checked_logits.default
++
++    @torch.library.custom_op('f06_review::checked_logits', mutates_args=())
++    def checked_logits(value: torch.Tensor) -> torch.Tensor:
++        if torch.isnan(value).any():
++            raise ValueError("NaN detected in pooled_logits!")
++        return value.clone()
++
++    @checked_logits.register_fake
++    def _fake(value):
++        return value.clone()
++
++    return torch.ops.f06_review.checked_logits.default
++
++
++def _routed_mlp_op():
++    if hasattr(torch.ops.f06_review, 'routed_mlp'):
++        return torch.ops.f06_review.routed_mlp.default
++
++    @torch.library.custom_op('f06_review::routed_mlp', mutates_args=())
++    def routed_mlp(x: torch.Tensor, weights: torch.Tensor, experts: torch.Tensor,
++                   w1: torch.Tensor, w2: torch.Tensor, bias: torch.Tensor,
++                   count: int, activation: str) -> torch.Tensor:
++        # Keep the publisher's expert order, summation order and sparse
++        # execution. Only the selected rows are evaluated. The sizes are
++        # private to this operator, so its result shape is always static.
++        h = x.shape[-1]
++        tokens = x.view(-1, h)
++        result = torch.zeros_like(tokens)
++        mask = torch.nn.functional.one_hot(experts, num_classes=count).permute(2, 1, 0)
++        layers = {'gelu': torch.nn.functional.gelu, 'silu': torch.nn.functional.silu,
++                  'sigmoid': torch.nn.functional.sigmoid}
++        for i in range(count):
++            rank, index = torch.where(mask[i].bool())
++            if index.numel() == 0:
++                continue
++            rows = tokens.index_select(0, index)
++            inner = rows.matmul(w1.view(count, -1, h)[i].t())
++            values = layers[activation](inner).matmul(w2.view(count, -1, h)[i])
++            result.index_add_(0, index, values * weights[index, rank, None])
++        return result.view_as(x) + bias
++
++    @routed_mlp.register_fake
++    def _fake(x, weights, experts, w1, w2, bias, count, activation):
++        return torch.zeros_like(x.view(-1, x.shape[-1])).view_as(x) + bias
++
++    return torch.ops.f06_review.routed_mlp.default
++
++
++def _captured_experts(self, x, weights, top_weights, top_experts):
++    return torch.ops.f06_review.routed_mlp.default(x, top_weights, top_experts, self.mlp.w1, self.mlp.w2,
++                                                   self.bias, self.moe_num_experts, self._f06_activation)
++
++
++def _position_mask(self, attention_mask, cache_position):
++    if attention_mask is None:
++        return None
++    return torch.where(cache_position[0] > 0, torch.ones_like(attention_mask), attention_mask)
++
++
++def _history_mask(self, attention_mask, past_key_values):
++    if past_key_values is not None and past_key_values.has_previous_state:
++        return None
++    return attention_mask
++
++
++def _masked_hidden(hidden_states, attention_mask):
++    if attention_mask is None or attention_mask.shape[0] <= 1 or attention_mask.shape[1] <= 1:
++        return hidden_states
++    masked = (hidden_states * attention_mask[:, :, None]).to(hidden_states.dtype)
++    return torch.where(torch.all(attention_mask == 1), hidden_states, masked)
++
++
++def _mask_metadata(mask):
++    lengths = mask.sum(dim=-1, dtype=torch.int32)
++    indices = torch.nonzero(mask.flatten(), as_tuple=False).flatten()
++    offsets = torch.nn.functional.pad(torch.cumsum(lengths, dim=0, dtype=torch.int32), (1, 0))
++    return mask, indices, offsets, int(lengths.max().item())
++
++
++def _packed_input(inputs, attention_mask):
++    _, index, offsets, maximum = attention_mask
++    compact = inputs.view(-1, *inputs.shape[2:]) if inputs.ndim != 2 else inputs.flatten()
++    return compact[index], index, offsets, maximum, None, None
++
++
++def _prepare_modernbert(prepare):
++    def wrapped(*args, **kwargs):
++        positional, named = prepare(*args, **kwargs)
++        batches, order, single = positional
++        packed = []
++        for batch in batches:
++            if batch.get('attention_mask') is None:
++                raise UnsupportedTensorBoundary('ModernBERT packed batches require an explicit input mask')
++            packed.append(dict(batch, attention_mask=_mask_metadata(batch['attention_mask'])))
++        return (tuple(packed), order, single), named
++    return wrapped
++
++
++def _rewrite_method(module, symbol, old, new, helpers):
++    import __future__
++    import textwrap
++    fn = getattr(type(module), symbol)
++    code = inspect.getsource(fn)
++    if code.count(old) != 1:
++        raise UnsupportedTensorBoundary('Unreviewed data-dependent branch in ' + type(module).__name__)
++    namespace = {}
++    exec(compile(textwrap.dedent(code.replace(old, new)), '<f06-inference-boundary>', 'exec',
++                 flags=__future__.annotations.compiler_flag),
++         dict(fn.__globals__, **helpers), namespace)
++    setattr(module, symbol, MethodType(namespace[symbol], module))
++
++
++def _source_fingerprint(module):
++    try:
++        with open(inspect.getfile(type(module)), 'rb') as f:
++            return hashlib.sha256(f.read()).hexdigest()
++    except (OSError, TypeError):
++        return None
++
++
++def _bind_dynamic_regions(module, prepare, meta):
++    """Apply reviewed changes to private module views. Keep original storage and names."""
++    import copy
++    from types import FunctionType
++
++    nomic = '3b24a366c4cc31b869466ccfb7bbb8879e138c97f8de06c83d4fa1e31a21f149'
++    nemotron = '5ab0abd777cace6421949469c5457aa18d484e7a3a0dd9ee6ec79439cf9e725e'
++    modern = '79a74b79b452f6dbe6d30cebcd7b46ee3a37bcb3cbab53b63c8a6661e4b8c467'
++    qwen = {'d1ae3856f53763591ec65054129af46e003a1715efcf7eef2b752a31e85526b8': _position_mask,
++            '159e92f43efef4d8a7ec57c2ec1906387ef9e8d6c5e12878de957aa802ccc751': _history_mask}
++    targets = {'NomicExperts', 'LlamaNemotronVLForSequenceClassification', 'Qwen3_5TextModel',
++               'Qwen3_5GatedDeltaNet', 'ModernBertForSequenceClassification', 'ModernBertModel'}
++    if not isinstance(module, torch.nn.Module):
++        return module, prepare, meta
++    found = {}
++    for sub in module.modules():
++        cls = type(sub)
++        if cls.__name__ in targets:
++            if cls not in found:
++                found[cls] = _source_fingerprint(sub)
++    if not found:
++        return module, prepare, meta
++
++    # The two halves of the mask changes require each other. A model
++    # containing only one component keeps the original call contract.
++    names = {(cls.__name__, digest) for cls, digest in found.items()}
++    q_pair = {h for h in qwen if {('Qwen3_5TextModel', h), ('Qwen3_5GatedDeltaNet', h)} <= names}
++    modern_pair = {('ModernBertModel', modern), ('ModernBertForSequenceClassification', modern)} <= names
++    if modern_pair:
++        modern_pair = all(getattr(sub.config, '_attn_implementation', None) == 'flash_attention_2'
++                          for sub in module.modules() if found.get(type(sub)) == modern)
++    if not q_pair and not modern_pair and not {nomic, nemotron}.intersection(found.values()):
++        return module, prepare, meta
++    changes = {}
++    memo = {}
++    def convert(orig):
++        if id(orig) in memo:
++            return memo[id(orig)]
++        kind = type(orig).__name__
++        digest = found.get(type(orig))
++        here = digest in (nomic, nemotron) or digest in q_pair or (modern_pair and digest == modern)
++        children = {}
++        memo[id(orig)] = orig
++        for name, child in orig._modules.items():
++            if child is not None:
++                new = convert(child)
++                if new is not child:
++                    children[name] = new
++        if not here and not children:
++            return orig
++        local = copy.copy(orig)
++        local._modules = orig._modules.copy()
++        local._modules.update(children)
++        memo[id(orig)] = local
++        if not here:
++            return local
++        if orig.training:
++            raise UnsupportedTensorBoundary('Data-dependent region binding requires evaluation mode')
++        if kind == 'NomicExperts':
++            act = orig.mlp.activation_fn
++            if act not in (torch.nn.functional.gelu, torch.nn.functional.silu, torch.nn.functional.sigmoid):
++                raise UnsupportedTensorBoundary('Unreviewed expert activation')
++            _routed_mlp_op()
++            local._f06_activation = act.__name__
++            local.forward = MethodType(_captured_experts, local)
++            changes['M76'] = digest
++        elif kind == 'LlamaNemotronVLForSequenceClassification':
++            _score_check_op()
++            _rewrite_method(local, 'forward',
++                            'if torch.isnan(pooled_logits).any():\n            raise ValueError("NaN detected in pooled_logits!")',
++                            'pooled_logits = torch.ops.f06_review.checked_logits.default(pooled_logits)', {})
++            changes['M111'] = digest
++        elif kind == 'Qwen3_5TextModel':
++            local._update_linear_attn_mask = MethodType(qwen[digest], local)
++            changes['M83'] = digest
++        elif kind == 'Qwen3_5GatedDeltaNet':
++            fn = type(orig).forward
++            if inspect.getsource(fn).count('apply_mask_to_padding_states(') != 1:
++                raise UnsupportedTensorBoundary('Unexpected linear attention mask use')
++            # Keep the reviewed module code, binding just its mask helper.
++            cloned = FunctionType(fn.__code__, dict(fn.__globals__, apply_mask_to_padding_states=_masked_hidden),
++                                  fn.__name__, fn.__defaults__, fn.__closure__)
++            cloned.__kwdefaults__ = fn.__kwdefaults__
++            local.forward = MethodType(cloned, local)
++        elif kind == 'ModernBertModel':
++            fn = type(orig).forward
++            cloned = FunctionType(fn.__code__, dict(fn.__globals__, _unpad_modernbert_input=_packed_input),
++                                  fn.__name__, fn.__defaults__, fn.__closure__)
++            cloned.__kwdefaults__ = fn.__kwdefaults__
++            local.forward = MethodType(cloned, local)
++        elif kind == 'ModernBertForSequenceClassification':
++            # The encoder consumes the prepared metadata; pooling uses the original mask.
++            fn = type(orig).forward
++            code = inspect.getsource(fn)
++            start = code.index('        outputs = self.model(')
++            end = code.index('            sliding_window_mask=', start)
++            _rewrite_method(local, 'forward', code[start:end],
++                            '        _packed_mask = attention_mask\n        attention_mask = attention_mask[0]\n' +
++                            code[start:end].replace('attention_mask=attention_mask', 'attention_mask=_packed_mask'), {})
++            changes['M97'] = digest
++        return local
++    result = convert(module)
++    if 'M97' in changes:
++        prepare = _prepare_modernbert(prepare)
++    return result, prepare, dict(meta, bound_regions=changes) if changes else meta
++
++
++def build_tensor_boundary(adapter):
++    return _bind_dynamic_regions(*_build_original_tensor_boundary(adapter))

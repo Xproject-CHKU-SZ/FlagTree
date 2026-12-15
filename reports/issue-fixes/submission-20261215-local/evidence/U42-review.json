@@ -1,0 +1,238 @@
+{
+  "id": "U42",
+  "title": "BF16 字面量被提前截断",
+  "original_title": "BF16 字面量在前端按六位小数格式化丢失精度",
+  "date": "2026-12-14",
+  "group": "FlagTree 源码",
+  "component": "XPU Python IR 绑定",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "U40、U42 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "U40",
+  "assessment": "新补",
+  "selected": "U42",
+  "issue": "drafts/U42/issue.md",
+  "pr_group": "U40",
+  "status": "已在本地默认修复，受测舍入边界通过",
+  "fix": "直接用 APFloat 转换，避免十进制文本往返。",
+  "observation": "128、512、1024 分块原错 499、2035、4083 项，修正后均为 0。",
+  "files": [
+    "third_party/xpu/python/src/ir.cc",
+    "python/test/unit/runtime/test_xpu_coverage.py",
+    "third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py",
+    "work/2026-12-14/github-pr-review/fix/precision/control/variant-p6/changes.diff"
+  ],
+  "related": [
+    "U40",
+    "U37"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "variant-n15 gm",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/gm/receipt.json"
+    },
+    {
+      "label": "variant-n15 fill",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/fill/receipt.json"
+    },
+    {
+      "label": "variant-n15 shared",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/shared/receipt.json"
+    },
+    {
+      "label": "variant-n15 singleton",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/singleton/receipt.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 40,
+  "unavailable": [],
+  "pr": "drafts/U40/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　get_bf16 先用六位小数的字符串表示浮点数（ir.cc）。\n\n**后果**　1e−9 在转换前变成零，边界值舍入错误。\n\n**处理**　直接用 APFloat 转换，避免十进制文本往返。\n\n**验证**　128、512、1024 分块原错 499、2035、4083 项，修正后均为 0。\n\nU40、U42 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "2026-12-12，P800 KL3。官方 c85deb785 干净副本与叠加 U19 的副本，工作区 feaf3f969 加已有修改。最终版 Python v19、原生编译器 c5。仅工作区私有测试包另带旧 SDNN 两个接口适配。版本、补丁与 SHA-256 见 installed.json。",
+  "original_evidence": "两版在 128、512、1024 分块各错 499、2035、4083 个，修正后全清零。写回含尾部保护区从 42/45 到 45/45，另有正负微小数、极值和舍入中点各 10/10。",
+  "latest_notes": [
+    "2026-12-14 跨精度复核，SDNN 独立填充与常量传递，U42。P5 保留六位小数格式化的绑定。BF16 最小次正规和最小正规值均变零，±1e-9 在三种掩码上均丢失有效位。P6 移植 third_party/xpu/python/src/ir.cc 的 APFloat 最近偶数舍入，±1e-9 的系数回到 0x3089 和 0xB089。二分中点 1.00390625、1.01171875 分别得到 0x3F80、0x3F82。原始字对照 22/24 到 24/24，三精度和三种掩码 39/45 到 45/45。本轮 c85deb785 加五项修订再叠加独立增量，P6 与工作区 n5 的三组共 78 份二进制逐一相同。验证 LLVM 系数与 KL3 离线编译，新设备写回待验。",
+    "2026-12-14 跨精度复核，KL3 累计修订同卡复验，U42。官方 c85deb785 加累计修订 P20 与工作区 N15，P800 KL3 同卡隔离缓存。SDNN 三精度填充在最近偶数中点、正负零与微小数上按原始字节比较，含独立计算共各 12/12 项通过。"
+  ],
+  "source_refs": [
+    {
+      "label": "U38 至 U42 审核",
+      "path": "reports/issue-fixes/review-20261212/U38-U42.html"
+    },
+    {
+      "label": "原生复核汇总",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/verified.json"
+    },
+    {
+      "label": "含 U19 的官方累计补丁",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U19-U42-default.patch"
+    },
+    {
+      "label": "不含 U19 的官方累计补丁",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U33-U42-default.patch"
+    },
+    {
+      "label": "工作区增量",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U38-U42-workspace.patch"
+    },
+    {
+      "label": "版本清单",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/installed.json"
+    },
+    {
+      "label": "官方回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19g/data.json"
+    },
+    {
+      "label": "官方加 U19 回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19h/data.json"
+    },
+    {
+      "label": "工作区回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19f/data.json"
+    },
+    {
+      "label": "官方微小值反例",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_ext19p/data.json"
+    },
+    {
+      "label": "工作区微小值反例",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_ext19w/data.json"
+    },
+    {
+      "label": "官方填充",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/fill_ext.json"
+    },
+    {
+      "label": "工作区填充",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/fill_ext.json"
+    },
+    {
+      "label": "官方舍入边界",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/tiny.json"
+    },
+    {
+      "label": "工作区舍入边界",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/tiny.json"
+    },
+    {
+      "label": "系数位型及逐输入二进制核对",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-fill.json"
+    },
+    {
+      "label": "填充和独立计算回归",
+      "path": "third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py"
+    },
+    {
+      "label": "官方五项 P 至 P6 的 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-p6/changes.diff"
+    },
+    {
+      "label": "工作区 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-n5/changes.diff"
+    },
+    {
+      "label": "三精度掩码填充",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/fill2/variant-p6/receipt.json"
+    },
+    {
+      "label": "独立填充与计算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/mix1/variant-n5/receipt.json"
+    },
+    {
+      "label": "80 个输入的编译和查表哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/math1/variant-p6/receipt.json"
+    },
+    {
+      "label": "同卡 20 组实测与版本",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card8.json"
+    },
+    {
+      "label": "345 项原套件",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/suite/receipt.json"
+    },
+    {
+      "label": "官方加修订行算子",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/row/rows.json"
+    },
+    {
+      "label": "独立单元素广播",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p12/row/rows.json"
+    },
+    {
+      "label": "工作区行算子",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/row/rows.json"
+    },
+    {
+      "label": "大块双归约反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/norm/engine-coverage-regression.json"
+    },
+    {
+      "label": "工作区双归约对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/norm/engine-coverage-regression.json"
+    },
+    {
+      "label": "累计补丁指纹",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p20.json"
+    },
+    {
+      "label": "variant-p20 gm",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/gm/receipt.json"
+    },
+    {
+      "label": "variant-p20 fill",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/fill/receipt.json"
+    },
+    {
+      "label": "variant-p20 shared",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/shared/receipt.json"
+    },
+    {
+      "label": "variant-p20 singleton",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/singleton/receipt.json"
+    },
+    {
+      "label": "variant-n15 gm",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/gm/receipt.json"
+    },
+    {
+      "label": "variant-n15 fill",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/fill/receipt.json"
+    },
+    {
+      "label": "variant-n15 shared",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/shared/receipt.json"
+    },
+    {
+      "label": "variant-n15 singleton",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/singleton/receipt.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/src/ir.cc",
+      "path": "third_party/xpu/python/src/ir.cc"
+    },
+    {
+      "label": "本地源码 python/test/unit/runtime/test_xpu_coverage.py",
+      "path": "python/test/unit/runtime/test_xpu_coverage.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py",
+      "path": "third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py"
+    },
+    {
+      "label": "本地源码 work/2026-12-14/github-pr-review/fix/precision/control/variant-p6/changes.diff",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-p6/changes.diff"
+    }
+  ]
+}

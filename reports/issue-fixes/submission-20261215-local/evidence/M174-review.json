@@ -1,0 +1,236 @@
+{
+  "id": "M174",
+  "title": "KL3 低精度数学函数缺少重载",
+  "original_title": "KL3 的 libdevice 缺少 BF16 tanh 与 FP16、BF16 erf 重载",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "XPU 低精度函数分派",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M174、M192、M193 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M174",
+  "assessment": "新补",
+  "selected": "M174",
+  "issue": "drafts/M174/issue.md",
+  "pr_group": "M174",
+  "status": "重载及显式转换对照通过，工作区 FP16 erf 与 CPU 舍入有差异",
+  "fix": "缺失的类型先调用 FP32 重载，在原算子处回转一次。",
+  "observation": "KL3 编译 26/32 → 32/32。工作区 FP16 erf 与 CPU 舍入仍有差异。",
+  "files": [
+    "third_party/xpu/language/xpu/libdevice.py",
+    "third_party/xpu/python/test/unit/backends/test_xpu_pipeline_contracts.py"
+  ],
+  "related": [
+    "U05",
+    "M139"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "原始位型、非有限值及双库实卡回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-math68.json"
+    },
+    {
+      "label": "155 份实发设备代码和反汇编",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-isa68.json"
+    },
+    {
+      "label": "向量半精度入口的原始和修订 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-hvtanh68.json"
+    },
+    {
+      "label": "源码、编译参数及位码清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p68n68.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 42,
+  "unavailable": [],
+  "pr": "drafts/M174/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　按输入类型分派时找不到 BF16 tanh 和低精度 erf 的入口（libdevice.py）。\n\n**后果**　同一表达式只有显式升精度后才能编译。\n\n**处理**　缺失的类型先调用 FP32 重载，在原算子处回转一次。\n\n**验证**　KL3 编译 26/32 → 32/32。工作区 FP16 erf 与 CPU 舍入仍有差异。\n\nM174、M192、M193 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "按实参 dtype 分派时缺少三种重载。直接调用在前端失败，显式转 FP32 可编译，但后续若复用结果需保留原算子的舍入位置。",
+  "original_evidence": "原生 c85deb785、P18、N14 的 KL3 cluster 各通过 26/32，P20、N15 各 32/32。新增三种重载分别测标量与自动向量化，低精度结果再参与 FP32 加法，两套构建各 6 对 xpubin 与显式转换逐位一致。未检验实卡数值、其他数学库及 FP64。",
+  "latest_notes": [
+    "2026-12-14 跨精度复核，流水、行广播、本地缓冲和尾块计数，M174。官方 c85deb785 累计修订 P22/P23 与工作区 N17，P800 KL3 按构建隔离缓存。标量和向量两条路径的 FP16 erf、BF16 erf/tanh 共 6 项，均与显式转换逐位相同，二进制一致。P22 对 CPU 函数舍入复算 6144 个结果全同。N17 的 FP16 erf 在相同两个输入上两种配置各差 2 项，最大差 0.00048828125。",
+    "2026-12-15 跨精度复测，双曲正切与低精度写回，M174。P800 KL3，官方 6380a8882 加 P68 与工作区 N68。早期 FP16 沿用 htanh，实卡报 716，已改为显式 FP32 展宽和就地舍入，见 M192。BF16 和 FP16 的 65536 种位型均在两种向量化设置下回归。未变更 erf。"
+  ],
+  "source_refs": [
+    {
+      "label": "五版本跨精度对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-short.json"
+    },
+    {
+      "label": "累计回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-p20.json"
+    },
+    {
+      "label": "版本和补丁清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p20.json"
+    },
+    {
+      "label": "官方累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p20.patch"
+    },
+    {
+      "label": "工作区增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-pipeline.patch"
+    },
+    {
+      "label": "官方增量 202 项",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/suite20/variant-p20/receipt.json"
+    },
+    {
+      "label": "工作区 202 项",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/suite20/variant-n15/receipt.json"
+    },
+    {
+      "label": "原始流水反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/desc18/base/receipt.json"
+    },
+    {
+      "label": "修订后流水",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/desc20/variant-p20/receipt.json"
+    },
+    {
+      "label": "原始函数分派",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/math18/base/receipt.json"
+    },
+    {
+      "label": "混合精度复用对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/round20/variant-p20/receipt.json"
+    },
+    {
+      "label": "原始传输",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/row_replay/base/results.json"
+    },
+    {
+      "label": "修订传输",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/row_replay/variant-p20/results.json"
+    },
+    {
+      "label": "向量指令主机模型",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/row_vectors/variant-p20/results.json"
+    },
+    {
+      "label": "五批实卡对照和所有原始回执路径",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card9.json"
+    },
+    {
+      "label": "官方 P23 构建改动",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-p23/changes.diff"
+    },
+    {
+      "label": "工作区 N17 构建改动",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-n17/changes.diff"
+    },
+    {
+      "label": "官方原入口",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/dsa0/base/receipt.json"
+    },
+    {
+      "label": "新增本地缓冲设备代码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/dsa1/variant-p23d/receipt.json"
+    },
+    {
+      "label": "9/p21/affine 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p21/affine/affine.json"
+    },
+    {
+      "label": "9/p22/affine 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p22/affine/affine.json"
+    },
+    {
+      "label": "9/n17/affine 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-n17/affine/affine.json"
+    },
+    {
+      "label": "9/p22/row 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p22/row/rows.json"
+    },
+    {
+      "label": "9/n17/row 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-n17/row/rows.json"
+    },
+    {
+      "label": "9/p22/pipeline 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p22/pipeline/pipeline.json"
+    },
+    {
+      "label": "9/n17/pipeline 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-n17/pipeline/pipeline.json"
+    },
+    {
+      "label": "10/p22/stats 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-10/variant-p22/stats/stats.json"
+    },
+    {
+      "label": "10/p23/stats 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-10/variant-p23/stats/stats.json"
+    },
+    {
+      "label": "10/p23/norm 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-10/variant-p23/norm/engine-coverage-regression.json"
+    },
+    {
+      "label": "11/p23/widths 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-11/variant-p23/widths/affine.json"
+    },
+    {
+      "label": "12/p17/rowstats 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-12/variant-p17/rowstats/rowstats.json"
+    },
+    {
+      "label": "13/p23d/dsa 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-13/variant-p23d/dsa/dsa.json"
+    },
+    {
+      "label": "原始位型、非有限值及双库实卡回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-math68.json"
+    },
+    {
+      "label": "155 份实发设备代码和反汇编",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-isa68.json"
+    },
+    {
+      "label": "向量半精度入口的原始和修订 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-hvtanh68.json"
+    },
+    {
+      "label": "原 FP16 标量错误机器码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-156/variant-p65/tanhsat/sat-9.s"
+    },
+    {
+      "label": "修订后同条件机器码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-162/variant-p68/tanhsat/sat-9.s"
+    },
+    {
+      "label": "官方 P65 后的数学库修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-to-p68.patch"
+    },
+    {
+      "label": "工作区数学库修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n68.patch"
+    },
+    {
+      "label": "源码、编译参数及位码清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p68n68.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/language/xpu/libdevice.py",
+      "path": "third_party/xpu/language/xpu/libdevice.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/backends/test_xpu_pipeline_contracts.py",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_pipeline_contracts.py"
+    }
+  ]
+}

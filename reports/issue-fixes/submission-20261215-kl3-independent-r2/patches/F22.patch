@@ -1,0 +1,56 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/IR/Ops.cpp b/third_party/xpu/lib/Dialect/TritonXPU/IR/Ops.cpp
+index 0630977d4edf9788d99dcb5cddd4b71acc51c96c..26c9ce3fc0e37c2e1c1d3e2890f0220af862acda 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/IR/Ops.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/IR/Ops.cpp
+@@ -316,6 +316,9 @@ OpFoldResult BroadcastOp::fold(FoldAdaptor adaptor) {
+ 
+   if (auto denseElemsAttr = dyn_cast<SplatElementsAttr>(value)) {
+     auto shapedType = cast<ShapedType>(getType());
++    // A broadcast from f32 to vector<16xf32> cannot resize a scalar splat.
++    if (denseElemsAttr.getElementType() != shapedType.getElementType())
++      return {};
+     return denseElemsAttr.resizeSplat(shapedType);
+   }
+   return {};
+diff --git a/third_party/xpu/python/test/unit/backends/broadcast_splat_fold.mlir b/third_party/xpu/python/test/unit/backends/broadcast_splat_fold.mlir
+new file mode 100644
+index 0000000000000000000000000000000000000000..78946124c2d91c90c0bb4a797f7ee02c2dd64797
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/broadcast_splat_fold.mlir
+@@ -0,0 +1,11 @@
++#row = #triton_xpu.cluster<{sizePerCore = [1, 1], coresPerGroup = [1, 8], groupsPerCluster = [8, 1], order = [0, 1]}>
++#vec = #triton_xpu.cluster<{sizePerCore = [1, 2], coresPerGroup = [1, 8], groupsPerCluster = [8, 1], order = [0, 1]}>
++
++module attributes {triton_xpu.target = "xpu:3", "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 8 : i32, "ttg.threads-per-warp" = 8 : i32} {
++  tt.func public @broadcast(%out: tensor<8x256x!tt.ptr<f32, 0>, #vec>) {
++    %zero = arith.constant dense<0.0> : tensor<8x1xf32, #row>
++    %result = triton_xpu.broadcast %zero : tensor<8x1xf32, #row> -> tensor<8x16xvector<16xf32>, #vec>
++    "triton_xpu.store"(%out, %result) <{bf16Tofp32Unordered = false, dtype = 0 : i32, operandSegmentSizes = array<i32: 1, 1, 0, 0>, syncMode = 1 : i32, tensorColSize = -1 : si32}> : (tensor<8x256x!tt.ptr<f32, 0>, #vec>, tensor<8x16xvector<16xf32>, #vec>) -> ()
++    tt.return
++  }
++}
+diff --git a/third_party/xpu/python/test/unit/backends/test_broadcast_splat_fold.py b/third_party/xpu/python/test/unit/backends/test_broadcast_splat_fold.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ff9df20c0da961423424451161eee54ce5c6e1b
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_broadcast_splat_fold.py
+@@ -0,0 +1,19 @@
++from pathlib import Path
++
++from triton._C.libtriton import ir, xpu
++
++
++def test_allocate_after_vector_broadcast_of_scalar_splat():
++    # The result's element type is vector<16xf32>, while the splat element is f32.
++    ctx = ir.context()
++    ir.load_dialects(ctx)
++    xpu.load_dialects(ctx)
++    path = Path(__file__).with_name("broadcast_splat_fold.mlir")
++    module = ir.parse_mlir_module(str(path), ctx)
++    module.context = ctx
++    assert module.verify()
++
++    pm = ir.pass_manager(ctx)
++    xpu.passes.ttxpuir.add_allocate_xpu_shared_memory(pm)
++    pm.run(module, "allocate-xpu-shared-memory")
++    assert module.verify()

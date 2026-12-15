@@ -1,0 +1,129 @@
+diff --git a/review-local/f06-all-models-20261119/check_isin_layout.py b/review-local/f06-all-models-20261119/check_isin_layout.py
+new file mode 100644
+--- /dev/null
++++ b/review-local/f06-all-models-20261119/check_isin_layout.py
+@@ -0,0 +1,65 @@
++"""M23 regression. Run in a fresh P800 worker with one visible device."""
++
++
++def main():
++    import itertools
++    from contextlib import ExitStack
++
++    import torch
++    from torch._inductor import config
++    from torch._subclasses.fake_impls import op_implementations_dict
++    from torch._subclasses.fake_tensor import FakeTensorMode
++
++    from loader_compat import preserve_native_inductor_ops
++    from native_pointwise_layout import install_p800_isin_layout
++    from sdpa_layout_compat import reviewed_p800_attention_runtime
++
++    assert reviewed_p800_attention_runtime() and torch.cuda.device_count() == 1
++    torch.set_num_threads(1)
++    torch.set_grad_enabled(False)
++    config.compile_threads = 1
++    config.shape_padding = False
++    config.triton.descriptive_names = False
++    preserve_native_inductor_ops([torch.ops.aten.isin.Tensor_Tensor])
++    registrations = dict(op_implementations_dict)
++    record = {}
++    dtypes = (torch.int32, torch.int64, torch.float32, torch.float16, torch.bfloat16)
++
++    def member(x, y):
++        return torch.isin(x, y)
++
++    def inverted(x, y):
++        return torch.isin(x, y, assume_unique=True, invert=True)
++
++    views = (torch.t, lambda t: t[:, 1::2], lambda t: t[:1].expand(7, -1), lambda t: t)
++    cases = [(view, member) for view in views] + [(torch.t, inverted)]
++    count = 0
++    with ExitStack() as stack:
++        install_p800_isin_layout(stack, record)
++        for t, u in itertools.product(dtypes, repeat=2):
++            for view, fn in cases:
++                a = torch.arange(84).to(t).reshape(7, 12)
++                b = torch.arange(59).to(u)
++                if fn is member:
++                    a, b = a % 31, b % 16
++                ref = fn(view(a), b)
++                x, y = view(a.cuda()), b.cuda()
++                eager = fn(x, y)
++                assert torch.equal(eager.cpu(), ref)
++                with FakeTensorMode() as mode:
++                    fake = fn(mode.from_tensor(x), mode.from_tensor(y))
++                    assert fake.stride() == eager.stride()
++                torch._dynamo.reset()
++                compiled = torch.compile(fn, fullgraph=True, dynamic=False, backend="inductor")
++                for _ in range(2):
++                    actual = compiled(x, y)
++                    assert actual.dtype == torch.bool and actual.stride() == eager.stride()
++                    assert torch.equal(actual.cpu(), ref)
++                count += 1
++    assert registrations == op_implementations_dict and record["hits"] > 0
++    assert count == 125
++    print(count, "isin cases passed", record)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/review-local/f06-all-models-20261119/model_probe.py b/review-local/f06-all-models-20261119/model_probe.py
+--- a/review-local/f06-all-models-20261119/model_probe.py
++++ b/review-local/f06-all-models-20261119/model_probe.py
+@@ -1578,6 +1578,8 @@
+     state['compile_settings']['native_operator_fallbacks']['argmax_evidence'] = 'argmax-device-validation.json'
+     state['compile_settings']['native_operator_fallbacks']['masked_scatter_evidence'] = 'masked-scatter-device-validation.json'
+     state['compile_settings']['native_operator_fallbacks']['handbook_records'] = ['M04', 'M08', 'M23', 'M24']
++    from native_pointwise_layout import install_p800_isin_layout
++    install_p800_isin_layout(attention_layouts, state.setdefault('isin_layout', {}))
+     from loader_compat import validated_smallvector_model_policy
+     smallvector_policy = validated_smallvector_model_policy(spec, manifest, a.dtype, OUT)
+     if smallvector_policy is not None:
+diff --git a/review-local/f06-all-models-20261119/native_pointwise_layout.py b/review-local/f06-all-models-20261119/native_pointwise_layout.py
+--- a/review-local/f06-all-models-20261119/native_pointwise_layout.py
++++ b/review-local/f06-all-models-20261119/native_pointwise_layout.py
+@@ -3,6 +3,43 @@
+ import hashlib
+ import inspect
+ import math
++
++
++def install_p800_isin_layout(stack, record):
++    """Keep the native isin output layout visible to fake tensor propagation."""
++    import torch
++    from torch._subclasses.fake_impls import op_implementations_dict
++    from torch._subclasses.fake_tensor import FakeTensorMode
++    from sdpa_layout_compat import reviewed_p800_attention_runtime
++
++    op = torch.ops.aten.isin.Tensor_Tensor
++    if not reviewed_p800_attention_runtime() or op in op_implementations_dict:
++        return
++
++    def layout(mode, func, elements, test_elements, **kwargs):
++        if (elements.device.type != 'cuda' or test_elements.device != elements.device
++                or elements.layout != torch.strided or test_elements.layout != torch.strided
++                or elements.dtype not in (torch.int32, torch.int64, torch.float32, torch.float16, torch.bfloat16)
++                or test_elements.dtype not in (torch.int32, torch.int64, torch.float32, torch.float16, torch.bfloat16)
++                or elements.is_contiguous()):
++            return NotImplemented
++        # Only the fake input is made contiguous. Reuse the standard meta
++        # validation and dtype rules, including assume_unique and invert.
++        with mode:
++            result = op(elements.contiguous(), test_elements, **kwargs)
++        record['hits'] += 1
++        return result
++
++    record['hits'] = 0
++    op_implementations_dict[op] = layout
++    FakeTensorMode.cache_clear()
++
++    def restore():
++        if op_implementations_dict.get(op) is layout:
++            del op_implementations_dict[op]
++        FakeTensorMode.cache_clear()
++
++    stack.callback(restore)
+ 
+ 
+ def install_p800_stable_sort_layout(stack, record):

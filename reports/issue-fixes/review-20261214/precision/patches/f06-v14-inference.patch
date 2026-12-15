@@ -1,0 +1,304 @@
+diff --git a/python/test/unit/runtime/test_graph_fusion_inference_regions.py b/python/test/unit/runtime/test_graph_fusion_inference_regions.py
+new file mode 100644
+--- /dev/null
++++ b/python/test/unit/runtime/test_graph_fusion_inference_regions.py
+@@ -0,0 +1,172 @@
++"""Regression coverage for local search under inference_mode and unsupported cost probes."""
++import copy
++
++import pytest
++import torch
++from torch import fx
++
++from triton.experimental.graph_fusion._local_precision import LocalPrecisionSpace
++from triton.experimental.graph_fusion._model_inductor import _ParameterPack
++from triton.experimental.graph_fusion._model_pruning import ModelPruner, extract_regions
++
++TYPES = [torch.float32, torch.float16, torch.bfloat16]
++POLICIES = ("generated", "native_mul", "native")
++
++
++class Region(torch.nn.Module):
++    def __init__(self, effect):
++        super().__init__()
++        self.bias = torch.nn.Parameter(torch.arange(4).float() / 8, requires_grad=False)
++        self.effect = effect
++
++    def forward(self, x, *, index):
++        if self.effect == "noop":
++            x.add_(0)
++        elif self.effect == "write":
++            x.view_as(x).fill_(5)
++        elif self.effect == "out":
++            torch.add(x, 0, out=x)
++        elif self.effect == "integer":
++            index.zero_()
++        elif self.effect == "alias":
++            return x[:, 1:]
++        elif self.effect == "local":
++            x = x.clone()
++            x.add_(0)
++        return x + self.bias
++
++
++class Model(torch.nn.Module):
++    def __init__(self, effect):
++        super().__init__()
++        self.block = Region(effect)
++
++    def forward(self, x, index):
++        return self.block(x, index=index)
++
++
++def space_for(mode, dtype, effect, device="cpu", *, capture=False):
++    master = Model(effect).eval().to(device)
++    low = copy.deepcopy(master).to(dtype)
++    raw = torch.arange(12).float().reshape(4, 3).t().to(device)
++    index = torch.tensor([1, 2, 3], device=device)
++    record = {}
++
++    def original(t, mask):
++        return (t, mask), {}
++
++    def native(t, mask):
++        return (t.to(dtype), mask), {}
++
++    with torch.inference_mode():
++        if mode == "external":
++            raw, index = raw.clone(), index.clone()
++    graphs = None if capture else [fx.symbolic_trace(Model("local"))]
++    with torch.inference_mode(mode == "internal"), torch.no_grad():
++        try:
++            space = LocalPrecisionSpace(low, source_tensors=dict(master.named_parameters()),
++                                        prepare=native, source_prepare=original,
++                                        validation_inputs=[((raw, index), {})], record=record,
++                                        _captured_graphs=graphs)
++        finally:
++            assert not low.block._forward_hooks and not low.block._forward_pre_hooks
++        assert record["zero_promotion_bitwise_equal"] and record["input_mutation_and_output_alias_checked"]
++        for groups, expected in [((), low(raw.to(dtype), index)), (("block",), master(raw, index))]:
++            torch.testing.assert_close(space.build(groups)(raw, index), expected, atol=0, rtol=0)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("mode", ["internal", "external", "versioned"])
++def test_pure_region_with_temporary_write(dtype, mode):
++    space_for(mode, dtype, "local")
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++def test_public_inference_capture(dtype):
++    space_for("internal", dtype, "local", capture=True)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("mode", ["internal", "versioned"])
++@pytest.mark.parametrize("effect", ["noop", "write", "out", "integer", "alias"])
++def test_observable_effect_rejected(dtype, mode, effect):
++    reason = "floating input alias" if effect == "alias" else "mutates its input"
++    with pytest.raises(ValueError, match=reason):
++        space_for(mode, dtype, effect)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("weight_type", TYPES)
++@pytest.mark.parametrize("inference", [True, False])
++def test_pack_refresh(dtype, weight_type, inference, device="cpu"):
++    with torch.inference_mode(inference), torch.no_grad():
++        param = torch.nn.Parameter(torch.arange(8).to(weight_type).to(device), requires_grad=False)
++        pack = _ParameterPack(lambda x, p: x.float() + p, [1])
++        x = torch.arange(8).to(dtype).to(device)
++        for step in range(4):
++            if step == 2:
++                param.add_(2.)
++            if step == 3:
++                param = torch.nn.Parameter(param.clone() + 1., requires_grad=False)
++            value = x + step
++            torch.testing.assert_close(pack(value, param), value.float() + param.float(), atol=0, rtol=0)
++            if step == 0:
++                first = pack.entries[1]
++            if step == 1:
++                assert (first is pack.entries[1]) == (not inference)
++            if step >= 2:
++                assert first is not pack.entries[1]
++
++
++def cpu_region(dtype, transpose=False):
++    graph = fx.symbolic_trace(lambda x: (x * 8).to(torch.int64))
++
++    class Record(fx.Interpreter):
++        def run_node(self, node):
++            value = super().run_node(node)
++            node.meta["example_value"] = value
++            return value
++
++    x = (torch.arange(57 * 57).float().reshape(57, 57) / 8).to(dtype)
++    if transpose:
++        x = x.t()
++    ref = Record(graph).run(x)
++    assert torch.equal(ref, (x * 8).long())
++    return graph
++
++
++def pruner(resource):
++    def forbidden(*args):
++        raise AssertionError("unsupported region was measured")
++
++    obj = ModelPruner({}, policies=POLICIES, resource_policy=resource)
++    obj._measure = forbidden
++    return obj
++
++
++@pytest.mark.parametrize("dtype", TYPES + [torch.float64])
++@pytest.mark.parametrize("resource", ["auto", "cluster", "sdnn"])
++@pytest.mark.parametrize("transpose", [False, True])
++def test_cpu_region_keeps_policies(dtype, resource, transpose):
++    graph = cpu_region(dtype, transpose)
++    key = extract_regions(graph)[0][0]["signature"]
++    assert key == extract_regions(graph)[0][0]["signature"]
++    obj = pruner(resource)
++    assert obj.shortlist("native", [graph]) == list(POLICIES)
++    assert obj.record["families"][-1]["state"] == "unsupported_domain_kept"
++    assert not obj.record["calibration"] and not obj.cache
++
++
++@pytest.mark.parametrize("dtype", TYPES + [torch.float64])
++@pytest.mark.parametrize("transpose", [False, True])
++def test_symbolic_shape_or_stride_does_not_specialize(dtype, transpose):
++    from torch.fx.experimental.proxy_tensor import make_fx
++    args = torch.ones(3, 7, dtype=dtype)
++    if transpose:
++        args = args.t()
++    graph = make_fx(lambda a, b: a * b + a, tracing_mode="symbolic")(args, args.clone())
++    obj = pruner("auto")
++    assert obj.shortlist("dynamic", [graph]) == list(POLICIES)
++    family = obj.record["families"][-1]
++    assert family["state"] == "unsupported_domain_kept" and "symbolic" in family["reason"].lower()
++    assert not obj.record["calibration"] and not obj.cache
+diff --git a/python/triton/experimental/graph_fusion/_local_precision.py b/python/triton/experimental/graph_fusion/_local_precision.py
+--- a/python/triton/experimental/graph_fusion/_local_precision.py
++++ b/python/triton/experimental/graph_fusion/_local_precision.py
+@@ -5,6 +5,7 @@
+ compiled implementation still needs the external complete-output validator.
+ """
+ import copy
++from contextlib import ExitStack
+ import math
+ import operator
+ import time
+@@ -16,6 +17,45 @@
+ def _state(model):
+     return dict(list(model.named_parameters(remove_duplicate=False)) +
+                 list(model.named_buffers(remove_duplicate=False)))
++
++
++def _inference_snapshot(x):
++    from ._resource_benchmark import _tensor_bytes
++    metadata = (x.dtype, x.device, x.shape, x.stride(), x.storage_offset(), x.data_ptr())
++    return metadata, _tensor_bytes(x).clone()
++
++
++def _input_changed(tensor, state):
++    if isinstance(state, int):
++        return tensor._version != state
++    metadata, contents = _inference_snapshot(tensor)
++    return metadata != state[0] or not torch.equal(contents, state[1])
++
++
++def _watch_inference_writes(active):
++    # Inference tensors have no version counters. Comparing the final
++    # bytes alone misses writes that restore the old value, including
++    # through a view. Observe mutable dispatcher arguments during the
++    # cold example forward only, before capture or candidate execution.
++    from torch.utils._python_dispatch import TorchDispatchMode
++
++    class WatchWrites(TorchDispatchMode):
++        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
++            kwargs = kwargs or {}
++            if func._schema.is_mutable:
++                for index, argument in enumerate(func._schema.arguments):
++                    if argument.alias_info is None or not argument.alias_info.is_write:
++                        continue
++                    target = args[index] if index < len(args) else kwargs.get(argument.name)
++                    for value in tree_flatten(target)[0]:
++                        if not isinstance(value, torch.Tensor):
++                            continue
++                        for path, calls in active.items():
++                            if any(torch._C._is_alias_of(value, t) for call in calls for t, _ in call):
++                                raise ValueError('Precision-region mutates its input: '+path)
++            return func(*args, **kwargs)
++
++    return WatchWrites()
+ 
+ 
+ class _InputBoundary(torch.nn.Module):
+@@ -137,8 +177,14 @@
+                 if path in self.contracts and self.contracts[path] != contract:
+                     raise ValueError('Precision-region contract varies across calls: '+path)
+                 self.contracts[path] = contract
++                nonlocal watching
++                tensors = [v for v in values if isinstance(v, torch.Tensor)]
++                if not watching and any(torch.is_inference(v) for v in tensors):
++                    guards.enter_context(_watch_inference_writes(active_inputs))
++                    watching = True
+                 try:
+-                    versions = [(v, v._version) for v in values if isinstance(v, torch.Tensor)]
++                    versions = [(v, _inference_snapshot(v) if torch.is_inference(v) else v._version)
++                                for v in tensors]
+                 except RuntimeError as exc:
+                     raise ValueError('Cannot verify precision-region input mutation: '+path) from exc
+                 active_inputs.setdefault(path, []).append(versions)
+@@ -146,12 +192,11 @@
+         def check_effects(path):
+             def hook(module, args, kwargs, result):
+                 versions = active_inputs[path].pop()
+-                if any(v._version != version for v, version in versions):
++                if any(_input_changed(v, state) for v, state in versions):
+                     raise ValueError('Precision-region mutates its input: '+path)
+                 values, _ = tree_flatten(result)
+-                inputs = {v.untyped_storage().data_ptr() for v, _ in versions}
+                 if any(isinstance(v, torch.Tensor) and v.is_floating_point() and
+-                       v.untyped_storage().data_ptr() in inputs for v in values):
++                       any(torch._C._is_alias_of(v, x) for x, _ in versions) for v in values):
+                     raise ValueError('Precision-region returns a floating input alias: '+path)
+             return hook
+         try:
+@@ -162,8 +207,10 @@
+                 handles.append(model.get_submodule(path).register_forward_hook(check_effects(key), with_kwargs=True))
+             for args, kwargs in validation_inputs:
+                 prepared, keywords = prepare(*args, **kwargs)
+-                result = model(*prepared, **keywords)
+-                del result
++                watching = False
++                with ExitStack() as guards:
++                    result = model(*prepared, **keywords)
++                    del result
+         finally:
+             for handle in handles:
+                 handle.remove()
+diff --git a/python/triton/experimental/graph_fusion/_model_pruning.py b/python/triton/experimental/graph_fusion/_model_pruning.py
+--- a/python/triton/experimental/graph_fusion/_model_pruning.py
++++ b/python/triton/experimental/graph_fusion/_model_pruning.py
+@@ -22,6 +22,8 @@
+     if value.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64,
+                            torch.bool, torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
+         raise ValueError('Unsupported calibration boundary dtype')
++    if any(isinstance(dim, torch.SymInt) for dim in (*value.shape, *value.stride())):
++        raise ValueError('Symbolic shapes or strides cannot define a static calibration domain')
+     return dict(shape=list(value.shape), stride=list(value.stride()), dtype=str(value.dtype),
+                 device=str(value.device), requires_grad=False)
+ 
+@@ -234,6 +236,13 @@
+             regions = []
+             for gm in graphs:
+                 rows, domain = extract_regions(gm)
++                # Timing uses the current CUDA-compatible P800 stream. Check all
++                # regions before spending calibration budget on any one of them.
++                for row in rows:
++                    identity = row['identity']
++                    devices = {s['device'] for s in identity['inputs'] + identity['outputs']}
++                    if len(devices) != 1 or torch.device(next(iter(devices))).type != 'cuda':
++                        raise ValueError('Cost probes need inputs and outputs on a single accelerator')
+                 regions.extend(rows)
+             if not regions:
+                 family['state'] = 'empty_domain_kept'; return list(self.policies)

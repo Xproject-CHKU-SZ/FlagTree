@@ -1,0 +1,231 @@
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+index 7406404c58160ffa5a120ba290bfc829aa0c6a68..4a45c18153d31f31bd247c7102d0b12a430e0c7d 100644
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -961,6 +961,8 @@ class XPUBackend(BaseBackend):
+         # CodeGenerator turns this attribute into a constant of the argument's
+         # own integer type, which is what lets the stride analyses see the 1.
+         ret = BaseBackend.parse_attr(desc)
++        if desc == "N":
++            ret += [["tt.xpu_padding_nan", 1]]
+         if "E" in desc:
+             ret += [["tt.equal_to_1", 1]]
+         return ret
+diff --git a/third_party/xpu/docs/xpu3/how_to_write_kernel_skills/how_to_write_reduce/references/reduce_envelope.md b/third_party/xpu/docs/xpu3/how_to_write_kernel_skills/how_to_write_reduce/references/reduce_envelope.md
+index 582bfa52f096d73f55908ae7ba1472f775319cfa..794f6deda7694850a48c404b2c4c282adf5d0e27 100644
+--- a/third_party/xpu/docs/xpu3/how_to_write_kernel_skills/how_to_write_reduce/references/reduce_envelope.md
++++ b/third_party/xpu/docs/xpu3/how_to_write_kernel_skills/how_to_write_reduce/references/reduce_envelope.md
+@@ -27,11 +27,13 @@ transposing GM -> LM copy, which `tle.gpu.copy` cannot express.
+ | `tl.load(local_ptr, mask=..., other=0)` | does not compile: `'tt.load' op failed to verify that mask type matches ptr type` — the pointer is `!tt.ptr<T, 0>` from `tle_local_ptr` and the verifier has no mask rule for that address space |
+ | descriptor `padding="zero"` | not honoured on this path |
+ 
+-**Use zero-fill instead**, and only where the overhang leaves the tensor. See SKILL.md;
+-the short version is that a clamped `tle.gpu.copy` leaves stale LM bytes, and clearing
+-the buffer before the one short step makes an arbitrary extent exact (verified on
+-f32/f16/bf16/int8/16/32/64 over 64x100, 64x513, 256x1000, 8192x8191, 600x40999 at
+-YBLOCK 128, 64x3).
++For a descriptor copy into private LM, use the descriptor's `padding="zero"`
++when invalid lanes should contribute zero to the reduction. When the tile
++extends past the descriptor shape, the cluster backend fills the uncovered
++slots after the clamped DMA completes. Floating-point descriptors also accept
++`padding="nan"`. An asynchronous copy still requires its normal wait before
++reading the tile. Older cluster backends need the explicit pre-clear for short
++copies.
+ 
+ Where the overhang stays *inside* the tensor — a `(B * N, K)` descriptor, where a K
+ block runs into the next row and an N block into the next batch — zero-fill cannot
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+index 56186c004338a50ef299695dd0c2952cd7dca0f7..0229448c52b30b1ad0f8a88471e8f879f2f492cd 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -4140,6 +4140,7 @@ struct XPUTLELocalStoreOpConversion
+ struct TileDmaSeg {
+   Value gmElemOffset;
+   unsigned lmElemOffset;
++  unsigned capacity;
+   Value validCount;
+ };
+ 
+@@ -4282,7 +4283,7 @@ coalesceRuns(ConversionPatternRewriter &rewriter, Location loc,
+             select(icmp_slt(gCoord, realShapes[d]), validCount, zeroI32);
+       }
+     }
+-    segs.push_back({gmRun, runStart, validCount});
++    segs.push_back({gmRun, runStart, runLen, validCount});
+     n += runLen;
+   }
+   return segs;
+@@ -4315,7 +4316,7 @@ static SmallVector<TileDmaSeg> planLargeNOutputSegments(
+       validCount = select(icmp_slt(rowIdx, realShapes[0]), validCount, zeroI32);
+     }
+     validCount = select(writeGate, validCount, zeroI32);
+-    segs.push_back({gmElemOffset, k, validCount});
++    segs.push_back({gmElemOffset, k, 1, validCount});
+   }
+   return segs;
+ }
+@@ -4451,7 +4452,7 @@ planTileSegmentsLegacy(ConversionPatternRewriter &rewriter, Location loc,
+       validCount = select(inBound, validCount, zeroI32);
+     }
+   }
+-  segs.push_back({gmElemOffset, 0, validCount});
++  segs.push_back({gmElemOffset, 0, elemsPerCore, validCount});
+   return segs;
+ }
+ 
+@@ -4646,6 +4647,42 @@ struct XPUTLECopyG2LOpConversion
+       else
+         createGuardedGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtrSeg, zeroI32,
+                              copyBytes);
++      // DMA only initializes the valid prefix. Initialize the remaining
++      // slots with the descriptor's padding value when this run is short.
++      // KL3 can update a whole word for an odd halfword transfer. Drain that
++      // DMA before touching the other half of its last word.
++      if (!toShared && !shapesG2L.empty()) {
++        Value limit = i32_val(seg.capacity);
++        Block *entry = rewriter.getInsertionBlock();
++        Block *done = rewriter.splitBlock(entry, rewriter.getInsertionPoint());
++        Block *start = rewriter.createBlock(done);
++        Block *fill = rewriter.createBlock(done, {i32_ty}, {loc});
++        rewriter.setInsertionPointToEnd(entry);
++        rewriter.create<LLVM::CondBrOp>(loc, icmp_slt(seg.validCount, limit),
++                                        start, done);
++        rewriter.setInsertionPointToStart(start);
++        createMfenceOp(rewriter, loc, 1);
++        rewriter.create<LLVM::BrOp>(loc, ValueRange{seg.validCount}, fill);
++        rewriter.setInsertionPointToStart(fill);
++        Value pos = fill->getArgument(0);
++        Value slot = gep(ptr_ty(ctx, dstSpace), elemTy, dstPtrSeg, pos);
++        Type storageTy = IntegerType::get(ctx, elemBytes * 8);
++        APInt bits(elemBytes * 8, 0);
++        if (op->hasAttr("xpu.pad_nan")) {
++          auto fpTy = dyn_cast<FloatType>(elemTy);
++          if (!fpTy)
++            return op.emitOpError("NaN padding requires floating-point elements");
++          bits = APFloat::getQNaN(fpTy.getFloatSemantics()).bitcastToAPInt();
++        }
++        Value value = rewriter.create<LLVM::ConstantOp>(
++            loc, storageTy, rewriter.getIntegerAttr(storageTy, bits));
++        rewriter.create<LLVM::StoreOp>(loc, value, slot);
++        Value next = add(pos, i32_val(1));
++        rewriter.create<LLVM::CondBrOp>(loc, icmp_slt(next, limit), fill,
++                                        ValueRange{next}, done, ValueRange{});
++        rewriter.setInsertionPointToStart(done);
++      }
++
+     }
+ 
+     bool isSync = op.getIsSync();
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
+index 2ab6f0294c228acdfe2d7ffabf1725f2efeba8d0..cddc6551407d517fc434280119445047e3372a11 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
+@@ -734,6 +734,21 @@ struct TritonXPUTLECoreTilingPass
+     mlir::MLIRContext *context = &getContext();
+     mlir::ModuleOp mod = getOperation();
+ 
++    // Preserve descriptor padding before the cluster type converter replaces
++    // the descriptor with its global base pointer.
++    mod.walk([](TLECopyGlobalToLocalOp op) {
++      bool padNan = false;
++      Value desc = op.getDesc();
++      if (auto arg = dyn_cast<BlockArgument>(desc)) {
++        if (auto fn = dyn_cast<triton::FuncOp>(arg.getOwner()->getParentOp()))
++          padNan = fn.getArgAttr(arg.getArgNumber(), "tt.xpu_padding_nan") != nullptr;
++      } else if (auto make = desc.getDefiningOp<triton::MakeTensorDescOp>()) {
++        padNan = make.getPadding() == triton::PaddingOption::PAD_NAN;
++      }
++      if (padNan)
++        op->setAttr("xpu.pad_nan", UnitAttr::get(op.getContext()));
++    });
++
+     if (!decideTiling(mod)) {
+       LLVM_DEBUG(llvm::dbgs() << "[TLECoreTiling] disabled (no-op fallback)\n");
+       return;
+diff --git a/third_party/xpu/python/src/specialize.cc b/third_party/xpu/python/src/specialize.cc
+index e99d79db5121675fb176ad3d38c00d201250f7a5..df8624794c77d644291d0356a760299faffec3a2 100644
+--- a/third_party/xpu/python/src/specialize.cc
++++ b/third_party/xpu/python/src/specialize.cc
+@@ -285,6 +285,16 @@ std::pair<py::object, py::object> specialize_tensordesc(PyObject *arg,
+   if (!type_str_result)
+     return {};
+ 
++  // The cluster kernel ABI carries a base pointer for a descriptor. Specialize
++  // on NaN padding so the compiler can select the GM-to-LM tail fill without
++  // adding a runtime argument. SDNN continues to consume its runtime flag.
++  if (!has_layout) {
++    auto padding = from_new_ref(PyObject_GetAttrString(arg, "padding"));
++    if (!padding)
++      return {};
++    if (PyUnicode_CompareWithASCIIString(padding.ptr(), "nan") == 0)
++      return {std::move(type_str_result), py::str("N")};
++  }
+   return {std::move(type_str_result), py::none()};
+ }
+ 
+diff --git a/third_party/xpu/python/test/unit/language/test_xpu_descriptor_lm_padding.py b/third_party/xpu/python/test/unit/language/test_xpu_descriptor_lm_padding.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..82e01aab22164206da9a095303ea2941f61a218d
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_xpu_descriptor_lm_padding.py
+@@ -0,0 +1,60 @@
++import pytest
++import torch
++
++import triton
++import triton.language as tl
++import triton.experimental.tle.language as tle
++from triton.tools.tensor_descriptor import TensorDescriptor
++
++
++@triton.jit
++def _copy_tail(src, dst, start: tl.constexpr, rows: tl.constexpr, cols: tl.constexpr,
++               dtype: tl.constexpr, sync: tl.constexpr):
++    tile = tle.gpu.alloc([rows, cols], dtype=dtype, scope=tle.gpu.lmem)
++    row = tl.broadcast_to(tl.arange(0, rows)[:, None], (rows, cols))
++    col = tl.broadcast_to(tl.arange(0, cols)[None, :], (rows, cols))
++    ptr = tle.gpu.local_ptr(tile, (row, col))
++    tl.store(ptr, tl.full([rows, cols], -13, dtype))
++    tle.gpu.copy(src, tile, [rows, cols], [0, start], sync=sync)
++    if not sync:
++        tle.gpu.dma_wait()
++    tle.gpu.copy(tile, dst, [rows, cols], [0, 0])
++
++
++def _check_tile(dtype, padding, start, width, logical_rows, sync):
++    if not torch.cuda.is_available():
++        pytest.skip("requires a KL3 XPU")
++    target = triton.runtime.driver.active.get_current_target()
++    if target.arch != 3 or target.warp_size != 1:
++        pytest.skip("requires a KL3 XPU")
++    rows, cols = 64, 128
++    host = (torch.arange(rows * 288).reshape(rows, 288) % 19 + 1).to(dtype)
++    src = host.cuda()
++    out = torch.full((rows, cols + 32), -31, dtype=dtype).cuda()
++    inp_desc = TensorDescriptor.from_tensor(src[:logical_rows, :width], [rows, cols], padding=padding)
++    out_desc = TensorDescriptor.from_tensor(out[:, :cols], [rows, cols])
++    _copy_tail[(1,)](inp_desc, out_desc, start, rows, cols, getattr(tl, str(dtype).split(".")[-1]),
++                     sync, num_warps=8, num_stages=1, is_sdnn=False)
++    ref = torch.full((rows, cols + 32), -31, dtype=dtype)
++    ref[:, :cols] = float("nan") if padding == "nan" else 0
++    valid_cols = max(0, min(cols, width - start))
++    if valid_cols:
++        ref[:logical_rows, :valid_cols] = host[:logical_rows, start:start + valid_cols]
++    torch.testing.assert_close(out.cpu(), ref, rtol=0, atol=0, equal_nan=True)
++
++
++@pytest.mark.parametrize("dtype,padding", [
++    (dtype, padding)
++    for dtype in (torch.bfloat16, torch.float16, torch.float32, torch.int32)
++    for padding in (("zero", "nan") if dtype.is_floating_point else ("zero",))
++])
++@pytest.mark.parametrize("start,width", [(0, 128), (128, 167), (128, 128)])
++def test_lm_descriptor_padding(dtype, padding, start, width):
++    _check_tile(dtype, padding, start, width, 64, True)
++
++
++@pytest.mark.parametrize("padding", ["zero", "nan"])
++@pytest.mark.parametrize("logical_rows", [47, 64])
++@pytest.mark.parametrize("sync", [False, True])
++def test_lm_descriptor_padding_outer_edge(padding, logical_rows, sync):
++    _check_tile(torch.float16, padding, 128, 167, logical_rows, sync)

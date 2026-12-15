@@ -1,0 +1,122 @@
+diff --git a/python/test/unit/runtime/test_graph_fusion_model_inductor.py b/python/test/unit/runtime/test_graph_fusion_model_inductor.py
+--- a/python/test/unit/runtime/test_graph_fusion_model_inductor.py
++++ b/python/test/unit/runtime/test_graph_fusion_model_inductor.py
+@@ -29,6 +29,42 @@
+ 
+ 
+ class WholeGraphTests(unittest.TestCase):
++    def test_p800_direct_cat_layout_and_padding_scope(self):
++        from triton.experimental.graph_fusion._operator_precision import protect_p800_direct
++        from unittest.mock import patch
++        import torch._inductor.compile_fx as compiler
++        from triton.experimental.graph_fusion._model_inductor import compile_native_inductor
++
++        def layout(x, w):
++            return torch.concat(tensors=(x.t(), x.t()), dim=-1) @ w
++
++        for dt in (torch.float16, torch.bfloat16, torch.float32):
++            args = (torch.randn(5, 3, dtype=dt), torch.randn(10, 7, dtype=dt))
++            gm = trace(layout, args)
++            original = gm.code
++            config = {'max_autotune': False}
++            with patch.object(compiler, 'compile_fx', side_effect=lambda mod, _, **opts: (mod, opts)):
++                got, opts = compile_native_inductor(gm, args, on_p800=True, direct_launch=True, config_patches=config)
++                stock, stock_opts = compile_native_inductor(gm, args, on_p800=True, config_patches=config)
++            self.assertIn('precision_native_', got.code)
++            self.assertEqual(opts['config_patches'], dict(config, shape_padding=False))
++            self.assertEqual(config, {'max_autotune': False})
++            self.assertNotIn('precision_native_', stock.code)
++            self.assertEqual(stock_opts['config_patches'], config)
++            self.assertEqual(gm.code, original)
++            self.assertEqual(protect_p800_direct(got, {'shape_padding': True}), {'shape_padding': True})
++            torch.testing.assert_close(got(*args), gm(*args), rtol=0, atol=0)
++
++    def test_p800_direct_cat_does_not_rewrite_out_or_contiguous(self):
++        from triton.experimental.graph_fusion._operator_precision import protect_p800_direct
++        x = torch.randn(2, 3)
++        for fn, args in [(lambda a: torch.cat([a, a]), (x,)),
++                         (lambda a, b: torch.cat([a.t(), a.t()], out=b), (x, torch.empty(6, 2)))]:
++            gm = trace(fn, args)
++            before = gm.code
++            self.assertIsNone(protect_p800_direct(gm, None))
++            self.assertEqual(gm.code, before)
++
+     def test_p800_broadcast_tiles_regenerate_the_mask_for_the_largest_config(self):
+         from types import SimpleNamespace as NS
+         from torch._inductor.codegen.triton import TritonScheduling
+diff --git a/python/triton/experimental/graph_fusion/_model_inductor.py b/python/triton/experimental/graph_fusion/_model_inductor.py
+--- a/python/triton/experimental/graph_fusion/_model_inductor.py
++++ b/python/triton/experimental/graph_fusion/_model_inductor.py
+@@ -807,6 +807,9 @@
+     if on_p800:
+         from ._p800_model_schedule import preserve_masked_mean_sums
+         preserve_masked_mean_sums(captured)
++        if direct_launch:
++            from ._operator_precision import protect_p800_direct
++            config_patches = protect_p800_direct(captured, config_patches)
+         if fp16_lm_audit is not None:
+             # M58 is a distinct schedule of the same arithmetic graph. Never
+             # reuse the stock AOT wrapper for this temporary codegen policy.
+diff --git a/python/triton/experimental/graph_fusion/_operator_precision.py b/python/triton/experimental/graph_fusion/_operator_precision.py
+--- a/python/triton/experimental/graph_fusion/_operator_precision.py
++++ b/python/triton/experimental/graph_fusion/_operator_precision.py
+@@ -79,6 +79,59 @@
+ 
+ def _value(node):
+     return node.meta.get('example_value', node.meta.get('val')) if isinstance(node, fx.Node) else node
++
++
++def protect_p800_direct(gm, config_patches):
++    """Apply the P800 graph policies before the direct candidate returns."""
++    from torch._inductor.lowering import make_fallback
++    aten = torch.ops.aten
++    cat = (torch.cat, torch.concat, torch.concatenate, aten.cat, aten.cat.default,
++           aten.concat, aten.concat.default, aten.concatenate, aten.concatenate.default)
++    matrices = ('mm', 'bmm', 'addmm', 'baddbmm', 'matmul', 'linear')
++    entries = {torch.mm, torch.bmm, torch.addmm, torch.baddbmm, torch.matmul, operator.matmul, F.linear}
++    for name in matrices:
++        packet = getattr(aten, name)
++        entries.update((packet, packet.default))
++    changed = False
++    matrix = False
++    for node in gm.graph.nodes:
++        if node.op == 'call_method' and node.target in matrices:
++            matrix = True
++        if node.op != 'call_function':
++            continue
++        matrix |= node.target in entries or str(node.target) in (
++            '_dynamo_workaround.linear', '_dynamo_workaround.linear.default')
++        if node.target not in cat or len(node.args) > 2:
++            continue
++        kw = dict(node.kwargs)
++        if 'axis' in kw and 'dim' not in kw and node.target in (torch.cat, torch.concat, torch.concatenate):
++            kw['dim'] = kw.pop('axis')
++        if set(kw) - {'tensors', 'dim'} or set(kw).intersection(('tensors', 'dim')[:len(node.args)]):
++            continue
++        tensors = node.args[0] if node.args else kw.get('tensors')
++        dim = node.args[1] if len(node.args) == 2 else kw.get('dim', 0)
++        if not isinstance(tensors, (list, tuple)) or not tensors or type(dim) is not int:
++            continue
++        # A missing or symbolic stride is not evidence of contiguous storage.
++        values = [_value(x) for x in tensors]
++        if all(isinstance(x, torch.Tensor) and x.layout == torch.strided
++               and all(type(d) is int for d in (*x.shape, *x.stride())) and x.is_contiguous()
++               for x in values):
++            continue
++        opaque = _native_schema(aten.cat.default)
++        make_fallback(opaque, warn=False)
++        _lower_direct(opaque, aten.cat.default)
++        node.target, node.args, node.kwargs = opaque, (list(tensors), dim), {}
++        changed = True
++    if changed:
++        gm.graph.lint()
++        gm.recompile()
++    if matrix:
++        # M08: avoid a separate shape-padding graph capture in cold selection.
++        # Keep explicit caller choices and the independent whole-graph timer.
++        config_patches = dict(config_patches or {})
++        config_patches.setdefault('shape_padding', False)
++    return config_patches
+ 
+ 
+ def _tensors(tree):

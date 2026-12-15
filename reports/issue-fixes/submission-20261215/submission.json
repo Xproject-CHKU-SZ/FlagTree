@@ -1,0 +1,635 @@
+[
+  {
+    "id": "F21",
+    "group": "已开 PR",
+    "title": "SDNN 一维取模与跨行读取",
+    "before": "",
+    "result": "231/231　无掩码取模与跨行升精度用例通过。预编译对象更新后还需复核。",
+    "note": "待维护者批准 CI 和评审。8a78ee595 无文本冲突。",
+    "refs": {
+      "Issue #1458": "https://github.com/flagos-ai/FlagTree/issues/1458",
+      "PR #1465": "https://github.com/flagos-ai/FlagTree/pull/1465"
+    },
+    "links": {
+      "已发补丁": "published/F21.patch"
+    },
+    "fields": {}
+  },
+  {
+    "id": "F22",
+    "group": "已开 PR",
+    "title": "广播常量折叠断言",
+    "before": "",
+    "result": "1/1　主机编译检查。两份 IR 均通过分配和校验。",
+    "note": "待维护者批准 CI 和评审。61e442f44 无文本冲突。",
+    "refs": {
+      "Issue #1640": "https://github.com/flagos-ai/FlagTree/issues/1640",
+      "PR #1641": "https://github.com/flagos-ai/FlagTree/pull/1641"
+    },
+    "links": {
+      "已发补丁": "published/F22.patch"
+    },
+    "fields": {}
+  },
+  {
+    "id": "F24",
+    "group": "已开 PR",
+    "title": "KL3 BF16 舍入与 NaN",
+    "before": "",
+    "result": "59/59　另测快速写回 9 项通过。合入后切换 F17 增量，M124 需移植。",
+    "note": "待维护者批准 CI 和评审。725fa477f 无文本冲突。",
+    "refs": {
+      "Issue #1642": "https://github.com/flagos-ai/FlagTree/issues/1642",
+      "PR #1643": "https://github.com/flagos-ai/FlagTree/pull/1643"
+    },
+    "links": {
+      "已发补丁": "published/F24.patch"
+    },
+    "fields": {}
+  },
+  {
+    "id": "N01",
+    "group": "已开 PR",
+    "title": "KL3 分组向量指数",
+    "before": "",
+    "result": "2/2　Add + Softmax 图回放 186.64 → 115.66 µs，同轮 eager 77.34 µs。",
+    "note": "待维护者批准 CI 和评审。3fb6727d5 无文本冲突。",
+    "refs": {
+      "Issue #1645": "https://github.com/flagos-ai/FlagTree/issues/1645",
+      "PR #1646": "https://github.com/flagos-ai/FlagTree/pull/1646"
+    },
+    "links": {
+      "已发补丁": "published/N01.patch"
+    },
+    "fields": {}
+  },
+  {
+    "id": "U07",
+    "group": "已开 PR",
+    "title": "SiLU 查表与宽区间精度",
+    "before": "",
+    "result": "35/35　±40 范围的 65,536 个 FP32 输入最大绝对差 1.967 × 10⁻⁵。",
+    "note": "待维护者批准 CI 和评审。bca71916c 无文本冲突。",
+    "refs": {
+      "Issue #1651": "https://github.com/flagos-ai/FlagTree/issues/1651",
+      "PR #1652": "https://github.com/flagos-ai/FlagTree/pull/1652"
+    },
+    "links": {
+      "已发补丁": "published/U07.patch"
+    },
+    "fields": {}
+  },
+  {
+    "id": "D03",
+    "group": "候选 PR",
+    "title": "等价启动网格重复编译",
+    "before": "8 次预热产生 5 个缓存项，0/6 通过",
+    "result": "缓存项保持为 1，6/6 通过。",
+    "note": "先提。等价回调共用编译缓存，维度变化仍区分。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/D03/issue.md",
+      "PR": "drafts/D03/pr.md",
+      "补丁": "drafts/D03/changes.patch",
+      "复现包": "drafts/D03/D03-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU] 返回相同启动网格的新回调会重复创建编译缓存",
+        "body": "**编译缓存问题。** 同一个 FP32 加一内核，先用固定网格 `(4,)` 预热四次，再用四个分别创建、都返回 `(4,)` 的回调预热。缓存项依次为 `1、1、1、1、2、3、4、5`，五份设备二进制内容相同。预期八次都复用一个缓存项。\n\n`JITFunction.run` 在求值启动网格之前，用回调对象的身份计算特化键。相同网格因回调对象不同而产生新键。先绑定参数并求值网格，再按得到的维度建键，可以复用已有产物。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/92f8c7574fafe47bc8ff49294183d5168e01de11/third_party/xpu/python/triton/runtime/jit.py#L744)\n\n```mermaid\nflowchart TD\n    A[\"四个新回调都返回 (4,)\"] --> B[\"按函数对象身份建缓存键\"]\n    B --> C[\"同一内核留下五个缓存项\"]\n    A --> D[\"先求值 grid，再按维度建键\"]\n    D --> E[\"八次预热都复用一个缓存项\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `D03-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython repro.py\npython -m pytest -q test_xpu_callable_grid_cache.py\n```\n\n复测还检查了实际发射、回调返回元组或列表、网格变化、静态与动态缓存、autotune 和闭包回收。这里记录的是编译缓存行为。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 八次预热后的缓存项数 | 1, 1, 1, 1, 2, 3, 4, 5 | 1, 1, 1, 1, 1, 1, 1, 1 |\n| 另外六项缓存回归 | — | 6 项通过 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，8 次预热产生 5 个缓存项，0/6 通过。应用候选改动后，缓存项保持为 1，6/6 通过。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Cache XPU callable grids by their resolved dimensions",
+        "body": "Four fresh grid callbacks returning `(4,)` populated four additional cache entries after four tuple warmups of the same kernel. Resolve the grid once after argument binding and key compilation on the resolved dimensions. Bypass the launcher cache for callable grids to avoid retaining closures.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. Eight warmups now share one entry. All six regressions passed, including changed dimensions, tuple and list returns, reuse across cache modes, launch and closure release.\n\nUnpack `D03-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython repro.py\npython -m pytest -q test_xpu_callable_grid_cache.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "U24",
+    "group": "候选 PR",
+    "title": "公开 FP32 exp2 拖慢 SiLU",
+    "before": "SiLU 中位数 15.576 ms，589,848 项中分类错误 9,218 个",
+    "result": "中位数 0.796 ms，20/20 对更快，分类错误归零。",
+    "note": "先提。公开设备库入口与 F17 的 cluster 降层分开。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U24/issue.md",
+      "PR": "drafts/U24/pr.md",
+      "补丁": "drafts/U24/changes.patch",
+      "复现包": "drafts/U24/U24-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[KL3] 公开 FP32 exp2 的双精度计算拖慢 SiLU，正溢出还会返回 0",
+        "body": "**性能与数值问题。** 在 P800 上用公开的 FP32 `libdevice.exp2` 计算 SiLU，4,194,304 个元素的内核耗时中位数为 15.582 ms。只替换设备库中的实现后降到 0.797 ms。另有一个直接可见的错误，`exp2(128.0f)` 应返回正无穷，官方实现返回 0。\n\n常见输入进入 FP64 范围缩减、32 项查表和多项式路径，KL3 为此执行软件双精度运算。正溢出分支也返回了错误的常量。可在正常范围用 FP32 多项式和精确的二进制缩放，并单独处理正溢出。内建 `tl.exp2` 的底数问题已有官方 #1248，本例使用的是公开设备库入口。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/device/trigonometric.xpu#L1509)\n\n```mermaid\nflowchart TD\n    A[\"公开 FP32 exp2 的正常输入与正溢出输入\"] --> B[\"正常输入走软件 FP64，正溢出返回 0\"]\n    B --> C[\"SiLU 15.582 ms，溢出分类错误\"]\n    A --> D[\"正常区用 FP32 FMA，正溢出返回正无穷\"]\n    D --> E[\"SiLU 0.797 ms，分类错误降到 0\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U24-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_public_exp2.py\n```\n\n计时在同一进程、同一流交错执行 20 组，输入相同，只切换 cluster bitcode，20 组均加快。exp2 参考为同操作数 CPU FP64 计算后转回 FP32，NaN 与无穷按分类核对。附件中的 `test_silu_same_process.py` 可用两份独立构建的 bitcode 重放计时。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| SiLU 设备中位数，20 对 | 15.582 ms | 0.797 ms |\n| 相对同卡 eager SiLU 的最大绝对差 | 4.7684e-7 | 4.7684e-7 |\n| 589,848 个 exp2 输入的分类错误数 | 9,218 | 0 |\n| 有限值的最大 FP32 ULP 差 | 1 | 1 |\n\n计时前将 `FLAG_FILL_BASE_BC` 和 `FLAG_FILL_CANDIDATE_BC` 分别设为官方与候选 cluster bitcode 的路径，`FLAG_FILL_RESULT` 设为新的结果 JSON 路径。\n\n```bash\npython -m pytest -q test_silu_same_process.py\n```\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，SiLU 中位数 15.576 ms，589,848 项中分类错误 9,218 个。应用候选改动后，中位数 0.796 ms，20/20 对更快，分类错误归零。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Accelerate KL3 public FP32 exp2 and fix positive overflow",
+        "body": "The public FP32 `libdevice.exp2` implementation on KL3 returns zero on positive overflow and routes common inputs through software double precision. Reduce the input to an integer exponent and a small residual, use an FP32 polynomial with fused multiply-add, and keep the table near the range boundaries. Return positive infinity for inputs at or above 128.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. Classification mismatches fell from 9,218 to zero across 589,848 inputs. The maximum finite error was 1 ULP. For a 4,194,304-element SiLU kernel, the device median fell from 15.576 to 0.796 ms across 20 interleaved pairs with the same stream and inputs. This covers the public device function. Cluster `tl.exp2` lowering in #1248 uses another path.\n\nUnpack `U24-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_public_exp2.py\n```\n\nFor paired timing, set `FLAG_FILL_BASE_BC` and `FLAG_FILL_CANDIDATE_BC` to the two independently built cluster bitcodes. Set `FLAG_FILL_RESULT` to a new result JSON path.\n\n```bash\npython -m pytest -q test_silu_same_process.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "M139",
+    "group": "候选 PR",
+    "title": "标量 FP32 erf 性能与负零",
+    "before": "中位数 317.49 µs，负零变为正零",
+    "result": "中位数 271.00 µs，20/20 对更快，保留负零。",
+    "note": "需评审误差取舍。最大绝对误差 3.03×10⁻⁷ → 4.49×10⁻⁷。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/M139/issue.md",
+      "PR": "drafts/M139/pr.md",
+      "补丁": "drafts/M139/changes.patch",
+      "复现包": "drafts/M139/M139-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[KL3] 标量 FP32 erf 使用软件双精度除法，增加 GELU 等调用的开销",
+        "body": "**性能问题。** 单精度标量误差函数 `erf` 的倒数表达式用了未带 `f` 后缀的常量，编译器因而产生双精度除法。P800/KL3 会调用软件除法辅助函数。对 65,536 个相同输入，只把相关算术保持为 FP32 并保留带符号零后，设备耗时中位数从 324.75 µs 降到 278.61 µs。\n\n`erf` 用于 GELU 等计算。这里的输入和返回值都是 FP32，倒数表达式的双精度提升增加了设备执行成本。原近似式还会丢失负零的符号，可在计算前直接返回零输入。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/device/trigonometric.xpu#L1616)\n\n```mermaid\nflowchart TD\n    A[\"标量 FP32 erf 输入\"] --> B[\"倒数式中的常量把运算提升为 FP64\"]\n    B --> C[\"调用软件双精度除法\"]\n    A --> D[\"常量加 f 后缀，零输入直接返回\"]\n    D --> E[\"65,536 个输入从 324.75 降到 278.61 µs\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `M139-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_scalar_erf.py\n```\n\n同一内核、同一批操作数，在同一卡上交错运行 20 对，只替换 cluster bitcode，补丁在 20 对中都更快。边界测试遍历所有 FP16 位型提升到 FP32，并额外检查带符号零、无穷和 NaN。绝对误差门槛为 6e−7。计时重放入口为 `python replay_erf_pair.py BASE_BITCODE CANDIDATE_BITCODE result.json`。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 标量 erf 设备中位数，20 对 | 324.75 µs | 278.61 µs |\n| 相对 CPU FP64 的最大绝对差 | 3.0282e-7 | 4.4880e-7 |\n| 特殊值和带符号零回归 | 1 项失败 | 1 项通过 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，中位数 317.49 µs，负零变为正零。应用候选改动后，中位数 271.00 µs，20/20 对更快，保留负零。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Keep KL3 scalar erf in FP32 and preserve signed zero",
+        "body": "The scalar FP32 `erf` reciprocal uses double literals and incurs software FP64 division on KL3. Keep the arithmetic in FP32 and return zero inputs unchanged to preserve the sign bit.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. For 65,536 inputs the median fell from 317.49 to 271.00 µs across 20 paired trials. The maximum absolute error against CPU FP64 increased from 3.03e-7 to 4.49e-7, within the 6e-7 bound used by this test. Signed zero is preserved.\n\nUnpack `M139-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_scalar_erf.py\n```\n\nTo repeat paired timing, run `python replay_erf_pair.py BASE_BITCODE CANDIDATE_BITCODE result.json` with the two rebuilt libraries.\n"
+      }
+    }
+  },
+  {
+    "id": "U05",
+    "group": "候选 PR",
+    "title": "FP32 tanh 饱和与小输入",
+    "before": "普通及 TLE 的默认、标量路径均失败",
+    "result": "4/4 通过，每条路径覆盖 91,136 个 FP32 输入。",
+    "note": "先提。覆盖标量和向量的饱和、极小值及带符号零。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U05/issue.md",
+      "PR": "drafts/U05/pr.md",
+      "补丁": "drafts/U05/changes.patch",
+      "复现包": "drafts/U05/U05-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[KL3] FP32 tanh 在饱和区返回 NaN，零附近丢失符号或有效位",
+        "body": "**数值正确性缺陷。** FP32 `tanh` 在大幅值处应趋近 +1 或 −1，标量实现却可能返回 NaN。靠近零时，普通与 TLE 路径还会丢失输入的有效位或符号，包括把负零变成正零。\n\n标量公式计算指数商，饱和区可能出现无穷除以无穷。标量与向量公式在零附近有相近量相减的抵消。可为极小输入直接返回原位型，为饱和标量返回带符号的 1，并在向量的小输入区间使用奇多项式。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/device/trigonometric.xpu#L1211)\n\n```mermaid\nflowchart TD\n    A[\"饱和输入、负零与极小 FP32 输入\"] --> B[\"指数商溢出或相近量相减\"]\n    B --> C[\"NaN、零的符号错误或精度损失\"]\n    A --> D[\"分段处理饱和、极小值与小向量输入\"]\n    D --> E[\"四条路径的数值和逐位检查通过\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U05-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_kl3_tanh_saturation.py\n```\n\n普通与 TLE 各测试默认、强制标量两条路径，每条 91,136 个 FP32 输入。数值参考为 CPU FP64 tanh 转回 FP32，`rtol=2e-6、atol=1e-7`。每条路径另对 10,415 个极小结果逐位核对，对 28,648 个饱和结果精确核对，并检查 NaN 分类。补丁后上述错误计数均为 0。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 原严格回归，四条路径 | 1/4 通过 | 4/4 通过 |\n| 扩展回归，四条路径 | 0/4 通过 | 4/4 通过 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，普通及 TLE 的默认、标量路径均失败。应用候选改动后，4/4 通过，每条路径覆盖 91,136 个 FP32 输入。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Preserve KL3 FP32 tanh saturation, signed zeros and small inputs",
+        "body": "Scalar FP32 `tanh` can produce NaN at saturation. Near zero, both scalar and vector paths can lose precision or the sign of zero. Return the input for magnitudes up to 2⁻¹², return signed one for saturated scalar inputs and use a fifth-degree odd polynomial for small vector lanes up to 1/16.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. All four ordinary and TLE configurations passed with 91,136 inputs each. The test checks signed zeros and tiny inputs bitwise, saturated results exactly and NaNs by class.\n\nUnpack `U05-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_kl3_tanh_saturation.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "F17",
+    "group": "候选 PR",
+    "title": "普通 tl.exp2 底数错误",
+    "before": "exp2(3) 得 20.085537，0/2 通过",
+    "result": "结果为 8，块长 256、8192 均通过。",
+    "note": "沿用 #1248，只改底数。#1643 已在基线时改用兼容增量。",
+    "refs": {
+      "Issue #1248": "https://github.com/flagos-ai/FlagTree/issues/1248"
+    },
+    "links": {
+      "PR": "drafts/F17/pr.md",
+      "补丁": "drafts/F17/changes.patch",
+      "#1643 后": "variants/F17-after-1643.patch",
+      "复现包": "drafts/F17/F17-repro.zip"
+    },
+    "fields": {
+      "pr": {
+        "title": "[BACKEND] Preserve base-2 semantics for FP32 exp2 on the XPU cluster path",
+        "body": "The cluster path returns 20.085537 for `tl.math.exp2(3.0)` because it lowers the operation to a natural exponential. Rewrite FP32 tensor `math.exp2(x)` as `math.exp(x * ln(2))` in external elementwise legalization.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. The result is 8.0 at block sizes 256 and 8192. Both sizes compiled on the baseline. This addresses the numerical part of #1248. The historical `triton_xpu.unpack` failure needs separate verification. SDNN tables and the public device-library implementation are outside this change.\n\nUnpack `F17-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nTRITON_CACHE_DIR=\"$(mktemp -d)\" python reproduce.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "U12",
+    "group": "候选 PR",
+    "title": "SM86 兼容目标选择错误",
+    "before": "显式 SM86 误选 xpu86，LLVM 19 报错，原生 KL3 得 561",
+    "result": "两种入口均解析为 KL3，结果均为 561。",
+    "note": "只核对可见 KL3 设备的 SM86 兼容入口。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U12/issue.md",
+      "PR": "drafts/U12/pr.md",
+      "补丁": "drafts/U12/changes.patch",
+      "复现包": "drafts/U12/U12-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU] P800 上显式传入 SM86 兼容目标会选择不存在的 xpu86",
+        "body": "**兼容性错误。** 活动设备为 P800 时，调用方显式传入 `GPUTarget(\"cuda\", 86, 32)`，后端尝试编译到 `xpu86-baidu-none-gnu`，LLVM 报找不到目标。改用驱动报告的 KL3 目标，同一份求和内核可以得到 561。\n\nXPU 后端直接用传入的 arch 拼接 LLVM triple。这个调用来自 CUDA 兼容接口，活动驱动实际报告的是 `arch=3、warp_size=1`。应在已确认活动 XPU 为 KL3 时解析这个兼容别名。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/92f8c7574fafe47bc8ff49294183d5168e01de11/third_party/xpu/backend/compiler.py#L813)\n\n```mermaid\nflowchart TD\n    A[\"P800 上显式传 cuda / 86 / 32\"] --> B[\"把 arch=86 直接拼入编译目标\"]\n    B --> C[\"找不到 xpu86，编译失败\"]\n    A --> D[\"检查活动 XPU 驱动并解析为 KL3\"]\n    D --> E[\"显式目标和原生目标均得到 561\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U12-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython repro.py\n```\n\n两组都对 1 到 33 的整数求和，参考为 561。补丁后两个请求都解析到同一活动 KL3 设备。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 显式 SM86 兼容目标 | 找不到 xpu86 目标 | 得到 561 |\n| 驱动报告的原生 KL3 目标 | 得到 561 | 得到 561 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，显式 SM86 误选 xpu86，LLVM 19 报错，原生 KL3 得 561。应用候选改动后，两种入口均解析为 KL3，结果均为 561。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Resolve the SM86 compatibility target on an active KL3 XPU",
+        "body": "Passing `GPUTarget(\"cuda\", 86, 32)` on a P800 selects the nonexistent `xpu86` backend. Resolve this compatibility target to the active driver only when a device is visible and the driver reports XPU KL3 with warp size 1. Preserve offline target construction.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. The explicit and native targets both selected KL3 and returned 561. NVIDIA hardware was outside the test matrix.\n\nUnpack `U12-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython repro.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "U13",
+    "group": "候选 PR",
+    "title": "核内构造 BF16 描述符",
+    "before": "ConvertTritonXPUToLLVM 留下未转换的操作，复制无法执行",
+    "result": "15×128 目标区域逐项一致，区域外哨兵完好。",
+    "note": "先提。U14 依赖这里的核内描述符转换。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U13/issue.md",
+      "PR": "drafts/U13/pr.md",
+      "补丁": "drafts/U13/changes.patch",
+      "复现包": "drafts/U13/U13-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU] 核内构造描述符后，带行距的 BF16 DMA 复制无法编译",
+        "body": "**编译正确性缺陷。** 在内核中构造源、目标描述符，复制 15×128 个 BF16 元素。源行距为 144，目标行距为 160，复制从非零列偏移开始。官方版在 `ConvertTritonXPUToLLVM` 报 `failed to legalize operation tt.make_tensor_descriptor`，复制尚未执行。\n\n描述符构造缺少后端转换规则。本例的 DMA 使用方另外携带范围、行距和偏移，描述符本身可转换为类型匹配的全局内存基址。预期复制区逐位等于源切片，区外预填的 −17 保持完整。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/92f8c7574fafe47bc8ff49294183d5168e01de11/third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp#L192)\n\n```mermaid\nflowchart TD\n    A[\"合法的源与目标 BF16 描述符\"] --> B[\"转换遇到核内描述符构造\"]\n    B --> C[\"缺少转换规则，复制前中止\"]\n    A --> D[\"使用类型匹配的全局内存基址\"]\n    D --> E[\"15×128 复制逐位正确，区外哨兵完好\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U13-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython repro.py\n```\n\n仅应用描述符转换补丁并重建后端后，复制区域和全部区外哨兵均通过。验收覆盖这条带行距 DMA 消费路径。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 带行距的 15×128 BF16 复制 | 描述符转换失败 | 逐位一致 |\n| 复制区外哨兵 | 内核未发射 | 全部完好 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，ConvertTritonXPUToLLVM 留下未转换的操作，复制无法执行。应用候选改动后，15×128 目标区域逐项一致，区域外哨兵完好。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Lower in-kernel tensor descriptors for XPU TLE DMA",
+        "body": "A pitched BF16 copy fails during XPU-to-LLVM conversion when the kernel builds the descriptors. Lower `tt.make_tensor_descriptor` when its converted base pointer type matches the converted descriptor type. DMA already receives the extent, offsets and pitch separately.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. With source and destination pitches of 144 and 160, all 15 × 128 copied values matched, including the nonzero column offset. Guard regions were unchanged.\n\nUnpack `U13-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython repro.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "U14",
+    "group": "候选 PR",
+    "title": "TLE 的 BF16 全局指针读写",
+    "before": "两种形状只有全 DMA 路径通过，共 2/8",
+    "result": "8/8 通过，另有 11 项编译条件检查通过。",
+    "note": "基于 U13 的增量。独立补丁仍有历史混合输出反例，累计版另验。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U14/issue.md",
+      "PR": "drafts/U14/pr.md",
+      "增量": "drafts/U14/after-U13.patch",
+      "复现包": "drafts/U14/U14-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU TLE] BF16 Bias + GELU 使用普通全局指针时在类型转换阶段失败",
+        "body": "**编译正确性缺陷。** 同一份 64×1024 BF16 Bias + GELU 输入，把读取与写回各切换为普通全局指针或描述符 DMA。原版只通过两端都使用 DMA 的一组，另外三组在发射前报 `tt.load` 或 `tt.store` 的值类型与指针类型不匹配。\n\nTLE 在本地计算中把 BF16 寄存器提升为 FP32，普通全局读写仍要求 BF16 的内存边界。可在类型提升之前，将能证明连续、对齐的二维 BF16 tile 经描述符 DMA 放入私有本地内存，计算完成后再按 BF16 写回。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp)\n\n```mermaid\nflowchart TD\n    A[\"同一 BF16 Bias + GELU，四种读写组合\"] --> B[\"普通指针参与 BF16 寄存器提升\"]\n    B --> C[\"三组类型检查失败，仅双 DMA 可运行\"]\n    A --> D[\"连续对齐 tile 经私有内存和描述符 DMA\"]\n    D --> E[\"两种形状共 8/8 通过，哨兵完好\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U14-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_bf16_tle_global_boundary.py test_tle_bf16_staging_ir.py\n```\n\n原版在卡 5、补丁在卡 6。补丁覆盖 64×1024、32×512 两种形状和四种读写组合，参照 CPU 上同操作数的 GELU 计算后转 BF16，门槛为 `abs(actual-ref) <= 0.03 + 0.003*abs(ref)`，最大绝对差 0.03125。另有 11 项编译准入对照。实现依赖核内描述符的转换。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 原 64×1024 形状 | 1/4 通过 | 4/4 通过 |\n| 两种形状合计 | — | 8/8 通过 |\n| 超出 BF16 算子容差的元素数 | — | 0 / 327,680 |\n| 输入和输出哨兵 | — | 全部完好 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，两种形状只有全 DMA 路径通过，共 2/8。应用候选改动后，8/8 通过，另有 11 项编译条件检查通过。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Stage dense BF16 global tiles through descriptor DMA in TLE kernels",
+        "body": "BF16 Bias + GELU fails before launch when either boundary uses ordinary global pointers. Stage eligible unmasked, dense 2D tiles through private memory and descriptor DMA before register promotion. Check row origin, pitch, alignment and the private layout.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. This depends on the in-kernel tensor descriptor conversion. With that conversion in place, all eight boundary cases passed across two shapes, up from two. Eleven compiler checks also passed. The operator test covered 327,680 outputs at `atol=0.03` and `rtol=0.003`. Mixed-output TTIR beyond this reproducer requires separate validation.\n\nUnpack `U14-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_bf16_tle_global_boundary.py test_tle_bf16_staging_ir.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "U27a",
+    "group": "候选 PR",
+    "title": "三级流水的缓冲区地址空间",
+    "before": "6 种组合中仅每核 32 B、三级流水失败",
+    "result": "6/6 通过，每组 64 个行和均正确。",
+    "note": "按 FP32 的 32/64 B、1 到 3 级流水验证。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U27a/issue.md",
+      "PR": "drafts/U27a/pr.md",
+      "补丁": "drafts/U27a/changes.patch",
+      "复现包": "drafts/U27a/U27a-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[KL3] 每核 32 字节、三级流水的归约生成错误地址空间的指针",
+        "body": "**编译正确性缺陷。** 同一份 64×256 FP32 行归约，测试每核 32/64 字节与一、二、三级流水。只有每核 32 字节、三级流水失败，`packLLElements` 报 `expected !llvm.ptr<2> but got !llvm.ptr`。\n\n三级流水的轮转缓冲区位于共享地址空间 2，标量地址计算却硬编码默认地址空间 0。后续打包发现指针类型与缓冲区不一致。地址计算应继承当前缓冲区的 LLVM 指针类型。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/92f8c7574fafe47bc8ff49294183d5168e01de11/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp#L4859)\n\n```mermaid\nflowchart TD\n    A[\"每核 32 字节，三级流水\"] --> B[\"共享缓冲区地址计算生成默认空间指针\"]\n    B --> C[\"ptr<2> 与 ptr 不匹配，编译中止\"]\n    A --> D[\"继承当前缓冲区的指针类型\"]\n    D --> E[\"六组配置均编译并得到正确行和\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U27a-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython repro.py\n```\n\n补丁后六组均成功编译，各自的 64 个行和逐项等于参考值。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 每核 32 字节，三级流水 | 指针地址空间不匹配 | 64 行全部正确 |\n| 其余五组配置 | 全部正确 | 全部正确 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，6 种组合中仅每核 32 B、三级流水失败。应用候选改动后，6/6 通过，每组 64 个行和均正确。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Preserve the XPU pipeline buffer address space in GEP lowering",
+        "body": "A three-stage reduction with 32 bytes per core produces a scalar GEP in the wrong address space. Carry the active rotating buffer’s LLVM pointer type into the GEP so it retains address space 2.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. All six FP32 cases passed for 32 or 64 bytes per core and one to three pipeline stages. All 64 row sums matched in each case.\n\nUnpack `U27a-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython repro.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "M09",
+    "group": "候选 PR",
+    "title": "长内核名导致编译或发射失败",
+    "before": "入口名长度 12、228、287 中仅 12 成功",
+    "result": "3/3 编译并发射，每个内核 128 项全对。",
+    "note": "缩短长符号，保留原名。与 #1643 都修改 triton_xpu.cc，组合时先叠 #1643。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/M09/issue.md",
+      "PR": "drafts/M09/pr.md",
+      "补丁": "drafts/M09/changes.patch",
+      "复现包": "drafts/M09/M09-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU] 较长的内核入口名使汇编缓存和 ELF 转换报文件名过长",
+        "body": "**编译错误。** 把同一个 FP32 加一内核分别命名为 12、228、287 个 ASCII 字符。短名可以执行，228 字符的名字在 ELF 转换时报 `File name too long`，287 字符的名字更早在写汇编缓存时触发 `errno 36`。\n\n后端把内核符号直接用于缓存和转换工具的文件名，较长的合法 Python 名字超过文件系统单个文件名的限制。应在这些步骤之前缩短实际 LLVM 入口符号，并用摘要区分同前缀名称。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/92f8c7574fafe47bc8ff49294183d5168e01de11/third_party/xpu/backend/compiler.py#L843)\n\n```mermaid\nflowchart TD\n    A[\"同一个内核，入口名为 12 / 228 / 287 字符\"] --> B[\"直接用完整名字生成文件名\"]\n    B --> C[\"两个长名在不同编译阶段报错\"]\n    A --> D[\"入口改为可读前缀加 SHA-256 摘要\"]\n    D --> E[\"三种名字均可发射，输出全部正确\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `M09-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython repro.py\n```\n\n重建 Python 与原生后端后，三个名字都能编译和发射，每次 128 个输出全部正确。两个长符号缩到 128 字节，且仍可区分。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 12 字符入口名 | 128 个输出全部正确 | 128 个输出全部正确 |\n| 228 字符入口名 | ELF 转换报文件名过长 | 128 个输出全部正确 |\n| 287 字符入口名 | 写汇编缓存报 errno 36 | 128 个输出全部正确 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，入口名长度 12、228、287 中仅 12 成功。应用候选改动后，3/3 编译并发射，每个内核 128 项全对。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Bound XPU kernel entry names before ELF conversion",
+        "body": "Long XPU kernel names can exceed a filename limit while caching assembly or converting to ELF. Rename defined entries longer than 128 UTF-8 bytes before serialization. Keep a readable prefix and SHA-256 digest, and record the original name in metadata.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. Entry names of 12, 228 and 287 ASCII characters all compiled and launched. Only the shortest succeeded on the baseline. All 128 outputs per kernel matched.\n\nUnpack `M09-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython repro.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "U20",
+    "group": "候选 PR",
+    "title": "LayerNorm 教程高偏置失准",
+    "before": "单位仿射下 524,288 个输出中 191 个超差",
+    "result": "中心化后 0 个超差，随机仿射前后均为 0。",
+    "note": "仅教程前向，反向和厂商原生 LayerNorm 单列。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U20/issue.md",
+      "PR": "drafts/U20/pr.md",
+      "补丁": "drafts/U20/changes.patch",
+      "复现包": "drafts/U20/U20-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[Tutorial] FP32 LayerNorm 对高偏置输入的前向结果超差",
+        "body": "**精度问题。** 官方教程对 512×1024 的 FP32 输入做 LayerNorm，每行带约 1000 的公共偏置，`eps=0.001`。单位缩放、零偏置时，对照同输入的 CPU FP64 结果，524,288 个输出中有 191 个超过 `atol=rtol=3e-4`。\n\n直接对高偏置的行求和会损失影响均值的小量，随后相减与归一化放大偏差。先减去该行首元素，在相对坐标中求均值、方差与归一化值，写均值时再加回原点，可减少这类抵消误差。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/92f8c7574fafe47bc8ff49294183d5168e01de11/python/tutorials/05-layer-norm.py#L73)\n\n```mermaid\nflowchart TD\n    A[\"每行约 1000 的公共偏置与小波动\"] --> B[\"直接累计原始值，再减均值\"]\n    B --> C[\"191 个前向输出超过容差\"]\n    A --> D[\"先减行首元素，再在相对坐标计算\"]\n    D --> E[\"相同输入零超差，随机仿射对照也通过\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。先将 `FLAGTREE_SRC` 设为要验证的官方或补丁源码目录。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U20-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython extract_forward.py \"$FLAGTREE_SRC/python/tutorials/05-layer-norm.py\" --out tutorial.py\npython repro.py\n```\n\n两次运行使用同一实际输入和仿射参数，只替换教程前向公式。验收范围为教程前向算子。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 单位仿射参数的超差数 | 191 / 524,288 | 0 / 524,288 |\n| 随机仿射参数的超差数 | 0 | 0 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，单位仿射下 524,288 个输出中 191 个超差。应用候选改动后，中心化后 0 个超差，随机仿射前后均为 0。\n"
+      },
+      "pr": {
+        "title": "[LANGUAGE] Center FP32 rows in the LayerNorm forward tutorial",
+        "body": "The LayerNorm forward tutorial loses precision when each row has a large common offset. Subtract the first value of the row before computing its mean and variance. Normalize in centered coordinates and restore the origin when saving the mean.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. In the 512 × 1024 FP32 case with identity affine parameters, 191 of 524,288 values exceeded tolerance against CPU FP64 on the baseline and zero did after centering. The random affine control passed on both. Validation covered the tutorial forward pass only.\n\nUnpack `U20-repro.zip` in a clean directory with the build under test installed.\n\nSet `FLAGTREE_SRC` to the source checkout under test.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython extract_forward.py \"$FLAGTREE_SRC/python/tutorials/05-layer-norm.py\" --out tutorial.py\npython repro.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "U26e",
+    "group": "候选 PR",
+    "title": "普通与 TLE 逐列归约",
+    "before": "8×1024 原例布局形状冲突，普通回归仅 6/48 通过",
+    "result": "131,072 个列和全对，无输入或哨兵变化。普通 48/48、TLE 90/90、缓存检查 6/6。",
+    "note": "包含 U26f、U26g，合计 144 项。嵌套 Welford 另查。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U26e/issue.md",
+      "PR": "drafts/U26e/pr.md",
+      "补丁": "drafts/U26e/changes.patch",
+      "复现包": "drafts/U26e/U26e-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU] 普通 8×1024 沿轴 0 归约被缩成 128 列，导致编译失败",
+        "body": "**编译正确性缺陷。** 在 P800 上运行普通 Triton `tl.sum(x, axis=0)`，8×1024 输入应得到 1024 个列和。输入中间代码通过验证，进入 `UnrollControl` 后，输出被缩成 128 列，下一步却仍要求 1024 列，报 `convert_layout` 输入与结果形状不一致。\n\n外层循环每次处理一行并保留所有输出列。核内展开又把这一行按 128 列切成八块，将同一位置的值合并。列 0 和列 128 本应各自累计八行，却被放进同一槽。只有被切分的维度也是归约轴时才允许这种合并。TLE 逐列归约还需要暂存对齐、DMA 布局和索引归属一致。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp#L3325)\n\n```mermaid\nflowchart TD\n    A[\"普通输入 8 行 × 1024 列，沿轴 0 求和\"] --> B[\"把八个独立列块合到相同槽\"]\n    B --> C[\"只剩 128 列，后续要求 1024 列\"]\n    A --> D[\"归约轴判断后保留完整输出列\"]\n    D --> E[\"1024 列分别累计，编译与数值检查通过\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U26e-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_plain_kl3_column_reduction.py test_reduce_scratch_allocation.py test_tle_axis_reduction.py\n```\n\n原例有 128 个程序块，合计 1,048,576 个输入、131,072 个列和。卡 4、6 载入同一机码和输入，全部列和都与 CPU FP64、同卡 eager FP32 完全一致，输入和输出哨兵完整。六项主机检查、48 项普通归约与 90 项 TLE 回归在卡 6 冷缓存通过。复现包保留独立 pass 输入和重放脚本。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 普通 FP32 8×1024 逐列归约 | 编译失败 | 131,072 个列和完全一致 |\n| 普通归约数值用例 | 6/48 通过 | 48/48 通过 |\n| TLE 归约数值用例 | 21/90 通过 | 90/90 通过 |\n| 卡 6 冷缓存完整回归 | — | 144 项通过，50.48 秒 |\n\n卡 7 的后续探测停在三元素 eager 加法后的首次同步，归约内核尚未发射。卡 4、6 用固定机码和输入通过，卡 6 完成冷缓存回归。设备侧等待的具体原因仍待确认，逐步回执收在附件的 `ordinary-axis0/card-comparison/`。\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，8×1024 原例布局形状冲突，普通回归仅 6/48 通过。应用候选改动后，131,072 个列和全对，无输入或哨兵变化。普通 48/48、TLE 90/90、缓存检查 6/6。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Preserve output columns in ordinary and TLE KL3 reductions",
+        "body": "An 8 × 1024 axis-zero reduction shrinks 1,024 independent output columns to 128 slots and fails verification. Fold slices only on the reduction axis. Size the per-core scratch space to the packed values and keep index and DMA ownership consistent for TLE reductions.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. All 131,072 column sums matched with guards intact. The ordinary cases improved from 6/48 to 48/48. All 90 TLE cases and six scratch checks passed, for 144 total. Nested Welford control flow remains outside the tested scope.\n\nUnpack `U26e-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_plain_kl3_column_reduction.py test_reduce_scratch_allocation.py test_tle_axis_reduction.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "U26b",
+    "group": "候选 PR",
+    "title": "本地内存逐元素掩码读取",
+    "before": "掩码与指针类型不匹配，13 项全失败，原例 4/8 编译失败",
+    "result": "13/13 通过，其中原例 8 种组合均为 0 错行。",
+    "note": "私有本地内存的掩码读取。全局到本地的谓词搬运另看 #1720。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U26b/issue.md",
+      "PR": "drafts/U26b/pr.md",
+      "补丁": "drafts/U26b/changes.patch",
+      "复现包": "drafts/U26b/U26b-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU] 私有本地内存的掩码读取丢失布局与逐元素选择语义",
+        "body": "**编译与数值正确性缺陷。** 对私有本地内存调用 `tl.load(ptr, mask, other)`，无效位置应返回 `other`。官方版给指针和结果改了布局，却保留掩码与回填值的旧布局，原始八组行归约中四组报 `mask type matches ptr type` 检查失败。\n\n把掩码和回填值的布局一起修正后，仍需处理忽略掩码的向量读取与广播融合。逐元素选择应一直保留到实际读内存的分支。交错掩码、全假掩码和非零回填可检出这个覆盖缺口。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/lib/Analysis/VectorizabilityAnalysis.cpp)\n\n```mermaid\nflowchart TD\n    A[\"私有 LM 的指针、mask 和 other\"] --> B[\"指针改布局，mask / other 仍用旧布局\"]\n    B --> C[\"类型检查失败\"]\n    A --> D[\"同步布局并保留逐元素条件读取\"]\n    D --> E[\"无效位置返回 other，12 项掩码检查通过\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U26b-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_masked_local_load.py test_archived_row_sum.py\n```\n\n12 个逐元素用例覆盖 FP16/BF16、全真、全假、部分列、交错列、行列组合掩码和非零回填。所有地址都在已分配的 64×128 tile 内，逐项检查输出和首尾保护行。八组原例保留预清零写法。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| 原例八种行归约配置 | 4 种编译失败 | 8 种均零错行 |\n| 逐元素掩码与回填 | — | 12/12 通过 |\n| 合计 pytest 回归 | — | 13 项通过 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，掩码与指针类型不匹配，13 项全失败，原例 4/8 编译失败。应用候选改动后，13/13 通过，其中原例 8 种组合均为 0 错行。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Preserve masks and fallback values on private-LM loads",
+        "body": "A private local-memory load can change pointer layout without converting its mask and fallback. This can fail verification or select the wrong value. Propagate the layout to both operands and exclude predicated reads from unguarded vector and broadcast fusions.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. All 13 tests passed, including eight configurations of the original row reduction with zero wrong rows. The change targets private local-memory consumers. Predicate handling on global-to-local DMA is tracked separately in #1720.\n\nUnpack `U26b-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython -m pytest -q test_masked_local_load.py test_archived_row_sum.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "U26c",
+    "group": "候选 PR",
+    "title": "短 DMA 的尾部填充",
+    "before": "600×40,999 的 FP16、BF16 各错 600 行，回归 7/29",
+    "result": "两种精度均为 0 错行，29/29 通过。",
+    "note": "主机描述符的零和 NaN 尾部填充。大形状单列。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U26c/issue.md",
+      "PR": "drafts/U26c/pr.md",
+      "补丁": "drafts/U26c/changes.patch",
+      "复现包": "drafts/U26c/U26c-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU DMA] 行尾短拷贝留下旧数据，FP16/BF16 行和错误",
+        "body": "**数值正确性缺陷。** 600×40,999 的 FP16 或 BF16 输入逐行求和，首行正确值为 122,994，官方版得到 125,949，两种 dtype 各有 600 行错误。行尾不足一块时，描述符 DMA 只写有效前缀，复用的本地内存尾部还保留上一块的数据，这些值也被计入行和。\n\n最后一块按 1024 列计算，只有 39 个有效元素。描述符指定零填充或 NaN 填充时，其余位置都应写入指定值。当前拷贝只夹紧传输长度，主机描述符降成基址时还丢失了 NaN 填充模式。修复需要传递填充模式，并在短 DMA 完成后填满未覆盖部分。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp#L4622)\n\n```mermaid\nflowchart TD\n    A[\"行尾只剩 39 个元素，复制到 1024 列 tile\"] --> B[\"DMA 只覆盖前缀，本地内存尾部仍是旧值\"]\n    B --> C[\"首行求和 125,949，正确值 122,994\"]\n    A --> D[\"等待短 DMA 完成，再填充剩余位置\"]\n    D --> E[\"FP16 与 BF16 的 600 行全部正确\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U26c-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython large.py result-fp16.json float16\npython large.py result-bf16.json bfloat16\npython -m pytest -q test_xpu_descriptor_lm_padding.py\n```\n\n卡 4 使用原版和单补丁版独立重放上述大形状，输入逐字节相同。29 项填充检查覆盖 FP16、BF16、FP32、INT32，浮点零/NaN 填充，外层尾块和同步、显式等待的异步拷贝。证据包含两份构建指纹。\n\n| 检查项 | 官方版 | 补丁版 |\n|---|---|---|\n| FP16 错行数 / 600 | 600 | 0 |\n| BF16 错行数 / 600 | 600 | 0 |\n| 首行和，正确值 122,994 | 125,949 | 122,994 |\n| 完整、部分与空 tile 填充 | 7/29 通过 | 29/29 通过 |\n| 输出哨兵错误数 | 0 | 0 |\n\n12 月 12 日在 [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) 的独立复测中，600×40,999 的 FP16、BF16 各错 600 行，回归 7/29。应用候选改动后，两种精度均为 0 错行，29/29 通过。\n"
+      },
+      "pr": {
+        "title": "[BACKEND] Honor descriptor padding for short cluster GM-to-LM copies",
+        "body": "A short descriptor copy leaves stale data in the tail of local memory. Record the full segment length and valid prefix, drain the short transfer, then fill the remaining positions according to the descriptor’s zero or NaN padding mode. Full segments skip the extra stores.\n\n## P800 validation\n\nTested on KL3 with the XPU Release build at [c85deb785](https://github.com/flagos-ai/FlagTree/commit/c85deb785b2b99c656c77767390b72cd5871b875) and the corresponding patch. The 600 × 40,999 row-sum case went from 600 incorrect rows to zero in both FP16 and BF16. The separate padding suite improved from 7/29 to 29/29. This covers host descriptors and cluster transfers to private local memory.\n\nUnpack `U26c-repro.zip` in a clean directory with the build under test installed.\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython large.py result-fp16.json float16\npython large.py result-bf16.json bfloat16\npython -m pytest -q test_xpu_descriptor_lm_padding.py\n```\n"
+      }
+    }
+  },
+  {
+    "id": "U06",
+    "group": "仅 Issue",
+    "title": "多行仿射 LayerNorm 错值",
+    "before": "",
+    "result": "原始 SDNN 最大差 11.80043，独立诊断修正后 1.91×10⁻⁶。",
+    "note": "仅报问题。后续累计构建通过仿射回归，独立补丁尚未覆盖全部变体。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U06/issue.md",
+      "复现包": "drafts/U06/U06-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU SDNN] 相同输入的多行仿射 LayerNorm 与 eager FP32 严重偏离",
+        "body": "**数值正确性问题。** 相同 FP32 输入、权重和偏置，在 P800 上运行多行仿射 LayerNorm。SDNN 路径与同卡 eager FP32 的最大绝对差为 11.80043，cluster 路径为 1.90735×10⁻⁶。\n\n只切换后端即可重现差异。后续对齐中间操作数时发现，归约输出和逐行运算使用的行距不同。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/backend/compiler.py)\n\n```mermaid\nflowchart TD\n    A[\"同一组输入和仿射参数\"] --> B[\"SDNN 执行路径\"]\n    B --> C[\"对照 eager FP32 最大差 11.80043\"]\n    A --> D[\"cluster 执行路径\"]\n    D --> E[\"最大差 1.90735e-6\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U06-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython reproduce.py\n```\n\n两列分别为 SDNN 与 cluster。附件同时运行两条后端并保存结果。\n\n| 指标 | SDNN | Cluster |\n|---|---|---|\n| 对照同卡 eager FP32 的最大绝对差 | 11.80043 | 1.90735e-6 |\n\n## 后续定位\n\n相同输入的后续对照表明，归约结果按行紧密存放，部分消费者却按每行 32 个 FP32 值访问。调整布局并逐行取分母后，原例最大绝对差降至 1.91×10⁻⁶。独立修正对单行和乘倒数变体仍有限制。随后本地累计构建通过了 36 组原式与变体以及 34 组宽度检查。含 BF16 源平方的四组结果仍与先升精度再平方有差异。\n"
+      }
+    }
+  },
+  {
+    "id": "U08a",
+    "group": "仅 Issue",
+    "title": "在线 Softmax 地址布局",
+    "before": "",
+    "result": "原始 IR 在 tt.addptr 失败。追踪行索引后 4、8、16 行对照通过。",
+    "note": "需跟踪行索引传播。单补布局转换仍改写保护位。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U08a/issue.md",
+      "复现包": "drafts/U08a/U08a-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU CoreTiling] 在线 Softmax 累计分母后，地址计算的布局验证失败",
+        "body": "**编译正确性缺陷。** 对 512×1024 输入按 8×128 的块计算在线 Softmax 分母，重放同一份输入中间代码，`CoreTiling` 首先在 `tt.addptr` 报 `requires the same encoding for all operands`，编译无法继续。\n\n循环状态参与地址计算时，操作数的布局没有一致传播。把每行状态保留为二维可以绕过这个触发点，512 个分母全部在容差内。编译器修复还需要覆盖原写法中参与地址计算的全部操作数。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp)\n\n```mermaid\nflowchart TD\n    A[\"同一份在线 Softmax 中间代码\"] --> B[\"一维循环状态进入 CoreTiling\"]\n    B --> C[\"tt.addptr 操作数布局不同\"]\n    A --> D[\"调用方把每行状态保留为二维\"]\n    D --> E[\"512 个行分母通过数值核对\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U08a-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython reproduce.py\n```\n\n两列分别为原循环状态与二维状态绕行。附件内 `core.mlir` 和 `mlir_witness.py` 可重放首个错误。二维写法的通过结果可用于定位布局传播。\n\n| 用例 | 原写法 | 二维状态绕行 |\n|---|---|---|\n| 同一份输入中间代码 | tt.addptr 布局不一致 | 512 个分母零超差 |\n\n## 后续定位\n\n后续本地对照从输出指针追踪行索引，原始 IR 通过 CoreTiling，重建内核在 4、8、16 行分块下输出正确、保护位完整。只在 `tt.addptr` 前补布局转换仍会在 16 行时写错 345 项并改写 3 个保护位。\n"
+      }
+    }
+  },
+  {
+    "id": "U29c",
+    "group": "仅 Issue",
+    "title": "SDNN 归一化链接及错值",
+    "before": "",
+    "result": "原式缺 math_rsqrt。修库并改行缓冲后 0/524,288 超差。",
+    "note": "缺库和行广播分别验证。换库后原式仍有 456,257 项超差。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U29c/issue.md",
+      "复现包": "drafts/U29c/U29c-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[XPU SDNN] 归一化内核无法链接 math_rsqrt，替换表达式后仍有错值",
+        "body": "**链接与数值问题。** 归一化内核在 SDNN 路径调用倒数平方根，链接器找不到 `xpu::math_rsqrt(float AS2*, float AS2*, int, int, int)`，内核无法发射。只把表达式换成 `1/sqrt` 可以链接，但仍有 456,251 个输出超过容差。\n\n同输入的 cluster 原式零超差。应同时检查链接到的设备库、行缓冲布局与逐行广播。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/backend/compiler.py)\n\n```mermaid\nflowchart TD\n    A[\"同输入的归一化内核\"] --> B[\"SDNN 原式调用 math_rsqrt\"]\n    B --> C[\"链接缺符号，无法发射\"]\n    A --> D[\"SDNN 改为 1/sqrt\"]\n    D --> E[\"能链接，但 456,251 项超差\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U29c-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython reproduce.py\n```\n\n此表第二、三列分别为编译结果和数值结果。三条路径使用相同输入，复现脚本同时记录链接错误与逐项误差。\n\n| 路径 | 编译结果 | 数值结果 |\n|---|---|---|\n| SDNN 倒数平方根原式 | 缺少 math_rsqrt 符号 | — |\n| SDNN 改写为 1/sqrt | 链接成功 | 456,251 项超差 |\n| Cluster 倒数平方根原式 | 链接成功 | 零超差 |\n\n## 后续定位\n\n后续对照发现构建选中了上级目录的库。更换库后原式能链接，但仍有 456,257 项超差。按紧密行缓冲执行标量操作后，原式超差降到 0/524,288。此处统计的是换库后的原式，表中 456,251 来自改写为 `1/sqrt` 的另一条路径。\n"
+      }
+    }
+  },
+  {
+    "id": "U19",
+    "group": "仅 Issue",
+    "title": "独立 FP32 sigmoid 耗时",
+    "before": "",
+    "result": "419 万元素的含 JIT 调用中位数 91.21 → 65.49 µs。",
+    "note": "性能议题。含 JIT 优化后 65.49 µs，同轮 eager 60.15 µs。",
+    "refs": {},
+    "links": {
+      "Issue": "drafts/U19/issue.md",
+      "复现包": "drafts/U19/U19-repro.zip"
+    },
+    "fields": {
+      "issue": {
+        "title": "[KL3] 419 万元素的独立 FP32 sigmoid 比同卡 Torch eager 慢",
+        "body": "**性能需求。** 对 2048×2048 个 FP32 元素计算 sigmoid，编译内核与同卡 Torch eager 的输出完全一致。预热后交错执行 16 组，设备中位数分别为 112.05 µs 和 74.93 µs。希望缩小这类独立激活内核与 eager 的耗时差距。\n\n本例每块处理 8192 个元素，禁用 SDNN。中间代码已识别向量 sigmoid，LLVM 中仍可见逐元素的指数与除法。整条路径的耗时差已经复现，各条指令的独立成本仍需分开测量。 [官方实现](https://github.com/flagos-ai/FlagTree/blob/92f8c7574fafe47bc8ff49294183d5168e01de11/third_party/xpu/device/trigonometric.xpu#L1267)\n\n```mermaid\nflowchart TD\n    A[\"419 万个相同 FP32 输入\"] --> B[\"Triton，每块 8192 个元素\"]\n    B --> C[\"设备中位数 112.05 µs\"]\n    A --> D[\"Torch eager，同卡同输入\"]\n    D --> E[\"设备中位数 74.93 µs\"]\n```\n\n## 在 P800 上复现（12 月 10 日）\n\n12 月 10 日复测使用 P800/KL3、Python 3.10、PyTorch 2.9.0+cu129 和 FlagTree XPU Release 构建，主机 LLVM 22.1.8、设备工具链 XTDK LLVM 19。选择空闲卡，在附件解压目录用空缓存运行。[官方基线 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1) · 复现附件 `U19-repro.zip`\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\nXPU_EVENT_KL3_ENABLE=1 python repro.py\n```\n\n两列分别为 Triton 和 Torch eager。计时使用设备事件，相同输入，两条路径的执行顺序交替。\n\n| 指标 | Triton | Torch eager |\n|---|---|---|\n| 16 组设备计时的中位数 | 112.05 µs | 74.93 µs |\n| 两路输出的最大绝对差 | 0 | 0 |\n\n## 后续定位\n\n另一次含 JIT 的配对试验中，连续 FP32 路径采用双缓冲后，单次调用中位数从 91.21 降至 65.49 µs，同轮 eager 为 60.15 µs。该组使用另一种调用和同步方式，需在同一组内比较。\n"
+      }
+    }
+  },
+  {
+    "id": "U16",
+    "group": "跟帖",
+    "title": "XPU DSA 的 local_ptr 导出",
+    "before": "",
+    "result": "已测构建的 DSA 命名空间缺少 local_ptr。",
+    "note": "在 #1111 补 XPU DSA 接口范围。",
+    "refs": {
+      "Issue #1111": "https://github.com/flagos-ai/FlagTree/issues/1111"
+    },
+    "links": {
+      "跟帖": "drafts/U16/comment.md",
+      "复现包": "drafts/U16/U16-repro.zip"
+    },
+    "fields": {
+      "comment": {
+        "title": "XPU DSA export check on P800 · #1111",
+        "body": "Following the backend distinction in [the earlier clarification](https://github.com/flagos-ai/FlagTree/issues/1111#issuecomment-5565972724), the XPU-specific DSA namespace also lacked `local_ptr` on the November 29 P800 build. The December 10 XPU source exports additional math functions, but still provides no `local_ptr` attribute. [Historical revision](https://github.com/flagos-ai/FlagTree/commit/92f8c7574fafe47bc8ff49294183d5168e01de11) · [XPU exports on main](https://github.com/flagos-ai/FlagTree/blob/62a0f6c04a956e8a34265c917e42db5358288aa1/third_party/xpu/python/triton/experimental/tle/language/dsa/__init__.py#L13)\n\n```mermaid\nflowchart TD\n    A[\"Inspect the XPU-specific DSA namespace\"]\n    B[\"Historical P800 check returned False\"]\n    C[\"The December 10 build omits local_ptr\"]\n    D[\"Document backend support and clarify indexing and read/write semantics.\"]\n    A --> B --> C\n    C -.-> D\n```\n\n```python\nfrom triton.experimental.tle.language import dsa\nprint(dsa.__all__)\nprint(hasattr(dsa, \"local_ptr\"))\n```\n\nCould the documentation specify which backends support indexed pointer views into a DSA allocation? Indexing and read/write semantics on XPU DSA buffers would need separate device validation.\n\n## December 10 verification on official main\n\nOn this P800 build the XPU-specific DSA namespace imports and still has no local_ptr attribute. [FlagTree 62a0f6c04](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1)\n"
+      }
+    }
+  },
+  {
+    "id": "U09",
+    "group": "跟帖",
+    "title": "条件分支布局",
+    "before": "",
+    "result": "3 份原始与 3 份交换分支 TTIR，6/6 通过。",
+    "note": "在已合并的 #1797 补完整网格复测，不重开 PR。",
+    "refs": {
+      "PR #1797": "https://github.com/flagos-ai/FlagTree/pull/1797"
+    },
+    "links": {
+      "跟帖": "drafts/U09/comment.md",
+      "复现包": "drafts/U09/U09-repro.zip"
+    },
+    "fields": {
+      "comment": {
+        "title": "Six sliced scf.if regression inputs for the merged fix · #1797",
+        "body": "We reran all three original Add + LayerNorm TTIR cases and their branch-swapped equivalents on [the December 10 baseline containing #1797](https://github.com/flagos-ai/FlagTree/commit/62a0f6c04a956e8a34265c917e42db5358288aa1). All six compiled through IR verification to ELF and XPUBIN. Each full 2048×2048 output was checked on P800 against same-input P800 eager FP32 and CPU FP32 LayerNorm. All 25,165,824 values passed both elementwise comparisons (`atol=rtol=0.0003`). Maximum absolute differences were 2.38e-06 and 2.86e-06, respectively. All trailing guards remained intact.\n\n```mermaid\nflowchart LR\n    A[\"Three original TTIR inputs\"] --> B[\"Add three branch-swapped controls\"]\n    B --> C[\"Compile six modules on official main\"]\n    C --> D[\"Check all 4,194,304 outputs and the guard in every run\"]\n```\n\nIn a KL3 environment, unpack `U09-repro.zip` and run `python -m pytest -q test_branches_full_grid.py`. The archive includes the frozen TTIR, the compilation replay and the device test.\n"
+      }
+    }
+  },
+  {
+    "id": "M124",
+    "group": "暂缓",
+    "title": "多行 Softmax 标量写回",
+    "before": "",
+    "result": "3 份输入 × 3 条编译路径通过地址范围检查，三精度编译 6/6。",
+    "note": "新镜像待设备复核。与 #1643 的读写步幅修改有冲突，暂留独立补丁。",
+    "refs": {},
+    "links": {
+      "问题底稿": "hold/M124/issue.md",
+      "修订底稿": "hold/M124/pr.md",
+      "待复核补丁": "hold/M124/review.patch"
+    },
+    "fields": {}
+  },
+  {
+    "id": "M128",
+    "group": "暂缓",
+    "title": "掩码跨列读取与 U26d",
+    "before": "",
+    "result": "固定 M124 的旧版组合基础用例 42/42。jointC 的 5 组设备任务均待核。",
+    "note": "与 #1720、#1954 的谓词搬运重叠。旧版扩展 27 项失败，先核对本地步幅与填充值。",
+    "refs": {
+      "PR #1720": "https://github.com/flagos-ai/FlagTree/pull/1720",
+      "PR #1954": "https://github.com/flagos-ai/FlagTree/pull/1954"
+    },
+    "links": {
+      "问题底稿": "hold/M128/issue.md",
+      "修订底稿": "hold/M128/pr.md",
+      "差异说明": "hold/M128/comment.md",
+      "待复核补丁": "hold/M128/review.patch"
+    },
+    "fields": {}
+  },
+  {
+    "id": "D05",
+    "group": "暂缓",
+    "title": "窄块额外写入",
+    "before": "",
+    "result": "8×8 块多写 192 → 0，窄块 1/4 → 4/4。与 #1954 单独对照。",
+    "note": "独立跟踪窄块多写。未复现 #1962 的编译错误，不能据此关闭原帖。",
+    "refs": {
+      "Issue #1962": "https://github.com/flagos-ai/FlagTree/issues/1962",
+      "PR #1954": "https://github.com/flagos-ai/FlagTree/pull/1954"
+    },
+    "links": {
+      "问题底稿": "hold/D05/issue.md",
+      "修订底稿": "hold/D05/pr.md",
+      "待复核补丁": "hold/D05/review.patch"
+    },
+    "fields": {}
+  },
+  {
+    "id": "F20",
+    "group": "不新提",
+    "title": "资源耗尽误报",
+    "before": "",
+    "result": "4 份 TTIR 无误报，3 份通过，1 份按预期拒绝。",
+    "note": "#1709 已合并。原始混合输出应保留真实类型错误。",
+    "refs": {
+      "PR #1709": "https://github.com/flagos-ai/FlagTree/pull/1709"
+    },
+    "links": {},
+    "fields": {}
+  },
+  {
+    "id": "N04",
+    "group": "不新提",
+    "title": "LLVM 19 链接器打包",
+    "before": "",
+    "result": "4 组 wheel 收集实验均找到链接器。",
+    "note": "两类收集时序都包含 LLVM 19 链接器，维持撤回。",
+    "refs": {},
+    "links": {},
+    "fields": {}
+  },
+  {
+    "id": "M58",
+    "group": "不新提",
+    "title": "不对齐周期掩码 DMA",
+    "before": "",
+    "result": "官方路径生成 8,728 字节设备程序。",
+    "note": "当前移植仅有编译记录，缺同版隔离计时。",
+    "refs": {},
+    "links": {},
+    "fields": {}
+  }
+]

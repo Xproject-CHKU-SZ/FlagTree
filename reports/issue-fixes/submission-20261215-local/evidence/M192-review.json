@@ -1,0 +1,112 @@
+{
+  "id": "M192",
+  "title": "FP16 标量 tanh 触发地址未对齐",
+  "original_title": "KL3 原生 FP16 tanh 标量入口报 716 未对齐地址",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "XPU 半精度 libdevice.tanh",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M174、M192、M193 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M174",
+  "assessment": "新补",
+  "selected": "M192",
+  "issue": "drafts/M192/issue.md",
+  "pr_group": "M174",
+  "status": "FlagTree 的 KL3 半精度路径已修复，底层 htanh 原入口未替换",
+  "fix": "显式扩为 FP32，调用修正后的 tanhf，再在算子边界回转。",
+  "observation": "P68、N68 各 32/32 通过。底层 SDK 的 htanh 入口仍未替换。",
+  "files": [
+    "third_party/xpu/language/xpu/libdevice.py",
+    "third_party/xpu/device/trigonometric.xpu",
+    "third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py"
+  ],
+  "related": [
+    "U05",
+    "M174"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "原始位型、非有限值及双库实卡回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-math68.json"
+    },
+    {
+      "label": "155 份实发设备代码和反汇编",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-isa68.json"
+    },
+    {
+      "label": "向量半精度入口的原始和修订 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-hvtanh68.json"
+    },
+    {
+      "label": "源码、编译参数及位码清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p68n68.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 11,
+  "unavailable": [],
+  "pr": "drafts/M174/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　KL3 原生 htanh 的隐式转换路径触发设备错误 716（libdevice.py）。\n\n**后果**　半精度 tanh 调用失败。\n\n**处理**　显式扩为 FP32，调用修正后的 tanhf，再在算子边界回转。\n\n**验证**　P68、N68 各 32/32 通过。底层 SDK 的 htanh 入口仍未替换。\n\nM174、M192、M193 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "FP16、128 元素、关闭向量化。P65、只补饱和区的 P66 与 N63 的第 9 项都在 htanh 路径报 716，前三精度的后续项当次没有执行。实发机器码含 FP16 到 FP32 向量转换、本地临时区和按 4 加 8 的倍数偏移的 store.d。没有硬件异常 PC，未将单条指令认定为唯一原因。",
+  "original_evidence": "P67 和 N67 的 32 项基本对照已恢复，极小输入仍错误。P68、N68 每版 32/32，FP16 与 BF16 各 65536 个位型，两种向量化设置全部通过。极小输入检查原位，饱和区符号与非有限分类单列。",
+  "latest_notes": [
+    "2026-12-15 跨精度复测，双曲正切与低精度写回，M192。P800 KL3，官方 6380a8882 加 P68 与工作区 N68。绕开 htanh 的隐式半精度转换，FP16 与 BF16 显式扩为 FP32，调用修订后的 tanhf，在当前算子结果处回转一次。原始 FP16 入口不再发射。P67 和 N67 的 32 项基本对照已恢复，极小输入仍错误。P68、N68 每版 32/32，FP16 与 BF16 各 65536 个位型，两种向量化设置全部通过。极小输入检查原位，饱和区符号与非有限分类单列。"
+  ],
+  "source_refs": [
+    {
+      "label": "原始位型、非有限值及双库实卡回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-math68.json"
+    },
+    {
+      "label": "155 份实发设备代码和反汇编",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-isa68.json"
+    },
+    {
+      "label": "向量半精度入口的原始和修订 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-hvtanh68.json"
+    },
+    {
+      "label": "原 FP16 标量错误机器码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-156/variant-p65/tanhsat/sat-9.s"
+    },
+    {
+      "label": "修订后同条件机器码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-162/variant-p68/tanhsat/sat-9.s"
+    },
+    {
+      "label": "官方 P65 后的数学库修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-to-p68.patch"
+    },
+    {
+      "label": "工作区数学库修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n68.patch"
+    },
+    {
+      "label": "源码、编译参数及位码清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p68n68.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/language/xpu/libdevice.py",
+      "path": "third_party/xpu/language/xpu/libdevice.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/device/trigonometric.xpu",
+      "path": "third_party/xpu/device/trigonometric.xpu"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py",
+      "path": "third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py"
+    }
+  ]
+}

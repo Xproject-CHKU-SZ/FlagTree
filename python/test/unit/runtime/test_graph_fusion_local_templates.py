@@ -374,12 +374,13 @@ def test_direct_row_output_requires_the_complete_wrapper_and_exact_extents():
 
     src = _row_wrapper()
     assert _plan(src, 'kernel')[-1] == []
+    assert _plan(src.replace('torch.float16', 'torch.bfloat16'), 'kernel')[4] == 'bfloat16'
     for invalid in (src + src, src.replace('return (out,)', 'return (w,)'),
                     src.replace('out, 3, 4', 'out, 1, 12'),
                     src.replace('    assert_size_stride(t, (4,), (1,))', ''),
                     src.replace('out,)', 'out, out)'),
                     src.replace('4, 1), torch.float16', '1, 3), torch.float16'),
-                    src.replace('torch.float16', 'torch.bfloat16')):
+                    src.replace('torch.float16', 'torch.float64')):
         assert _plan(invalid, 'kernel') is None
 
 
@@ -389,7 +390,7 @@ def test_single_dense_3d_row_requires_flattened_extents_and_one_return():
     src = (_row_wrapper().replace('(3, 4), (4, 1)', '(10, 54, 384), (20736, 384, 1)')
            .replace('(4,), (1,)', '(384,), (1,)').replace('out, 3, 4', 'out, 540, 384'))
     for batch in (1, 2, 10):
-        for dtype in ('float16', 'float32'):
+        for dtype in ('float16', 'bfloat16', 'float32'):
             wrapper = (src.replace('float16', dtype).replace('10, 54', f'{batch}, 54')
                        .replace('540, 384', f'{batch * 54}, 384'))
             plan = _plan(wrapper, 'kernel')
@@ -398,7 +399,7 @@ def test_single_dense_3d_row_requires_flattened_extents_and_one_return():
     for invalid in (src.replace('540, 384', '10, 54, 384'), src.replace('540, 384', '54, 384'),
                     src.replace('540, 384', '384, 540'), src.replace('540, 384', '270, 768'),
                     src.replace('20736, 384, 1), torch', '20736, 1, 54), torch'),
-                    src.replace('float16', 'bfloat16'), src.replace('return (out,)', 'return (a,)'),
+                    src.replace('float16', 'float64'), src.replace('return (out,)', 'return (a,)'),
                     src.replace('return (out,)', 'return (out, out)'),
                     src.replace('        stream =', extra + '        stream =').replace('out, 540', 'out, residual, 540')
                        .replace('return (out,)', 'return (out, residual)')):
@@ -412,6 +413,7 @@ def test_direct_row_outputs_require_distinct_allocations_and_a_return_permutatio
     src = (_row_wrapper().replace('        stream =', second + '\n        stream =')
            .replace('out, 3, 4', 'out, residual, 3, 4').replace('(out,)', '(residual, out)'))
     assert _plan(src, 'kernel')[-2] == (1, 0)
+    assert _plan(src.replace('float16', 'bfloat16'), 'kernel')[-2] == (1, 0)
     assert _plan(src.replace('(residual, out)', '(out, residual)'), 'kernel')[-2] == (0, 1)
     for invalid in (src + src, src.replace(second, ''), src.replace('residual =', 'out ='),
                     src.replace('residual', 'a'), src.replace('out, residual, 3', 'residual, out, 3'),

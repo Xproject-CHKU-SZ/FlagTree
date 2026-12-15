@@ -7,6 +7,7 @@ add_mlir_library(TritonXPUAnalysis
   MaskAnalysis.cpp
   OpFoldResultUtils.cpp
   PtrAnalysis.cpp
+  StructuredIdAnalysis.cpp
   UseAnalysis.cpp
   Utility.cpp
   ../ScalarAnalysis.cpp
@@ -15,6 +16,7 @@ add_mlir_library(TritonXPUAnalysis
   ../VectorizabilityAnalysis.cpp
 
   DEPENDS
+  TritonTableGen
   # Dialect.h includes the XPU attribute-interface declarations.
   TritonXPUAttrDefsIncGen
   TritonXPUTableGen

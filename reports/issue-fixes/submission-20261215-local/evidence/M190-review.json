@@ -1,0 +1,107 @@
+{
+  "id": "M190",
+  "title": "SDNN 不支持同类型 INT64 搬运",
+  "original_title": "SDNN 不接受 INT64 DMA 元素，复制和加法在生成 LLVM 时退出",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "KL3 SDNN 64 位整数存储",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M188、M190 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M188",
+  "assessment": "新补",
+  "selected": "M190",
+  "issue": "drafts/M190/issue.md",
+  "pr_group": "M188",
+  "status": "已修复同类型整数传输，其他契约单列",
+  "fix": "调度后按两个 32 位字搬运，换算长度、偏移和步长，保留原字节数。",
+  "observation": "一维、二维、混合与偏移各 12 组通过。未覆盖任意布局或 FP64。",
+  "files": [
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp",
+    "third_party/xpu/python/test/unit/language/test_sdnn_int_dma.py"
+  ],
+  "related": [
+    "M188",
+    "U41"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 10,
+  "unavailable": [],
+  "pr": "drafts/M188/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　64 位整数未被映射到可用的传输宽度（SDNNRowContracts.cpp）。\n\n**后果**　整数复制和加法在生成 LLVM 时失败。\n\n**处理**　调度后按两个 32 位字搬运，换算长度、偏移和步长，保留原字节数。\n\n**验证**　一维、二维、混合与偏移各 12 组通过。未覆盖任意布局或 FP64。\n\nM188、M190 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "N56 的原始 INT64 复制和 P56 的 INT64 加法在 make_llir 报 Unsupported dma dst data type，两个进程退出 1。相同两套的 cluster 分别完成 12 个组合。",
+  "original_evidence": "官方 6380a8882 加累计本地修订 P60，工作区 feaf3f969 加已有修订 N60，P800 KL3，SDNN 对象与配套位码 0.3.6.9.2。N58 先验证 4 项一维编译，N59 的一维与二维各 12 项过。P60、N60 分别 84 项整数用例均过，含 12 项 INT64 一维、12 项 INT64 二维、12 项 INT64 混合及偏移，逐位核对高位、进位、负值和保护区。未推及任意布局或浮点 64 位。",
+  "latest_notes": [
+    "2026-12-15 跨精度复核，整数传输、构建依赖与单位权重归约，M190。官方 6380a8882 加累计本地修订 P60，工作区 feaf3f969 加已有修订 N60，P800 KL3，SDNN 对象与配套位码 0.3.6.9.2。N58 先验证 4 项一维编译，N59 的一维与二维各 12 项过。P60、N60 分别 84 项整数用例均过，含 12 项 INT64 一维、12 项 INT64 二维、12 项 INT64 混合及偏移，逐位核对高位、进位、负值和保护区。未推及任意布局或浮点 64 位。"
+  ],
+  "source_refs": [
+    {
+      "label": "P60 与 N60 专项及原 TTIR 复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-60.json"
+    },
+    {
+      "label": "旧版、依赖升级和 INT64 反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-combo56.json"
+    },
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    },
+    {
+      "label": "工作区相对 N52 修改",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n60.patch"
+    },
+    {
+      "label": "官方 6380a8882 对应的累计修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p60.patch"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_sdnn_int_dma.py",
+      "path": "third_party/xpu/python/test/unit/language/test_sdnn_int_dma.py"
+    }
+  ]
+}

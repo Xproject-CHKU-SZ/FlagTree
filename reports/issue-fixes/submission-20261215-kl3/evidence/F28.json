@@ -1,0 +1,74 @@
+{
+  "id": "F28",
+  "validation": "同一组输入，Torch 和 SDK 各通过 8/16，两条路径各有 576,865 个 y 值超差。原型通过 16/16 组固定输入和 24/24 组边界输入。137 行、每轮 32 次调用，取 21 轮中位数。",
+  "scope": "P800 KL3 · XPyTorch、XDNN SDK 和独立原型",
+  "note": "连续 FP32、列数为 64 的倍数且在 64 至 1536 之间，ε = 1e−5。原型尚未接入厂商库。",
+  "cause": "高偏置、小方差时，平方均值减去均值平方会丢失有效位。",
+  "effect": "原生路径 8 组原输入共 576,865 个输出超差，部分行方差非正。",
+  "fix": "先减行首值，再用分块 Welford 合并均值和中心平方和，批量写回统计量。",
+  "state": "厂商提案",
+  "source": [
+    "work/2026-12-15/issue-pr-summary/submit-kl3/layernorm/sdk-receipt.json",
+    "work/2026-12-15/issue-pr-summary/submit-kl3/layernorm/torch-receipt.json",
+    "work/2026-12-15/issue-pr-summary/submit-kl3/layernorm/welford-receipt.json"
+  ],
+  "receipts": {
+    "work/2026-12-15/issue-pr-summary/submit-kl3/layernorm/sdk-receipt.json": "e6f437c5596cec213bfbbc5a5789c1e0c5e0c092bdd45de4859f402dbf603fd7",
+    "work/2026-12-15/issue-pr-summary/submit-kl3/layernorm/torch-receipt.json": "256f9501e561d452d3584fcf19fc76b938823e7290c82b76a792be6582875f46",
+    "work/2026-12-15/issue-pr-summary/submit-kl3/layernorm/welford-receipt.json": "7f5e48202693086c59cd4e36357f813c4b82cc3bb0412f53728509450dbd3f3d"
+  },
+  "variants": {
+    "base": {
+      "tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    }
+  },
+  "comparison": {
+    "backend": {
+      "torch": {
+        "accuracy_passed": 8,
+        "cases": 16
+      },
+      "sdk": {
+        "accuracy_passed": 8,
+        "cases": 16
+      }
+    },
+    "y_bad": 576865,
+    "welford_fixed": 16,
+    "welford_stress": 24,
+    "median_us": {
+      "832": {
+        "native": 7.2764375,
+        "row_stores": 15.9546875,
+        "welford": 5.888625,
+        "change": -19.072691822062648
+      },
+      "768": {
+        "native": 4.91178125,
+        "row_stores": 15.4753125,
+        "welford": 5.198,
+        "change": 5.8271884563263265
+      },
+      "1024": {
+        "native": 7.301125,
+        "row_stores": 16.2584375,
+        "welford": 5.9295625,
+        "change": -18.785632351178748
+      },
+      "1536": {
+        "native": 8.19671875,
+        "row_stores": 18.03525,
+        "welford": 7.259875,
+        "change": -11.429497321717918
+      }
+    },
+    "archive_sha256": "598a59f9ac17361d4eb0125942ccc14dab3197d6762374fca6b6ac2daf5ac92f",
+    "scripts": {
+      "repro.py": "48eac8e99d5d5c2cd75b7182d9fbe5caff1a0568af2783067625257cf7de42a0",
+      "replay.py": "ab29121919affd70fabf826c5d2e477da7d67202b5955002a48521cbfff0cb75",
+      "check_welford.py": "3756e4566dd768bccdf59ae686bdb9f96663219eee599c608137602c888bfc38"
+    }
+  }
+}

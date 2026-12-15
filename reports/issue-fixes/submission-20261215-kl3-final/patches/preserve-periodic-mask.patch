@@ -1,0 +1,21 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
+index bc953e6e1b2a7e2cf29fa3c72bc5512fb27ca7fd..49a52b06f0edc73dba03ab144b6ceed85081d98d 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
+@@ -947,6 +947,16 @@ public:
+             }
+             if (auto andIOp =
+                     dyn_cast<mlir::arith::AndIOp>(mask.getDefiningOp())) {
++              // A periodic lane filter can leave holes before the row end.
++              // A single transfer length cannot represent that intersection.
++              auto periodic = [](Value v) {
++                return findDefOpBwd<mlir::arith::RemSIOp>(v) ||
++                       findDefOpBwd<mlir::arith::RemUIOp>(v);
++              };
++              if (!this->isUseMaskZero &&
++                  isa<triton::xpu::GM2LMOp, triton::xpu::LM2GMOp>(user) &&
++                  (periodic(andIOp.getLhs()) || periodic(andIOp.getRhs())))
++                continue;
+               if (isFindUserOp(cmpiOp, andIOp.getLhs().getDefiningOp())) {
+                 if (auto cmpiOpDef =
+                         findDefOpBwd<triton::ExpandDimsOp>(andIOp.getLhs())) {

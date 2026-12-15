@@ -62,6 +62,26 @@ class ProjectionOrderTest(unittest.TestCase):
                 linear.meta['nn_module_stack'] = {'owner': ('encoder', owner)}
                 self.assertIsNone(precision._encoder_projection(linear))
 
+    def test_reviewed_encoder_respects_bias_dtype_and_device(self):
+        mode = FakeTensorMode()
+        for dtype in (torch.float32, torch.float16, torch.bfloat16):
+            for kind in ('siglip', 'siglip2'):
+                for op in (F.linear, torch.ops.aten.linear.default):
+                    graph = fx.Graph()
+                    args = []
+                    for name, shape in [('x', (2, 3, 17)), ('w', (19, 17)), ('b', (19,))]:
+                        node = graph.placeholder(name)
+                        value = torch.empty(shape, device='meta', dtype=dtype if name == 'b' else torch.float32)
+                        node.meta['val'] = FakeTensor(mode, value, torch.device('cuda:0'))
+                        args.append(node)
+                    dot = graph.call_function(op, (), dict(input=args[0], weight=args[1], bias=args[2]))
+                    owner = f'transformers.models.{kind}.modeling_{kind}.{kind.capitalize()}EncoderLayer'
+                    dot.meta['nn_module_stack'] = {'owner': ('encoder', owner)}
+                    allowed = dtype == torch.float32 or op is F.linear
+                    self.assertEqual(precision._encoder_projection(dot) is not None, allowed)
+                    args[1].meta['val'] = FakeTensor(mode, torch.empty((19, 17), device='meta'), torch.device('cuda:1'))
+                    self.assertIsNone(precision._encoder_projection(dot))
+
     def test_private_pool_projections_preserve_both_outputs(self):
         rng = torch.Generator().manual_seed(17)
         def sample(*size):

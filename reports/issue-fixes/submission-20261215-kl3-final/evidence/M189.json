@@ -1,0 +1,35 @@
+{
+  "id": "M189",
+  "validation": "在已有的两个隔离构建中查询 Ninja 图，旧图无直接依赖，P72 中 obj.TritonXPUAnalysis 显式依赖 TritonTableGen。既有 P72 冷构建完成。",
+  "scope": "主机构建 · P72 组合版",
+  "note": "验证依赖图和冷构建。单次编译无法统计旧版并行竞态的概率。",
+  "cause": "TritonXPUAnalysis 没有显式依赖 TritonTableGen。",
+  "effect": "冷构建时可能先编译再生成所需头文件。",
+  "fix": "声明目标依赖，保证生成步骤先于分析目标。",
+  "state": "可提交",
+  "source": [
+    "work/2026-12-15/issue-pr-summary/final-review/host.json",
+    "work/2026-12-15/issue-pr-summary/final-review/host.py",
+    "work/2026-12-15/issue-pr-summary/verification/PublishP72/built.json"
+  ],
+  "receipts": {
+    "work/2026-12-15/issue-pr-summary/final-review/host.json": "3ed04a3e50110acdc91ee1b478601c8a739d1c6068a80ece1ab33349b212cb34",
+    "work/2026-12-15/issue-pr-summary/final-review/host.py": "246f65aeff02feb42b298ef5c2be4eae88f39f888546178255b4bea2f641ae1e",
+    "work/2026-12-15/issue-pr-summary/verification/PublishP72/built.json": "f9d395206a967eeb2b2b2ae559981be15790ada6f0b43f801b4356c6ea71797a"
+  },
+  "variants": {
+    "base": {
+      "tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    }
+  },
+  "patch_sha256": {
+    "M189.patch": "a7612de5047c7859e952e00142e7245e98cd6ed4eea06f43cf405d033541a33c"
+  },
+  "original_title": "XPU 分析目标缺少 TritonTableGen 依赖，冷构建可能缺少 Dialect.h.inc",
+  "local_reference": {
+    "label": "INT32 原始指令段及对照",
+    "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+  }
+}

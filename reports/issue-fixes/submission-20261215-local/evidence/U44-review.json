@@ -1,0 +1,276 @@
+{
+  "id": "U44",
+  "title": "BF16 位重解释前被拓宽",
+  "original_title": "BF16 位转换前被提升到 FP32，16 位重解释失败",
+  "date": "2026-12-14",
+  "group": "FlagTree 源码",
+  "component": "KL3 TTIR 数据类型转换",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "U44、M171 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "U44",
+  "assessment": "新补",
+  "selected": "U44",
+  "issue": "drafts/U44/issue.md",
+  "pr_group": "U44",
+  "status": "本地纯位操作修复，两条后端 BF16 全位型实卡通过",
+  "fix": "先检查使用链，对纯位搬运保留 16 位载荷和掩码。",
+  "observation": "两个后端覆盖 BF16 全部位型。导入 arith.bitcast 的编译问题见 M171。",
+  "files": [
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Elementwise.cpp:rawWords",
+    "third_party/xpu/backend/compiler.py:make_ttxir"
+  ],
+  "related": [
+    "U39",
+    "F24"
+  ],
+  "linked_issue": "https://github.com/flagos-ai/FlagTree/issues/1642",
+  "linked_pr": "https://github.com/flagos-ai/FlagTree/pull/1643",
+  "links_scope": "相关路径，未并入原 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "CPU 补偿复算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/stats-adjusted.json"
+    },
+    {
+      "label": "独立候选及验证哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/stats-candidate.json"
+    },
+    {
+      "label": "选择条件异常原日志",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs3/variant-p11/run.log.zst"
+    },
+    {
+      "label": "交换分支对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select1/variant-p15/receipt.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 52,
+  "unavailable": [],
+  "pr": "drafts/U44/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　将纯载荷链误判为需要提升到 FP32 的算术（KL3Elementwise.cpp）。\n\n**后果**　16 位重解释失效，零和非有限值的位型可能改变。\n\n**处理**　先检查使用链，对纯位搬运保留 16 位载荷和掩码。\n\n**验证**　两个后端覆盖 BF16 全部位型。导入 arith.bitcast 的编译问题见 M171。\n\nU44、M171 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "在官方 c85deb785 加本轮五项修订的 G 版，BF16 load 后按 int16 取位、异或符号位再按 BF16 写回，cluster 的 TritonXPUDtypeConvert 和 SDNN 的 TritonConvertType 均报 32 位不能转换为 16 位。",
+  "original_evidence": "KL3 三种存储、两种后端，以及五组指数形式共 17 项。官方修订版 G 有 2 项失败，I、K 和工作区 L 均生成 17 个设备二进制。",
+  "latest_notes": [
+    "2026-12-14 跨精度复核，SDNN 独立填充与常量传递，U44。以 c85deb785 加五项修订 P 为起点，叠加分支、掩码及重编译修订的 P4 共 80 个输入的 xpubin 和查表哈希与 P 相同。再加 U40 和 U42 的 P6 仅 SDNN BF16 负零常量的二进制改变。含 28 项周期激活和混合偏置、12 项逐点取负、24 项 exp/exp2 与窗口、16 项零符号。离线回归，不代替设备算术及性能验收。",
+    "2026-12-14 跨精度复核，原始归一化图及位转换，U44。官方 c85deb785 原版、官方加修订 P15 与工作区 N11，独立 KL3 离线复测。新发现的另一种导入位转换见 M171。原 BF16 位重解释链现在也支持输入为 arith.bitcast 的写法。"
+  ],
+  "source_refs": [
+    {
+      "label": "四套编译版本与设备码校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/offline-words.json"
+    },
+    {
+      "label": "官方修订差分",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/i1/mainline/changes.diff"
+    },
+    {
+      "label": "工作区修订差分",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/i1/local/changes.diff"
+    },
+    {
+      "label": "SDNN 类型冲突",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/extra-a/fixedG/exact_neg-bf16-1-_0-2/failure.txt"
+    },
+    {
+      "label": "cluster 类型冲突",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/extra-a/fixedG/exact_neg-bf16-0-_0-2/failure.txt"
+    },
+    {
+      "label": "原始位型与指数用例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/extra.py"
+    },
+    {
+      "label": "25 项组合的指数窗口",
+      "path": "work/2026-12-12/f06-limit-audit/final/plus_sweep.json"
+    },
+    {
+      "label": "官方及工作区源码与产物清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/manifest.json"
+    },
+    {
+      "label": "官方基线完整补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-complete.patch"
+    },
+    {
+      "label": "最终官方 TLE 变换校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/k4/mainline/host-check.json"
+    },
+    {
+      "label": "最终工作区 TLE 变换校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/k3/local/host-check.json"
+    },
+    {
+      "label": "七个构建及二进制校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/offline-final.json"
+    },
+    {
+      "label": "导出查表数据的 CPU 插值回放",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/lut-replay.json"
+    },
+    {
+      "label": "官方原 TTIR 最新二进制",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/replay-final/fixedP/mixed-output.json"
+    },
+    {
+      "label": "工作区原 TTIR 最新二进制",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/replay-final/fixedN/mixed-output.json"
+    },
+    {
+      "label": "官方负号正反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/k3/mainline/host2.json"
+    },
+    {
+      "label": "工作区负号正反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/k3/local/host2.json"
+    },
+    {
+      "label": "双库九份首批回执的独立检查",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/checked1.json"
+    },
+    {
+      "label": "原始操作数哈希及零符号、极小值分解",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/u14-bits1.json"
+    },
+    {
+      "label": "BF16 尾值差异重建",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/u14_compare.py"
+    },
+    {
+      "label": "双库原始凭据复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/validate_card.py"
+    },
+    {
+      "label": "fixedP legacy 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedP/legacy/legacy.json"
+    },
+    {
+      "label": "fixedP bits 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedP/bits/extra.json"
+    },
+    {
+      "label": "fixedP powers 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedP/powers/extra.json"
+    },
+    {
+      "label": "fixedP powerhalf 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedP/powerhalf/extra.json"
+    },
+    {
+      "label": "fixedN legacy 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/legacy/legacy.json"
+    },
+    {
+      "label": "fixedN bits 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/bits/extra.json"
+    },
+    {
+      "label": "fixedN powers 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/powers/extra.json"
+    },
+    {
+      "label": "fixedN powerhalf 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/powerhalf/extra.json"
+    },
+    {
+      "label": "系数位型及逐输入二进制核对",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-fill.json"
+    },
+    {
+      "label": "填充和独立计算回归",
+      "path": "third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py"
+    },
+    {
+      "label": "官方五项 P 至 P6 的 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-p6/changes.diff"
+    },
+    {
+      "label": "工作区 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-n5/changes.diff"
+    },
+    {
+      "label": "三精度掩码填充",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/fill2/variant-p6/receipt.json"
+    },
+    {
+      "label": "独立填充与计算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/mix1/variant-n5/receipt.json"
+    },
+    {
+      "label": "80 个输入的编译和查表哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/math1/variant-p6/receipt.json"
+    },
+    {
+      "label": "P15、N11 回归逐项核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-p15.json"
+    },
+    {
+      "label": "历史图、对照版本及 CPU 校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-graphs.json"
+    },
+    {
+      "label": "累计修订清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p15.json"
+    },
+    {
+      "label": "官方累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p15.patch"
+    },
+    {
+      "label": "原版向量化及诊断",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/legacy2/base/receipt.json"
+    },
+    {
+      "label": "官方修订向量化及诊断",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/legacy2/variant-p15/receipt.json"
+    },
+    {
+      "label": "原两图官方版本反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs2/base/receipt.json"
+    },
+    {
+      "label": "修订后两图",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs7/variant-p15/receipt.json"
+    },
+    {
+      "label": "独立归约实验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs9/variant-p17/receipt.json"
+    },
+    {
+      "label": "CPU 初版对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/stats-unshifted.json"
+    },
+    {
+      "label": "CPU 补偿复算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/stats-adjusted.json"
+    },
+    {
+      "label": "独立候选及验证哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/stats-candidate.json"
+    },
+    {
+      "label": "选择条件异常原日志",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs3/variant-p11/run.log.zst"
+    },
+    {
+      "label": "交换分支对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select1/variant-p15/receipt.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Elementwise.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Elementwise.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/backend/compiler.py",
+      "path": "third_party/xpu/backend/compiler.py"
+    }
+  ]
+}

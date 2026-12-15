@@ -1519,6 +1519,24 @@ public:
   decideIterNum(const char *site, Operation *insertPt,
                 const SetVector<Operation *> &unrollOpTree, Type valTy,
                 int64_t numCol, int64_t numUnroll, int64_t loopResults = 0) {
+    // Only split a tree if its region boundaries also support splitting.
+    // A while carries two sets of block arguments and a condition, none of
+    // which is sliced by createLoopBody. Nested DMA still transfers its
+    // original buffer even if a cloned branch narrows the pointer tensor.
+    for (Operation *op : unrollOpTree) {
+      if (op->getParentOfType<scf::WhileOp>())
+        return {1, "while-region", {}};
+      if (!op->getNumRegions())
+        continue;
+      auto incompatible = op->walk([](Operation *nested) {
+        if (isa<scf::WhileOp, triton::xpu::GM2LMOp, triton::xpu::GM2LMMaskOp,
+                triton::xpu::LM2GMOp, triton::xpu::LM2GMMaskOp>(nested))
+          return WalkResult::interrupt();
+        return WalkResult::advance();
+      });
+      if (incompatible.wasInterrupted())
+        return {1, "whole-region-transfer", {}};
+    }
     int64_t legacyIterNum = ceil<int64_t>(numCol, numUnroll);
     // Counts every decision this pass makes, in walk order, so one point can be
     // named even after the hatch has changed the pressure the later ones see.

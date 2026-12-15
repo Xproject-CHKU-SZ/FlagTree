@@ -1,0 +1,15 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+index 56186c004338a50ef299695dd0c2952cd7dca0f7..d65c2bc310f7f5346e0c53c760a5c5ddaa75db01 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -2729,8 +2729,8 @@ struct XPUGM2LMOpConversion
+           Value base = select(laneMask, llGMPtrs[i], llGMPtrs[0]);
+           Value dstPtr = bitcast(llLMPtrs[i], ptr_ty(ctx, 0));
+           Value srcPtr = bitcast(base, ptr_ty(ctx, 1));
+-          createGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes,
+-                        readBytes);
++          createGuardedGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes,
++                        select(laneMask, readBytes, i32_val(0)));
+         }
+         if (!async)
+           createMfenceLMOp(rewriter, loc);

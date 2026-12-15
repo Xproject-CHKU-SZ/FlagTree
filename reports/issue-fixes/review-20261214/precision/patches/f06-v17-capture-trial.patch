@@ -1,0 +1,62 @@
+diff --git a/python/test/unit/runtime/test_graph_fusion_resource_autotune.py b/python/test/unit/runtime/test_graph_fusion_resource_autotune.py
+--- a/python/test/unit/runtime/test_graph_fusion_resource_autotune.py
++++ b/python/test/unit/runtime/test_graph_fusion_resource_autotune.py
+@@ -14,6 +14,18 @@
+         super().setUpClass()
+         cls.auto = _load_module('_resource_autotune')
+         cls.bench = _load_module('_resource_benchmark')
++
++    def test_automatic_replay_count_only_bounds_kl3(self):
++        codegen = _load_module('_resource_codegen')
++        for target, limit in ((None, 2048), ({'arch': 2}, 2048), ({'arch': 3}, 128), ({'arch': 4}, 2048)):
++            with self.subTest(target=target), mock.patch.object(codegen, 'baidu_target', return_value=target):
++                self.assertEqual(self.bench._capture_calls(0.5, 8, 2048), limit)
++                self.assertEqual(self.bench._capture_calls(0.5, 1, 4096), 128 if limit == 128 else 4096)
++                self.assertEqual(self.bench._capture_calls(4000 / 129, 8, 2048), min(129, limit))
++                self.assertEqual(self.bench._capture_calls(31.25, 8, 2048), 128)
++                self.assertEqual(self.bench._capture_calls(60, 8, 2048), 67)
++                self.assertEqual(self.bench._capture_calls(8000, 8, 2048), 8)
++                self.assertEqual(self.bench._capture_calls(8000, 1, 4096), 1)
+ 
+     def graph(self):
+         return torch.fx.symbolic_trace(lambda a, b, c: torch.relu(a @ b + c))
+diff --git a/python/triton/experimental/graph_fusion/_resource_benchmark.py b/python/triton/experimental/graph_fusion/_resource_benchmark.py
+--- a/python/triton/experimental/graph_fusion/_resource_benchmark.py
++++ b/python/triton/experimental/graph_fusion/_resource_benchmark.py
+@@ -271,6 +271,18 @@
+         return graph.sample()
+ 
+ 
++def _capture_calls(pilot_us, minimum, maximum):
++    # Large individual captures can stall KL3 replay. Bound automatic batch
++    # sizes only. Every candidate still uses the same number of calls per
++    # graph, full numerical checks, three captures and paired timing.
++    requested = max(minimum, min(maximum, math.ceil(4000 / pilot_us)))
++    if requested > 128:
++        from ._resource_codegen import baidu_target
++        if (baidu_target() or {}).get('arch') == 3:
++            return 128
++    return requested
++
++
+ class GraphMeasurement:
+     """One validated capture, reused for selection or independent final samples."""
+     def __init__(self, fn, reference, inputs, tolerance, *, calls=None):
+@@ -283,7 +295,7 @@
+         if calls is None:
+             pilot, output = _capture(fn, inputs, 8)
+             us = replay_us(pilot, 8)
+-            calls = max(1, min(4096, math.ceil(4000 / us)))
++            calls = _capture_calls(us, 1, 4096)
+             del pilot, output
+         self.calls = calls
+         self.graph, self.output = _capture(fn, inputs, calls)
+@@ -437,7 +449,7 @@
+             records[name] = dict(status='rejected', error=traceback.format_exc())
+     if not pilots:
+         return records
+-    calls = max(8, min(2048, math.ceil(4000 / min(pilots.values()))))
++    calls = _capture_calls(min(pilots.values()), 8, 2048)
+     names = list(pilots)
+     for capture_index in range(3):
+         order = names[capture_index % len(names):] + names[:capture_index % len(names)]

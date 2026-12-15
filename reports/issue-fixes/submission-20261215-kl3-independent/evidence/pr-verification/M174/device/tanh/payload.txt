@@ -1,0 +1,45 @@
+import json,sys,os,hashlib,base64,zlib,resource
+from pathlib import Path
+resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+sys.path.insert(0,str(Path.cwd()))
+import torch,triton
+from triton._C import libtriton
+pins,data=json.loads(zlib.decompress(base64.b64decode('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')))
+root=Path(triton.__file__).parent.parent
+def sha(b):return hashlib.sha256(b).hexdigest()
+assert all(sha((root/k).read_bytes())==h for k,h in pins.items())
+assert sha(Path(libtriton.__file__).read_bytes())==pins['triton/_C/libtriton.so']
+def emit(result):
+    print('REPORT '+base64.b64encode(zlib.compress(json.dumps(result).encode())).decode(),flush=True)
+
+import traceback,datetime
+assert torch.cuda.device_count()==1
+torch.set_num_threads(1)
+target=triton.runtime.driver.active.get_current_target()
+assert target.arch==3 and target.warp_size==1
+def health():
+    a=torch.arange(64,device='cuda',dtype=torch.float32).reshape(8,8)
+    out=(a @ torch.eye(8,device='cuda')+1).cpu()
+    torch.cuda.synchronize()
+    assert torch.equal(out,torch.arange(64).reshape(8,8)+1)
+    return dict(ok=True,sum=float(out.sum()),time=datetime.datetime.now().astimezone().isoformat())
+rep=dict(lib=pins['triton/_C/libtriton.so'],torch=torch.__version__,platform=str(target),before=health(),tests=[])
+
+torch.manual_seed(61)
+torch.set_num_threads(1)
+
+import pytest
+for name,code in data.items():Path(name).write_text(code)
+class Collector:
+    def pytest_runtest_logreport(self,report):
+        if report.when=='call' or report.failed:
+            t=dict(name=report.nodeid,outcome=report.outcome)
+            if report.failed:t['error']=str(report.longrepr)[-650:]
+            rep['tests'].append(t)
+            if 'illegal memory' in t.get('error','').lower() or 'noc idle' in t.get('error','').lower():pytest.exit('runtime error')
+os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'
+rep['rc']=int(pytest.main(['--disable-warnings','--tb=short','-q','-p','no:cacheprovider'] + ['test_kl3_tanh_saturation.py'],plugins=[Collector()]))
+
+if Path('extra.json').is_file():rep['details']=json.loads(Path('extra.json').read_text())
+rep['after']=health()
+emit(rep)

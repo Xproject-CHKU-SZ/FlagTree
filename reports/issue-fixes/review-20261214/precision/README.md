@@ -1,19 +1,25 @@
 # FlagTree 官方基线、五项 PR 和跨精度复测
+<!-- 39-start -->
 
-> **[最新编译器续验](续验.md)　·　[相对官方 c85deb785 的累计补丁](patches/official-p31.patch)　·　[最新清单](patches/p31.json)**  
-> P31 和 N33 各通过 221 项主机与编译测试，另有 54 组原例及变体成功编译。下方保留早期版本对照，按最新设备复测核对覆盖范围。
+> **2026 年 12 月 15 日补测**　[39 项结果及新问题](39项逐项复测.md)　[逐项 CSV](39项逐项复测.csv)　[完整索引与精度](index.html)  
+> [P72 官方基线累计修订](patches/official-p72.patch)　[版本与文件哈希](patches/p72n71.json)　[F06 v19 至 v24](patches/f06-v19-to-v24.patch)　[FP16 残差 v25](patches/f06-v24-to-v25.patch)　[评分塔](patches/scoring-tower-39.patch)  
+> 新版仍待设备及完整任务核验。下方 P69、N69 等版本的实卡结果沿用原记录。
+<!-- 39-end -->
+
+> **[P69 / N69 历史实卡结果](续验.md)　·　[相对官方 6380a8882 的累计补丁](patches/official-p69.patch)　·　[P69 / N69 清单](patches/p69n69.json)**  
+> P69 和 N69 的历史设备回归为 345/345 和 348/348，另各通过 199 项专项。原始归约和二分查找已在大分块上复测。[修订及验收结论](续验.md)　[v19 累计差分](patches/f06-v19-from-v11.patch)
 
 2026 年 12 月 14 日，北京时间　·　[逐项审核](index.html)　·　[可筛选 CSV](coverage.csv)　·　[完整记录](coverage.json)　·　[补丁校验单](patches/manifest.json)　·　[独立 wheel](../../../../work/2026-12-14/github-pr-review/fix/precision/v11/f06_p800-0.3.90+v51e.audit20261214.v11-py3-none-any.whl)
 
 ![设备续验](续验.png)
 
-**建议保留在本地审核。** 最新两套修订在 P800 通过行归一化、跨核同步和尾块统计的原反例。前期工作区套件中的 M164、独立 SDNN 三结果归约、完整任务精度及性能分列。未改 GitHub 分支、审批、Issue 正文和 749 冻结任务。
+**建议保留在本地审核。** P69 和 N69 在 P800 通过行归一化、跨核同步和尾块统计的原反例。前期工作区套件中的 M164、独立 SDNN 三结果归约、完整任务精度及性能分列。未改 GitHub 分支、审批、Issue 正文和 749 冻结任务。
 
 ## 怎样读这份审核
 
 - [2026-12-14 13:56 的 GitHub 快照](../审核.html)记录五个 XPU workflow 均等待维护者批准超过 30 天，作业数为零。CLA 和标签检查成功。五对 Issue 与 PR 当时都开放，#1465、#1643 还有合并冲突。[检查记录](../Actions.csv)与[原始快照](../evidence/github/snapshot.json)保留。此处未宣称远端已通过或已提交新版本。
-- 扫描 [315 条索引](../../index.json)，包括仅有 Issue 的条目和无 PR 的本地记录。本轮专项 98 条，复核归档 52 条，55 条需补直接证据，20 条需核接口，9 条按原类型复核，81 条为非算术项。**138 个编号中有 335 个精度栏带逐项依据**，包含失败、离线编译和历史回执。分类数不等于已解决数。
-- [历史原回执](../../../../work/2026-12-14/github-pr-review/fix/precision/historical-56.json)覆盖 56 份双版本材料，其中 71 个历史测试名在首次主机回归中匹配到 28 个通过、39 个跳过、4 个未匹配。审核页中 81 个原路径仅展示路径文字，含已迁移、目录、工作区外或不适合网页直接打开的文件。归档包只随附本次核心证据。审阅历史链接应使用原工作区。
+- 扫描 [342 条索引](../../index.json)。专项 209 条，复核归档 52 条，非算术 81 条。241 个编号的 676 个精度栏带逐项依据，含失败、主机对照、离线编译和历史回执。原 39 条均已补充局部证据。详见[逐项核查](39项逐项复测.md)及[全量验收表](全量验收核查.csv)。
+- [历史原回执](../../../../work/2026-12-14/github-pr-review/fix/precision/historical-56.json)覆盖 56 份双版本材料，其中 71 个历史测试名在首次主机回归中匹配到 28 个通过、39 个跳过、4 个未匹配。审核页中 84 个原路径仅展示路径文字，含已迁移、目录、工作区外或不适合网页直接打开的文件。归档包只随附本次核心证据。审阅历史链接应使用原工作区。
 - 每个精度格标明原始实参、计算、写回或接口的适用范围。Int、Bool、复数、Float8、NVFP4 与驱动限制另列。缺 SDK 入口不能据此判断硬件不支持。未按本次诊断扣减整模失败数，未将公开输出相同折算为任务达标。
 
 ## 版本链与反例
@@ -65,7 +71,7 @@
 ## 入口、候选和低精度边界
 
 - **M58、M60、M65、M161**　旧分段入口遗漏 5 种组合，引擎候选可能在覆盖未完整时被提前去重。隔离副本统一整图、分段和评分塔的签名。v11 中 12 个策略 × 3 个入口，11 个备选能分别胜出，错误的次要输出被拒绝。中位数与均值选择分歧时再测。测试使用编译和计时替身。旧实卡诊断中 CLIP-L 284.840→204.269→196.088 ms，8 个公开输出相对原路径逐位相同，MPNet 146.524→97.713 ms。不能将旧诊断作为 v11 的设备速度或任务得分。[派发回执](../../../../work/2026-12-14/github-pr-review/fix/precision/v11/dispatch.json)　[旧诊断说明](../../../../work/2026-12-14/f06-retest-749-sept-align/fp16-diagnosis/why-missed.md)
-- **M158、M159**　按真实掩码乘法、两个同轴求和和夹紧顺序匹配，保留原 dtype。126 个主机正例各 5 个值逐位正确，6 个反例不改图，6 个私有副本检查通过。P800 v2 输入为低精度，Int64 掩码转 FP32。输出商、分子、分母、乘积均为 FP32。FP16 六种形状的 24 项逐位相同，BF16 在 13×384、18×384 的 8 项相同，之后进程退出 124。剩余四形状和独立 FP32 设备对照未完成。[已完成结果](../../../../work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/pairfp16/pair.json)　[部分结果](../../../../work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/pairbf16/pair.json)　[超时记录](../../../../work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/pairbf16/receipt.json)
+- **M158、M159**　按真实掩码乘法、两个同轴求和和夹紧顺序匹配，保留原 dtype。126 个主机正例各 5 个值逐位正确，6 个反例不改图，6 个私有副本检查通过。P800 v2 输入为低精度，Int64 掩码转 FP32。输出商、分子、分母、乘积均为 FP32。FP16 六种形状的 24 项逐位相同，BF16 在 13×384、18×384 的 8 项相同，之后进程退出 124。当时当时当时当时当时剩余四形状和独立 FP32 设备对照未完成。后续记录见[最新复测](续验.md)。后续记录见[最新复测](续验.md)。后续记录见[最新复测](续验.md)。后续记录见[最新复测](续验.md)。后续记录见[最新复测](续验.md)。[已完成结果](../../../../work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/pairfp16/pair.json)　[部分结果](../../../../work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/pairbf16/pair.json)　[超时记录](../../../../work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/pairbf16/receipt.json)
 - **M165、M166、N09**　没有可见设备时不查序号，存在设备的错误继续抛出。恢复可选点积、拆分、归约和评分接口，常规搜索不自动加入未经 P800 验证的旧评分核。保留 Torch 2.9 的 boxed 返回、追踪监听和缓存元数据。早期 7 项失败源自测试夹具漏传，补齐原夹具后重跑。
 - **M167、M67**　源码环境跳过了独立包的一项入口测试。安装 v8 后的四个失败包括 CPU 误用 CUDA 同步、路由记录为空和编译选项漏传。v9 将 CPU 校验切换过宽，5 个舍入用例失败，其中 3 项错值。v11 保留低精度 FP32 参考和中间显式舍入，CPU 计时跳过 CUDA 同步，正常传递 mode 与 options。没有验证器、容差或策略时只编译原生路线，显式策略或验证仍交给原选择器。[v8](../../../../work/2026-12-14/github-pr-review/fix/precision/host-complete4/host.json)　[v9](../../../../work/2026-12-14/github-pr-review/fix/precision/host-complete5/host.json)　[v11](../../../../work/2026-12-14/github-pr-review/fix/precision/host-complete7/host.json)　[三种类型与四输出](../../../../work/2026-12-14/github-pr-review/fix/precision/v11/entry.json)
 
@@ -90,7 +96,7 @@ FP32 写回按绝对与相对容差均 0.0003、FP16 前值均 0.003 复核，�
 1. 复现前期 P 可将干净的 c85deb785 与 [当时完整补丁](patches/official-complete.patch) 核对。若已使用 [五项组合补丁](../fixes/patches/combined.patch)，只追加 [后续增量](patches/official-followup.patch)。也能在五项组合上依次使用 [U13、U14](patches/U13-U14.patch) 与 [F17、U39、U44](patches/F17-U39-U44.patch)。三种应用路径核验同一 Git 树 68928fa240f864413360a00c6fbe492e249cdaca，共 41 个文件。
 2. 本地 F06 依赖原工作区，独立按 [manifest](patches/manifest.json) 中 f06.series 的 12 个补丁顺序审核，43 个文件逐一核对。包含测试和分段入口副本。F06-runner.patch 仅供对照，当前 749 的两个入口脚本和 wheel 与冻结哈希相同。官方组合未包含整套 F06、历史 25 项包或全部历史性能补丁。
 3. [wheel 清单](../../../../work/2026-12-14/github-pr-review/fix/precision/v11/build.json)的 SHA-256 为 71924d7e484ff983ae3888a77df0bb11fdd6e48b17d7c48e049d7ade3d92bed0。仅在独立目录验证。未替换现用任务环境，未推送分支。原生日常库、官方库、补丁库和 CPU 脚本分别保留证据。
-4. 前期 37 次调度前检查均无可用空卡，四台机器后续复查也无可分配卡。未改禁用名单，未恢复旧队列。P800 上仍需重跑 M164 两个用例、BF16 残余形状、独立 FP32 掩码归约和 v11 的设备计时。正式整模按同批 A100 的 score_flag_gems_off 分别核 FP32 与 FP16，未生成新的正式分数。
+4. 前期 37 次调度前检查均无可用空卡，四台机器后续复查也无可分配卡。未改禁用名单，未恢复旧队列。此后 v11 的原周期用例在两库各通过 177 项。后续设备结果见[最新复测](续验.md)。正式整模按同批 A100 的 score_flag_gems_off 分别核 FP32 与 FP16，未生成新的正式分数。
 
 v11 已独立准备 [12 组复测清单](../../../../work/2026-12-14/github-pr-review/fix/precision/job-audit11-1.json)，预检通过。当时的检查[仍未获可用设备](../../../../work/2026-12-14/github-pr-review/fix/audit11-1.log.zst)，没有后台预订。此前[四机复查](../../../../work/2026-12-14/github-pr-review/fix/free-b5.log.zst)和[旧版的 37 次检查](../../../../work/2026-12-14/github-pr-review/fix/checkv8.log.zst)保留。压缩日志可从项目根以 `python3 scripts/log_archive.py cat 原始路径.log` 读取。
 

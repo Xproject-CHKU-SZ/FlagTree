@@ -1,0 +1,76 @@
+diff --git a/review-local/f06-all-models-20261119/segmented_execution.py b/review-local/f06-all-models-20261119/segmented_execution.py
+--- a/review-local/f06-all-models-20261119/segmented_execution.py
++++ b/review-local/f06-all-models-20261119/segmented_execution.py
+@@ -270,6 +270,61 @@
+     return backend
+ 
+ 
++def _compile_scoring_tower(fn, compile_forward, *, backend, dynamic):
++    """Keep raw text and image values out of Dynamo's tensor frame."""
++    import hashlib
++    import inspect
++    import sys
++    from functools import wraps
++
++    if not inspect.ismethod(fn) or fn.__name__ not in ('encode_texts', 'encode_images'):
++        return None
++    module = sys.modules.get('x_benchmark.models.image_text')
++    adapter = fn.__self__
++    if module is None or type(adapter) not in (getattr(module, 'ImageTextModel', None),
++                                               getattr(module, 'SiglipModel', None)):
++        return None
++    if fn.__func__ is not getattr(getattr(module, 'ImageTextModel', None), fn.__name__, None):
++        return None
++    # The external adapter is versioned independently. Preserve the normal
++    # compilation path for unreviewed revisions and custom tower contracts.
++    expected = {
++        'encode_texts': '7916723c16d640c19ac02794d2d2bee5cd98e74343d96d02c552bc9391bcbad8',
++        'encode_images': 'ad783c1a897dce890f961202238d5742d623a5d58f7763d4009b8b9d82664ff1',
++    }
++    try:
++        actual = hashlib.sha256(inspect.getsource(fn.__func__).encode()).hexdigest()
++    except (TypeError, OSError):
++        return None
++    if actual != expected[fn.__name__]:
++        return None
++
++    import torch
++
++    if fn.__name__ == 'encode_texts':
++        def features(inp):
++            with torch.no_grad():
++                value = module._unwrap_pooled_features(adapter.model.get_text_features(**inp))
++            return module.l2_normalize(value)
++
++        @wraps(fn)
++        def run(texts):
++            raw = adapter.processor(text=texts, **adapter._text_proc_kwargs())
++            return compiled(module._to_device_aligned(raw, adapter.device, adapter.model))
++    else:
++        def features(inp):
++            with torch.no_grad():
++                value = module._unwrap_pooled_features(adapter.model.get_image_features(**inp))
++            return module.l2_normalize(value)
++
++        @wraps(fn)
++        def run(images):
++            raw = adapter.processor(images=images, return_tensors='pt')
++            return compiled(module._to_device_aligned(raw, adapter.device, adapter.model))
++    compiled = compile_forward(features, backend=backend, fullgraph=False, dynamic=dynamic)
++    return run
++
++
+ def _compile_forward(fn, *, backend, dynamic=False, fullgraph=False):
+     try:
+         from triton.experimental.graph_fusion._p800_candidate_capture import compile_forward
+@@ -278,6 +333,10 @@
+             raise
+         import torch
+         compile_forward = torch.compile
++    if not fullgraph:
++        tower = _compile_scoring_tower(fn, compile_forward, backend=backend, dynamic=dynamic)
++        if tower is not None:
++            return tower
+     return compile_forward(fn, backend=backend, fullgraph=fullgraph, dynamic=dynamic)
+ 
+ 

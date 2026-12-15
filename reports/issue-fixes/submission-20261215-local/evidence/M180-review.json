@@ -1,0 +1,181 @@
+{
+  "id": "M180",
+  "title": "掩码样本复用时覆盖二阶矩输入",
+  "original_title": "行归一化复用掩码后的输入时，二阶矩和最终减均值的缓冲发生冲突",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "KL3 SDNN 掩码行归约候选",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M172、M180 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M172",
+  "assessment": "新补",
+  "selected": "M180",
+  "issue": "drafts/M180/issue.md",
+  "pr_group": "M172",
+  "status": "相同掩码与单消费者路径默认启用，已复测",
+  "fix": "只在掩码完全一致且最终链单一使用时替换数据来源。",
+  "observation": "P48、N48 各通过 1500 次读法对照和 1200 次块形状复测。",
+  "files": [
+    "reports/issue-fixes/review-20261214/precision/patches/official-welford-48.patch",
+    "reports/issue-fixes/review-20261214/precision/patches/workspace-welford-48.patch",
+    "work/2026-12-14/github-pr-review/fix/precision/device_maskreg.py",
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp",
+    "third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py"
+  ],
+  "related": [
+    "M172",
+    "M179",
+    "U29a",
+    "U29b"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 25,
+  "unavailable": [],
+  "pr": "drafts/M172/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　末端减法原地覆盖仍供归约读取的共享缓冲（SDNNRounding.cpp）。\n\n**后果**　相同掩码下等价的归一化表达式输出不同。\n\n**处理**　只在掩码完全一致且最终链单一使用时替换数据来源。\n\n**验证**　P48、N48 各通过 1500 次读法对照和 1200 次块形状复测。\n\nM172、M180 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "选择原样本 x 或 where(mask,x,0) 计算最终的归一化，写回掩码相同。P35 和已保留引擎同步的 P44 在后一表达式下，FP32、FP16、BF16 各重复 100 次均失败。FP16 首值 38.005062，CPU FP64 为 1.185489。P42 尝试直接复用二阶矩使用的偏差，反而导致每套 1200 次重复均错误。该实现已弃用。",
+  "original_evidence": "P45、N45、P48、N48 的两种等价表达式在三精度下均生成相同二进制，逐次对照一致。P48 和 N48 各有 5 种读法共 1500 次及块高和列宽变体 1200 次全部通过。新回归 P35 为 12 failed, 42 passed，P48 与 N48 各 54/54。未据此推断任意消费者和不同掩码下的行为。",
+  "latest_notes": [
+    "2026-12-15 更新前的状态为「同掩码的独立候选已验证，未默认启用」。",
+    "2026-12-15 跨精度复核，整数传输、构建依赖与单位权重归约，M180。官方 6380a8882 加累计本地修订 P60，工作区 feaf3f969 加已有修订 N60，P800 KL3，SDNN 对象与配套位码 0.3.6.9.2。各 178/178 项设备专项，包含 24 项描述符、16 项嵌套、54 项三结果统计和 84 项整数。主机各 1859 项及 437 个子测试通过，58 跳过。在相同掩码、单消费者和最终相减关系确立时默认应用独立补偿相减。其他消费者并未套用。"
+  ],
+  "source_refs": [
+    {
+      "label": "P48 与 N48 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p48n48.json"
+    },
+    {
+      "label": "官方 P47 上的增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-welford-48.patch"
+    },
+    {
+      "label": "工作区 N47 上的增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-welford-48.patch"
+    },
+    {
+      "label": "含编译和实机原始结果哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-current48.json"
+    },
+    {
+      "label": "P47 的 345 项实卡回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p47/suite/receipt.json"
+    },
+    {
+      "label": "表达式与载入轮次",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-p48/readmode/readmode.json"
+    },
+    {
+      "label": "宽度原始对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/widechecks/widechecks.json"
+    },
+    {
+      "label": "原图及写回对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-p48/original/original.json"
+    },
+    {
+      "label": "三项统计及空行",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/statsout/statsout.json"
+    },
+    {
+      "label": "P35 回归反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p35/maskreg/receipt.json"
+    },
+    {
+      "label": "P48 54 项自动化回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p48/maskreg/receipt.json"
+    },
+    {
+      "label": "N48 54 项自动化回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-n48/maskreg/receipt.json"
+    },
+    {
+      "label": "掩码源原降层",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p44/_row_stats-fp16-4-1.out.mlir"
+    },
+    {
+      "label": "掩码源候选降层",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p48/_row_stats-fp16-4-1.out.mlir"
+    },
+    {
+      "label": "P60 与 N60 专项及原 TTIR 复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-60.json"
+    },
+    {
+      "label": "旧版、依赖升级和 INT64 反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-combo56.json"
+    },
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    },
+    {
+      "label": "工作区相对 N52 修改",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n60.patch"
+    },
+    {
+      "label": "官方 6380a8882 对应的累计修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p60.patch"
+    },
+    {
+      "label": "本地源码 reports/issue-fixes/review-20261214/precision/patches/official-welford-48.patch",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-welford-48.patch"
+    },
+    {
+      "label": "本地源码 reports/issue-fixes/review-20261214/precision/patches/workspace-welford-48.patch",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-welford-48.patch"
+    },
+    {
+      "label": "本地源码 work/2026-12-14/github-pr-review/fix/precision/device_maskreg.py",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/device_maskreg.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py",
+      "path": "third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py"
+    }
+  ]
+}

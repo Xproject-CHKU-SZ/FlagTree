@@ -1,0 +1,45 @@
+import json,sys,os,hashlib,base64,zlib,resource
+from pathlib import Path
+resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+sys.path.insert(0,str(Path.cwd()))
+import torch,triton
+from triton._C import libtriton
+pins,data=json.loads(zlib.decompress(base64.b64decode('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')))
+root=Path(triton.__file__).parent.parent
+def sha(b):return hashlib.sha256(b).hexdigest()
+assert all(sha((root/k).read_bytes())==h for k,h in pins.items())
+assert sha(Path(libtriton.__file__).read_bytes())==pins['triton/_C/libtriton.so']
+def emit(result):
+    print('REPORT '+base64.b64encode(zlib.compress(json.dumps(result).encode())).decode(),flush=True)
+
+import traceback,datetime
+assert torch.cuda.device_count()==1
+torch.set_num_threads(1)
+target=triton.runtime.driver.active.get_current_target()
+assert target.arch==3 and target.warp_size==1
+def health():
+    a=torch.arange(64,device='cuda',dtype=torch.float32).reshape(8,8)
+    out=(a @ torch.eye(8,device='cuda')+1).cpu()
+    torch.cuda.synchronize()
+    assert torch.equal(out,torch.arange(64).reshape(8,8)+1)
+    return dict(ok=True,sum=float(out.sum()),time=datetime.datetime.now().astimezone().isoformat())
+rep=dict(lib=pins['triton/_C/libtriton.so'],torch=torch.__version__,platform=str(target),before=health(),tests=[])
+
+torch.manual_seed(61)
+torch.set_num_threads(1)
+
+import pytest
+for name,code in data.items():Path(name).write_text(code)
+class Collector:
+    def pytest_runtest_logreport(self,report):
+        if report.when=='call' or report.failed:
+            t=dict(name=report.nodeid,outcome=report.outcome)
+            if report.failed:t['error']=str(report.longrepr)[-650:]
+            rep['tests'].append(t)
+            if 'illegal memory' in t.get('error','').lower() or 'noc idle' in t.get('error','').lower():pytest.exit('runtime error')
+os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'
+rep['rc']=int(pytest.main(['--disable-warnings','--tb=short','-q','-p','no:cacheprovider'] + ['test_d05_moments.py'],plugins=[Collector()]))
+
+if Path('extra.json').is_file():rep['details']=json.loads(Path('extra.json').read_text())
+rep['after']=health()
+emit(rep)

@@ -371,6 +371,16 @@ d09['evidence'] += ' 11 月 25 日，两类长度 33/65、65/33 各自的 FP16/F
 d09['refs'].extend([ref('严格预期失败标记下的原始结果', local_minilm / 'operator-regression/local-on/pytest.xml'),
                     ref('关闭预期失败标记的独立复验', local_minilm / 'fix-verification/local-on/pytest.xml'),
                     ref('累计包指纹', local_fix5 / 'pins.json')])
+# Follow-ups can reference a vendor or model item as well as the original
+# compiler entries. Register all identifiers before applying those updates.
+sdk_records_path = OUT / 'p800-sdk' / 'records.json'
+sdk_records = json.loads(sdk_records_path.read_text())
+for extra in [*benchmark_updates['items'], *sdk_records]:
+    assert extra['id'] not in by_id, extra['id']
+    extra = dict(extra)
+    extra['refs'] = [ref(r['label'], r['path']) for r in extra['refs']]
+    items.append(extra)
+    by_id[extra['id']] = extra
 for update in benchmark_updates['updates']:
     item = by_id[update['id']]
     # A verified extension may supersede an incomplete historical fix. Keep
@@ -386,14 +396,6 @@ for update in benchmark_updates['updates']:
             item['related'].append(issue_id)
     item['notes'].extend(update.get('notes', []))
     item['refs'].extend(ref(r['label'], r['path']) for r in update.get('refs', []))
-sdk_records_path = OUT / 'p800-sdk' / 'records.json'
-sdk_records = json.loads(sdk_records_path.read_text())
-for extra in [*benchmark_updates['items'], *sdk_records]:
-    assert extra['id'] not in by_id, extra['id']
-    extra = dict(extra)
-    extra['refs'] = [ref(r['label'], r['path']) for r in extra['refs']]
-    items.append(extra)
-    by_id[extra['id']] = extra
 for issue_id, note in {
     'M75': '正式清单四个模型的 eager 在官方及本地 FlagTree 上生成相同的昆仑芯原生 BMM 模板诊断。逐头二维 mm 的模型级复测和后续阻断点见修复对照。',
     'M06': 'M2-BERT 三个上下文版本的原生 eager 已定位到复数除以实标量的类型转换。具体算子输入、第二个 FFT 阻断点和调用方规避见 SDK05。',

@@ -1,0 +1,129 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Rank1Wrap.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Rank1Wrap.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Rank1Wrap.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Rank1Wrap.cpp
+@@ -319,18 +319,63 @@
+       auto type =
+           MemRefType::get({ShapedType::kDynamic}, oldType.getElementType(),
+                           layout, oldType.getMemorySpace());
+-      auto source = builder.create<memref::ReinterpretCastOp>(
+-          loc, type, view.getSource(), OpFoldResult(wrapped),
+-          ArrayRef<OpFoldResult>{length},
+-          ArrayRef<OpFoldResult>{builder.getIndexAttr(1)});
+-      auto dynamicSource = builder.create<memref::CastOp>(loc, oldType, source);
+-      auto dest = builder.create<memref::SubViewOp>(
+-          loc, destination, ArrayRef<OpFoldResult>{pos},
+-          ArrayRef<OpFoldResult>{length},
+-          ArrayRef<OpFoldResult>{builder.getIndexAttr(1)});
+-      Operation *copy = dma->clone();
+-      copy->setOperands({dynamicSource.getResult(), dest.getResult()});
+-      builder.insert(copy);
++      auto transfer = [&](Value from, Value to, Value size) {
++        auto source = builder.create<memref::ReinterpretCastOp>(
++            loc, type, view.getSource(), OpFoldResult(from),
++            ArrayRef<OpFoldResult>{size},
++            ArrayRef<OpFoldResult>{builder.getIndexAttr(1)});
++        auto dynamicSource =
++            builder.create<memref::CastOp>(loc, oldType, source);
++        auto dest = builder.create<memref::SubViewOp>(
++            loc, destination, ArrayRef<OpFoldResult>{to},
++            ArrayRef<OpFoldResult>{size},
++            ArrayRef<OpFoldResult>{builder.getIndexAttr(1)});
++        Operation *copy = dma->clone();
++        copy->setOperands({dynamicSource.getResult(), dest.getResult()});
++        builder.insert(copy);
++      };
++
++      // KL3 converts a BF16 input in rows of 32 FP32 lanes. A converted
++      // DMA starting inside a row drops the leading lanes of subsequent
++      // rows. Split only its unaligned head, keeping the rest as one DMA.
++      constexpr int64_t lanes = 32;
++      bool alignedTile =
++          fullTile && fullWidth % lanes == 0 && period % lanes == 0;
++      if (!alignedTile && oldType.getElementType().isBF16() &&
++          dstType.getElementType().isF32()) {
++        Value row = builder.create<arith::ConstantIndexOp>(loc, lanes);
++        Value base = pos;
++        if (!fullTile)
++          base = builder.create<arith::AddIOp>(
++              loc, pos, materialize(dst.getMixedOffsets()[0]));
++        Value lane = builder.create<arith::RemUIOp>(loc, base, row);
++        Value left = builder.create<arith::SubIOp>(loc, row, lane);
++        Value aligned = builder.create<arith::CmpIOp>(
++            loc, arith::CmpIPredicate::eq, lane, zero);
++        Value head = builder.create<arith::MinUIOp>(loc, length, left);
++        Value first =
++            builder.create<arith::SelectOp>(loc, aligned, length, head);
++        Value more = builder.create<arith::CmpIOp>(
++            loc, arith::CmpIPredicate::ult, first, length);
++        Value two = builder.create<arith::ConstantIndexOp>(loc, 2);
++        Value runs = builder.create<arith::SelectOp>(loc, more, two, one);
++        // Keep a single DMA site inside the wrap loop so the SDNN scheduler
++        // can issue a single completion event for the whole destination.
++        auto parts = builder.create<scf::ForOp>(loc, zero, runs, one);
++        builder.setInsertionPointToStart(parts.getBody());
++        Value iv = parts.getInductionVar();
++        Value skip = builder.create<arith::MulIOp>(loc, iv, first);
++        Value isFirst = builder.create<arith::CmpIOp>(
++            loc, arith::CmpIPredicate::eq, iv, zero);
++        Value rest = builder.create<arith::SubIOp>(loc, length, first);
++        Value size = builder.create<arith::SelectOp>(loc, isFirst, first, rest);
++        Value from = builder.create<arith::AddIOp>(loc, wrapped, skip);
++        Value to = builder.create<arith::AddIOp>(loc, pos, skip);
++        transfer(from, to, size);
++        builder.setInsertionPointAfter(parts);
++      } else {
++        transfer(wrapped, pos, length);
++      }
+       Value next = builder.create<arith::AddIOp>(loc, pos, length);
+       builder.create<scf::YieldOp>(loc, next);
+       dma->erase();
+diff --git a/third_party/xpu/python/test/unit/language/test_xpu_wrapped_widen.py b/third_party/xpu/python/test/unit/language/test_xpu_wrapped_widen.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_xpu_wrapped_widen.py
+@@ -0,0 +1,45 @@
++"""P800 converted prefix DMAs must not drop the first lanes of the next SRAM row."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _periodic_add(x, bias, out, PERIOD: tl.constexpr, N: tl.constexpr, BLOCK: tl.constexpr, PREFIX: tl.constexpr):
++    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    if PREFIX:
++        b = tl.load(bias + i % PERIOD, i < N)
++    else:
++        b = tl.load(bias + i % PERIOD)
++    v = tl.load(x + i)
++    tl.store(out + i, v.to(tl.float32) + b.to(tl.float32), i < N)
++
++
++@pytest.mark.parametrize("period,block", [(7, 256), (31, 256), (32, 256), (33, 256), (47, 1024), (513, 1024),
++                                          (769, 1024), (2048, 1024), (4099, 1024)])
++@pytest.mark.parametrize("prefix", [False, True])
++@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
++def test_periodic_wide_add(period, block, prefix, dtype):
++    if not torch.cuda.is_available():
++        pytest.skip("requires P800")
++    target = triton.runtime.driver.active.get_current_target()
++    if target.arch != 3 or target.warp_size != 1:
++        pytest.skip("requires KL3")
++    size = 6 * block
++    length = size - 13
++    a = (torch.arange(size) % 29 - 14).to(torch.float32)
++    storage = torch.full((max(size, period) + 64,), 100., dtype=dtype)
++    storage[:period] = (torch.arange(period) % 83 + 1).to(dtype)
++    expected = a[:length] + storage[torch.arange(length) % period].float()
++    x, b = a.cuda(), storage.cuda()
++    dst = torch.full((size + 32,), -777., device='cuda', dtype=torch.float32)
++    for _ in range(3):
++        dst.fill_(-777.)
++        kernel = _periodic_add[(6,)](x, b[:period], dst[:length], period, length, block, prefix, is_sdnn=True)
++        assert kernel.metadata.is_sdnn
++        actual = dst.cpu()
++        assert torch.equal(actual[:length], expected)
++        assert (actual[length:] == -777.).all()
++    assert torch.equal(b.cpu(), storage)
++    assert torch.equal(x.cpu(), a)

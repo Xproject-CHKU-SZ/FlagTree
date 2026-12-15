@@ -1,0 +1,359 @@
+--- a/python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py
++++ b/python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py
+@@ -215,8 +215,56 @@
+     for rows, parts in ((switch - 1, 4), (switch, 2)):
+         spec = ['layernorm', [['input', 0], ['neg', 0]], [[rows, width]], False, 0, 1e-5]
+         src = tile.native_source(json.dumps(spec))
+-        assert f'finish_model_row<float,0,{parts}>' in src
++        assert 'finish_welford_row<0>' in src
++        spec[-1] = 1e-6
++        assert f'finish_model_row<float,0,{parts}>' in tile.native_source(json.dumps(spec))
+         assert 'svxor_uint32x16(0x80000000u, (uint32x16_t)v0)' in src
++
++
++def test_layernorm_calibration_uses_actual_fp32_operands():
++    def model(x, a, b, w):
++        r = x + a + b
++        return r, torch.nn.functional.layer_norm(r, (832,), w)
++
++    shapes = [(2, 832), (2, 1), (1,), (832,)]
++    gm = with_metadata(model, shapes)
++    mixed = with_metadata(lambda x, a, b, w: model(x, a, b, w)[1].relu(), shapes)
++    with patch.object(row, '_on_p800', return_value=True), patch.object(row, 'toolchain_available', return_value=True):
++        build = row.layernorm_comparison(gm)
++        assert row.layernorm_comparison(mixed) is None
++    x = torch.linspace(49.99, 50.01, 1664).reshape(2, 832)
++    args = (x, torch.tensor([[0.125], [0.25]]), torch.tensor([0.03]), torch.ones(832))
++    r = x + args[1] + args[2]
++    gold = torch.nn.functional.layer_norm(r.double(), (832,), args[3].double())
++    tolerance = dict(atol=3e-4, rtol=3e-4)
++    check = build(args)
++    check([r, gold.float()], tolerance)
++    with pytest.raises(AssertionError):
++        check((r, gold.float() + 0.02), tolerance)
++    with pytest.raises(ValueError, match='residual bits'):
++        check((torch.nextafter(r, x), gold.float()), tolerance)
++    with pytest.raises(ValueError, match='contract'):
++        check((r, gold), tolerance)
++    # Rounding the reference to FP32 would hide the lost low bits.
++    with pytest.raises(AssertionError):
++        check((r, gold.float()), dict(atol=0, rtol=0))
++
++
++def test_layernorm_failed_calibration_keeps_fp64_reference():
++    from triton.experimental.graph_fusion._model_inductor import _SelectGraph
++
++    def model(x):
++        return torch.nn.functional.layer_norm(-x, (64,))
++
++    gm = with_metadata(model, [(2, 64)])
++    with patch.object(row, '_on_p800', return_value=True), patch.object(row, 'toolchain_available', return_value=True):
++        build = row.layernorm_comparison(gm)
++    bad = torch.zeros_like
++    record = dict(rejected=[], validation_reference='CPU FP64 LayerNorm')
++    selector = _SelectGraph({'tuned': bad}, bad, dict(atol=3e-4, rtol=3e-4), record, prepare_comparison=build)
++    for _ in range(2):
++        with torch.no_grad(), pytest.raises(RuntimeError, match='passed CPU FP64 LayerNorm'):
++            selector(torch.arange(128.).reshape(2, 64))
+ 
+ 
+ def test_p800_layernorm_negated_residual_bits():
+@@ -245,9 +293,11 @@
+     with torch.no_grad():
+         actual, sources = run_and_get_code(torch.compile(gm, fullgraph=True, dynamic=False), x)
+     assert any('tle.raw.call(' + tile.symbol(spec) in src for src in sources)
+-    expected = residual(x)
+-    torch.testing.assert_close(actual[0], expected[0], atol=3e-4, rtol=3e-4, equal_nan=True)
+-    assert torch.equal(actual[1].cpu().view(torch.int32), expected[1].cpu().view(torch.int32))
++    expected = (-x).cpu()
++    assert torch.equal(actual[1].cpu().view(torch.int32), expected.view(torch.int32))
++    gold = torch.nn.functional.layer_norm(expected.double(), (1536,))
++    assert actual[0].device == x.device and actual[0].dtype == torch.float32
++    torch.testing.assert_close(actual[0].cpu().double(), gold, atol=3e-4, rtol=3e-4, equal_nan=True)
+ 
+ 
+ @pytest.mark.parametrize('schedule', ('auto', 'global'))
+@@ -308,13 +358,32 @@
+     xs[0].mul_(0.05)
+     xs[1].add_(50.0)
+     with torch.no_grad():
+-        actual, sources = run_and_get_code(torch.compile(gm, fullgraph=True, dynamic=False), *xs)
++        compiled = torch.compile(gm, fullgraph=True, dynamic=False)
++        actual, sources = run_and_get_code(compiled, *xs)
+     assert any('tle.raw.call(' + symbol(tile.args[3]) in src for src in sources)
+-    expected = residual(*xs)
+-    torch.testing.assert_close(actual[0], expected[0], atol=3e-4, rtol=3e-4, equal_nan=True)
+-    if width == 832:
+-        assert torch.equal(actual[0].view(torch.int32), expected[0].view(torch.int32))
+-    assert torch.equal(actual[1].view(torch.int32), expected[1].view(torch.int32))
++    # Preserve the actual FP32 residual. Accumulating its statistics in FP64
++    # avoids using the same cancellation-prone formula as the device under test.
++    x, a, b, w, shift = xs
++    expected = a + x + b if width == 704 else x + a + b
++    assert torch.equal(actual[1].view(torch.int32), expected.view(torch.int32))
++    gold = torch.nn.functional.layer_norm(expected.cpu().double(), (width,), w.cpu().double(), shift.cpu().double())
++    assert actual[0].device == x.device and actual[0].dtype == torch.float32
++    torch.testing.assert_close(actual[0].cpu().double(), gold, atol=3e-4, rtol=3e-4)
++
++    # A single outlier followed by affine cancellation stresses both the
++    # variance and centering, even when the other columns are identical.
++    x.fill_(50.)
++    x[..., 0] = 54.
++    a.zero_()
++    b.zero_()
++    w.fill_(1.)
++    target = torch.nn.functional.layer_norm(x[0, 0].cpu().double(), (width,))
++    shift.copy_(-target.to(shift))
++    with torch.no_grad():
++        y, r = compiled(*xs)
++    assert torch.equal(r.view(torch.int32), x.view(torch.int32))
++    gold = torch.nn.functional.layer_norm(x.cpu().double(), (width,), w.cpu().double(), shift.cpu().double())
++    torch.testing.assert_close(y.cpu().double(), gold, atol=3e-4, rtol=3e-4)
+ 
+ 
+ @pytest.mark.parametrize('arity, direct', ((1, 1536), (2, 1408), (3, 1280), (4, 1152)))
+--- a/python/triton/experimental/graph_fusion/_model_inductor.py
++++ b/python/triton/experimental/graph_fusion/_model_inductor.py
+@@ -607,7 +607,8 @@
+ 
+ class _SelectGraph:
+     def __init__(self, candidates, reference, tolerance, record, deferred=None, cache_path=None, retry=None,
+-                 propose=None, retain_valid=None, preferred_valid=None):
++                 propose=None, retain_valid=None, preferred_valid=None, prepare_comparison=None):
++        self.prepare_comparison = prepare_comparison
+         self.preferred_valid = preferred_valid
+         self.retain_valid = retain_valid
+         self.propose = propose
+@@ -642,6 +643,7 @@
+                                comparison='uncast_eager_fp32', storage_reference='original dtype FX')
+         try:
+             expected = self.reference(*private_args())
++            compare = self.prepare_comparison(args) if self.prepare_comparison is not None else None
+         except Exception as exc:
+             self.record.update(state='reference_failed', reference_error=str(exc))
+             raise
+@@ -675,6 +677,8 @@
+                                                subgraph_output_rounding=exits)
+                         compare_fp16_subgraph_outputs(result, expected, self.tolerance, output_template=public,
+                                                       rounded_exits=exits, widened_stores=widened, records=checks)
++                    elif compare is not None:
++                        compare(result, self.tolerance)
+                     else:
+                         _compare(result, expected, self.tolerance)
+                     check_storage = self.record.get('subgraph_candidate_family') or storage_reference is not None
+@@ -733,7 +737,8 @@
+         self.deferred = None
+         if not valid:
+             self.record.update(state='rejected', route=None)
+-            raise RuntimeError('No whole-graph candidate passed FP32 validation: ' + str(self.record['rejected']))
++            gate = self.record['validation_reference'] if compare is not None else 'FP32 validation'
++            raise RuntimeError(f"No whole-graph candidate passed {gate}: {self.record['rejected']}")
+         if self.preferred_valid is not None:
+             # The outer selector times the full adapter. Keep this guard's
+             # validated variant, or its validated native implementation.
+@@ -778,6 +783,7 @@
+         self.record.pop('preparing', None)
+         self.candidates = None
+         self.reference = None
++        self.prepare_comparison = None
+ 
+ 
+ def compile_native_inductor(graph, examples, *, on_p800, config_patches=None, vendor_fp16_linear=False, vendor_fp16_gelu=False,
+@@ -1381,8 +1387,12 @@
+                         record['rejected'].append(dict(route=name, reason='layout schedule compile', error=str(exc)))
+             return choices
+ 
++        from ._p800_row_fusion import layernorm_comparison
++        comparison = layernorm_comparison(gm)
++        if comparison is not None:
++            record['validation_reference'] = 'CPU FP64 LayerNorm on the same FP32 residual'
+         selector = _SelectGraph({'tuned': baseline}, baseline, tolerance, record, propose=propose,
+-                                retain_valid=guard.observe)
++                                retain_valid=guard.observe, prepare_comparison=comparison)
+ 
+         def run(*args):
+             override = guard.override()
+@@ -1396,7 +1406,7 @@
+                     'original' if name == 'tuned' else name), schedule=family.get('schedule', 'tuned'),
+                     row_producers=family.get('row_producers', []))
+                 record['layout_changed'] = name != 'tuned'
+-                record['validated_against'] = 'same-input tuned segment outputs'
++                record['validated_against'] = record.get('validation_reference', 'same-input tuned segment outputs')
+             return out
+         return run
+     return backend
+--- a/python/triton/experimental/graph_fusion/_p800_layernorm.xpu
++++ b/python/triton/experimental/graph_fusion/_p800_layernorm.xpu
+@@ -660,6 +660,47 @@
+     }
+ }
+ 
++// Each FP32 tile has a whole number of 64-column blocks. In one pass
++// over local memory, merge four samples per SIMD lane with block Welford.
++template<int Affine>
++static __device__ inline void finish_welford_row(float *tile, _global_ptr_ float *out,
++        const _shared_ptr_ float *w, const _shared_ptr_ float *s, int n, float eps) {
++    #pragma clang fp contract(off)
++    float pivot = tile[0];
++    if (!__builtin_isfinite(pivot)) pivot = 0.f;
++    float32x16_t mean = {}, m2 = {};
++    #pragma clang loop unroll(disable)
++    for (int k = 0; k < n; k += 64) {
++        float scale = 1.f / (k / 64 + 1);
++        float32x16_t parts[4];
++        #pragma clang loop unroll(full)
++        for (int j = 0; j < 4; ++j) {
++            float *p = tile + k + 16 * j;
++            parts[j] = svadd_float32x16(-pivot, vload_lm_float32x16(p));
++            vstore_lm_float32x16(p, parts[j]);
++        }
++        auto avg = svmul_float32x16(.25f, (parts[0] + parts[1]) + (parts[2] + parts[3]));
++        auto diff = avg - mean;
++        mean = svmac_float32x16(scale, diff, mean);
++        float32x16_t sq[4];
++        #pragma clang loop unroll(full)
++        for (int j = 0; j < 4; ++j) {
++            auto z = parts[j] - avg;
++            sq[j] = z * z;
++        }
++        auto within = (sq[0] + sq[1]) + (sq[2] + sq[3]);
++        m2 = __builtin_elementwise_fma(diff, svmul_float32x16(4.f, avg - mean), m2 + within);
++    }
++    mfence_lm();
++    // Each lane holds n/16 samples. Include the between-lane contribution.
++    // Keep (x - pivot) - delta to avoid rounding a large FP32 mean back into x.
++    float delta = fold(mean) * (1.f / 16.f);
++    auto rem = svadd_float32x16(-delta, mean);
++    float variance = fold(__builtin_elementwise_fma(rem, svmul_float32x16(n / 16, rem), m2)) / n;
++    float inv = 1.f / __builtin_sqrtf(variance + eps);
++    normalize_output<float, Affine, Affine == ScaleAndShift>(tile, out, w, s, n, delta, inv);
++}
++
+ template<class IO, int Affine, int Parts = 1>
+ static __device__ inline void finish_model_row(float *tile, _global_ptr_ IO *out,
+         const _shared_ptr_ float *w, const _shared_ptr_ float *s, int n, float eps) {
+--- a/python/triton/experimental/graph_fusion/_p800_row_fusion.py
++++ b/python/triton/experimental/graph_fusion/_p800_row_fusion.py
+@@ -19,7 +19,8 @@
+ from ._model_inductor import _value
+ from ._p800_inductor_gelu import _on_p800
+ from ._p800_layernorm import toolchain_available
+-from ._p800_tile_codegen import NORM_WIDTHS, fits_norm_inputs, fits_softmax, row_index, symbol, validate_expression
++from ._p800_tile_codegen import (NORM_WIDTHS, fits_norm_inputs, fits_softmax, norm_rows_per_program,
++                                 row_index, symbol, validate_expression)
+ 
+ _PRIMITIVES = {fn: name for name, funcs in {
+     'add': (operator.add, torch.add, torch.ops.aten.add.Tensor, torch.ops.aten.add.Scalar),
+@@ -205,6 +206,49 @@
+             if not extended:
+                 break
+         yield anchor, target, members, plan, position
++
++
++def layernorm_comparison(gm):
++    """Calibrate a pure FP32 row tile once, without using SDK statistics as ground truth."""
++    for anchor, (root, w, b, eps), members, _, nodes in _plans(gm, 'layernorm'):
++        if eps != 1e-5 or any(n.op not in ('placeholder', 'get_attr', 'output')
++                              and n is not anchor and n not in members for n in nodes):
++            continue
++        output = next(n for n in nodes if n.op == 'output').args[0]
++        boxed = isinstance(output, (tuple, list))
++        leaves = tuple(output) if boxed else (output,)
++        if anchor not in leaves or any(n is not anchor and n is not root for n in leaves):
++            continue
++        # Replay the original FP32 operations in FX order, preserving broadcast and rounding.
++        graph = torch.fx.Graph()
++        env = {}
++        for n in nodes:
++            if n is not anchor and n.op != 'output':
++                env[n] = graph.node_copy(n, env.__getitem__)
++        graph.output((env[root], env.get(w), env.get(b)))
++        operands = torch.fx.GraphModule(gm, graph)
++
++        def prepare(args):
++            residual, weight, bias = operands(*args)
++
++            def fp64(t):
++                return None if t is None else t.detach().cpu().double()
++
++            gold = F.layer_norm(fp64(residual), (residual.size(-1),), fp64(weight), fp64(bias), eps)
++
++            def compare(result, tolerance):
++                if boxed != isinstance(result, (tuple, list)):
++                    raise ValueError('LayerNorm output structure changed')
++                for node, value in zip(leaves, result if boxed else (result,), strict=True):
++                    if value.device != residual.device or value.dtype != torch.float32 or value.shape != residual.shape:
++                        raise ValueError('LayerNorm output contract changed')
++                    if node is anchor:
++                        torch.testing.assert_close(fp64(value), gold, equal_nan=True, **tolerance)
++                    elif not torch.equal(value.contiguous().view(torch.int32), residual.contiguous().view(torch.int32)):
++                        raise ValueError('LayerNorm residual bits changed')
++            return compare
++        return prepare
++    return None
+ 
+ 
+ def has_residual_norm_plan(gm):
+@@ -346,8 +390,13 @@
+         extra.realize()
+         args.append(extra)
+         names.append('R')
+-    choice = _template(spec, tuple(names)).generate(args,layout,num_stages=1,num_warps=4,
+-            mutated_inputs=[extra] if dual else None, PROGS=min(rows,12) if kind=='softmax' else (rows+63)//64)
++    if kind == 'softmax':
++        programs = min(rows, 12)
++    else:
++        block = norm_rows_per_program(rows)
++        programs = (rows + block - 1) // block
++    choice = _template(spec, tuple(names)).generate(args, layout, num_stages=1, num_warps=4,
++            mutated_inputs=[extra] if dual else None, PROGS=programs)
+     out = ir.TensorBox.create(_ResidualBuffer(choice,extra)) if dual else choice.output_node()
+     V.graph.no_fuse_buffer_names.add(out.get_name())
+     if dual:
+--- a/python/triton/experimental/graph_fusion/_p800_tile_codegen.py
++++ b/python/triton/experimental/graph_fusion/_p800_tile_codegen.py
+@@ -23,6 +23,11 @@
+     # t0 always holds the full result. Each additional singleton axis needs
+     # just the one vector reserved for its broadcast value.
+     return width + sum(16 if s[-1] == 1 else width for s in shapes[1:]) <= _ROW_FLOATS
++
++
++def norm_rows_per_program(rows):
++    # Spread short matrices over KL3's 12 clusters. A program owns at most 64 rows.
++    return min(64, (rows + 11) // 12)
+ 
+ 
+ def _norm_parts(rows, width):
+@@ -116,15 +121,18 @@
+         source.append(f'    __simd__ float t{i}[{size}];')
+     if kind == 'layernorm':
+         source.append(f'    __shared__ __simd__ float w[{n}], s[{n}];')
+-        if affine in (1,2): source.append(f'    promote_vector(W, w, {n});')
+-        if affine in (1,3): source.append(f'    promote_vector(S, s, {n});')
++        if affine in (1, 2):
++            source.append(f'    if (core_id() == 0) GM2SM_ASYNC(W, w, {n} * sizeof(float));')
++        if affine in (1, 3):
++            source.append(f'    if (core_id() == 1) GM2SM_ASYNC(S, s, {n} * sizeof(float));')
+         if affine:
+-            source.extend(('    mfence();','    sync_cluster();'))
+-    programs = min(12, rows) if kind == 'softmax' else (rows+63)//64
++            source.extend(('    mfence_sm_gm();', '    sync_cluster();'))
+     if kind == 'softmax':
++        programs = min(12, rows)
+         loop = f'int row=pid*core_num()+core_id(); row<{rows}; row+={programs}*core_num()'
+     else:
+-        loop = f'int row=pid*64+core_id(); row<{rows} && row<(pid+1)*64; row+=core_num()'
++        block = norm_rows_per_program(rows)
++        loop = f'int row=pid*{block}+core_id(); row<{rows} && row<(pid+1)*{block}; row+=core_num()'
+     source.append(f'    for ({loop}) {{')
+     local = [f't{i}' for i in range(len(shapes))]
+     # A singleton last axis supplies one float per projected row. Capture
+@@ -192,6 +200,8 @@
+             source.extend(('        F peak=(F)-__builtin_inff();',f'        for (int k=0;k<{n};k+=16) peak=vvmax_float32x16(peak,vload_lm_float32x16(t0+k));',
+                            f'        F sums=row_exps(t0,{n},vrmax_float32x16(peak));','        mfence_lm();',
+                            f'        store_probs(t0,Y+row*{n},{n},row_inverse(sums));'))
++        elif eps == 1e-5:
++            source.append(f'        finish_welford_row<{affine}>(t0,Y+row*{n},w,s,{n},{float(eps).hex()}f);')
+         else:
+             source.append(f'        finish_model_row<float,{affine},{_norm_parts(rows, n)}>(t0,Y+row*{n},w,s,{n},{float(eps).hex()}f);')
+         source.append('    }')

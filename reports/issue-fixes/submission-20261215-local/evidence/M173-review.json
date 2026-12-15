@@ -1,0 +1,178 @@
+{
+  "id": "M173",
+  "title": "单元素选择的常量真分支使编译退出",
+  "original_title": "SDNN 单元素浮点条件选择的真分支为常量时编译器异常退出",
+  "date": "2026-12-14",
+  "group": "全清单测试与环境兼容",
+  "component": "SDNN 标量选择",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M173",
+  "assessment": "新补",
+  "selected": "M173",
+  "issue": "drafts/M173/issue.md",
+  "pr_group": "M173",
+  "status": "本地已修，三种精度离线通过，设备数值待验",
+  "fix": "仅对可证明等价的分支交换操作数和比较谓词，保留其他使用点。",
+  "observation": "P18、N14 三精度离线编译通过，设备数值待复验。",
+  "files": [
+    "work/2026-12-14/github-pr-review/fix/precision/control/graphs3/center.ttir",
+    "work/2026-12-14/github-pr-review/fix/precision/control/select1/swap.ttir",
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp",
+    "third_party/xpu/python/test/unit/backends/test_xpu_sdnn_row_select.py"
+  ],
+  "related": [
+    "U29a",
+    "M172"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "官方增量的原选择反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select2/variant-p18/receipt.json"
+    },
+    {
+      "label": "工作区选择反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select2/variant-n14/receipt.json"
+    },
+    {
+      "label": "官方增量 153 项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/suite18/variant-p18/receipt.json"
+    },
+    {
+      "label": "工作区 153 项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/suite18/variant-n14/receipt.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 26,
+  "unavailable": [],
+  "pr": "drafts/M173/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + PR 草稿",
+  "type": "新增草稿",
+  "editorial": "**定位**　转换阶段翻转单元素比较时未正确处理常量真分支（SDNNRounding.cpp）。\n\n**后果**　空计数保护表达式触发编译器异常。\n\n**处理**　仅对可证明等价的分支交换操作数和比较谓词，保留其他使用点。\n\n**验证**　P18、N14 三精度离线编译通过，设备数值待复验。\n\n累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "归约计数为零时选择常量一，否则保留计数。SDNN 在翻转已成为普通逐元素操作的选择条件时报 Invalid selectType_ 并终止编译进程。",
+  "original_evidence": "官方 c85deb785 加本地修订 P18、工作区 N14，两套独立重链接。完整中心化归一化中，P11 编译器进程异常退出。自动改写后两套编译产物均含 cmpf une 和 sdnn.ew select_ne。FP32、FP16、BF16 各 14 个谓词和 1 个实际 SDNN 编译用例均通过，45 项包含在 153 项主机及编译回归内。尚未实测设备数值。",
+  "latest_notes": [
+    "2026-12-14 更新前的证据为「P11 的 center.ttir 单进程异常退出，手写交换后 P15 与 N11 均编译通过。另用 maximum 的计数保护只适用于非负整数计数。」。",
+    "2026-12-14 跨精度复核，SDNN 单元素选择，M173。官方 c85deb785 加本地修订 P18、工作区 N14，两套独立重链接。在 SDNN 转换前，只处理单元素张量比较、真分支为常数且假分支为原比较操作数的选择。交换分支并将比较改成逻辑补集，保持有序与无序语义。克隆比较，保留其他使用点。完整中心化归一化中，P11 编译器进程异常退出。自动改写后两套编译产物均含 cmpf une 和 sdnn.ew select_ne。FP32、FP16、BF16 各 14 个谓词和 1 个实际 SDNN 编译用例均通过，45 项包含在 153 项主机及编译回归内。尚未实测设备数值。"
+  ],
+  "source_refs": [
+    {
+      "label": "P15、N11 回归逐项核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-p15.json"
+    },
+    {
+      "label": "历史图、对照版本及 CPU 校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-graphs.json"
+    },
+    {
+      "label": "累计修订清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p15.json"
+    },
+    {
+      "label": "官方累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p15.patch"
+    },
+    {
+      "label": "原版向量化及诊断",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/legacy2/base/receipt.json"
+    },
+    {
+      "label": "官方修订向量化及诊断",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/legacy2/variant-p15/receipt.json"
+    },
+    {
+      "label": "原两图官方版本反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs2/base/receipt.json"
+    },
+    {
+      "label": "修订后两图",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs7/variant-p15/receipt.json"
+    },
+    {
+      "label": "独立归约实验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs9/variant-p17/receipt.json"
+    },
+    {
+      "label": "CPU 初版对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/stats-unshifted.json"
+    },
+    {
+      "label": "CPU 补偿复算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/stats-adjusted.json"
+    },
+    {
+      "label": "独立候选及验证哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/stats-candidate.json"
+    },
+    {
+      "label": "选择条件异常原日志",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs3/variant-p11/run.log.zst"
+    },
+    {
+      "label": "交换分支对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select1/variant-p15/receipt.json"
+    },
+    {
+      "label": "官方、工作区与五项组合补丁清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p18.json"
+    },
+    {
+      "label": "完整官方增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p18.patch"
+    },
+    {
+      "label": "本次工作区编译器增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-n14.patch"
+    },
+    {
+      "label": "二进制与输入校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-select.json"
+    },
+    {
+      "label": "官方增量的原选择反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select2/variant-p18/receipt.json"
+    },
+    {
+      "label": "工作区选择反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select2/variant-n14/receipt.json"
+    },
+    {
+      "label": "官方增量 153 项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/suite18/variant-p18/receipt.json"
+    },
+    {
+      "label": "工作区 153 项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/suite18/variant-n14/receipt.json"
+    },
+    {
+      "label": "三种精度的单元素谓词测试",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_sdnn_row_select.py"
+    },
+    {
+      "label": "本地源码 work/2026-12-14/github-pr-review/fix/precision/control/graphs3/center.ttir",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs3/center.ttir"
+    },
+    {
+      "label": "本地源码 work/2026-12-14/github-pr-review/fix/precision/control/select1/swap.ttir",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select1/swap.ttir"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/backends/test_xpu_sdnn_row_select.py",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_sdnn_row_select.py"
+    }
+  ]
+}

@@ -166,6 +166,14 @@ def _compile_buffer_option(fn, buffer_bytes, resource_kind=None, *, sdnn_tensor_
                     kwargs['options']['enable_fp_fusion'] = bool(fp_fusion)
                 if resource_kind is not None:
                     kwargs['options']['resource_kind'] = resource_kind
+                    # KL3's original backend accepts only the boolean switch.
+                    # Forward it for actual JIT sources. The emitted metadata
+                    # must still independently confirm the resource.
+                    if resource_kind == 'sdnn' and hasattr(source, 'signature'):
+                        from triton.backends.xpu.compiler import XPUOptions
+                        fields = XPUOptions.__dataclass_fields__
+                        if 'is_sdnn' in fields and 'resource_kind' not in fields:
+                            kwargs['options']['is_sdnn'] = True
                 if sdnn_tensor_bytes is not None:
                     kwargs['options']['xpu_sdnn_tensor_bytes'] = sdnn_tensor_bytes
             result = original(source, *args, **kwargs)
@@ -506,6 +514,23 @@ def p800_persistent_reduction(size_hints, reduction_hint=False, triton_meta=None
     return apply
 
 
+def _sdnn_pointwise_block(signature, metadata):
+    """Bound simultaneously live input tiles under KL3's SDNN buffer budget."""
+    # The output can reuse an input buffer. BF16 arithmetic materializes
+    # FP32 temporaries. Count repeated reads even when a pointer is shared.
+    pointers = [t for t in signature.values() if isinstance(t, str) and t.startswith('*')]
+    stores = metadata.get('num_store', 1)
+    loads = metadata.get('num_load', 0)
+    if not isinstance(stores, int) or not isinstance(loads, int):
+        return 131072
+    live = max(1, loads, stores, len(pointers) - stores)
+    width = 2 if pointers and all(t == '*fp16' for t in pointers) else 4
+    block = 131072
+    while block > 1 and block * live * width > 1605632:
+        block //= 2
+    return block
+
+
 def _p800_resource_config(kind, *args, **kwargs):
     """Persist an EW/DMA candidate through Inductor's deferred compilation.
 
@@ -515,7 +540,8 @@ def _p800_resource_config(kind, *args, **kwargs):
     from torch._inductor.runtime.triton_heuristics import fixed_config
     buffer_bytes = 512 if kind == 'sdnn' else kwargs['triton_meta'].get('buffer_size_limit',512)
     if kind == 'sdnn':
-        kwargs['config'] = dict(kwargs['config'], XBLOCK=131072)
+        block = _sdnn_pointwise_block(kwargs['triton_meta'].get('signature', {}), kwargs.get('inductor_meta') or {})
+        kwargs['config'] = dict(kwargs['config'], XBLOCK=block)
     kwargs['triton_meta'] = dict(kwargs['triton_meta'], buffer_size_limit=buffer_bytes)
     decorate = fixed_config(*args, **kwargs)
     def apply(fn):
@@ -638,7 +664,139 @@ def preserve_short_softmax(gm, *, encoder_attention_only=False, attention_routes
     return records
 
 
-def preserve_block_transpose(gm, nodes=None):
+def prepare_attention_keys(gm):
+    """Keep a dense transposed key local to a validated matrix candidate."""
+    import operator
+    from ._model_inductor import _value
+
+    copies = []
+    packed = {}
+    targets = (operator.matmul, torch.matmul, torch.bmm, torch.ops.aten.matmul.default,
+               torch.ops.aten.bmm.default)
+    for node in list(gm.graph.nodes):
+        if not ((node.op == 'call_function' and node.target in targets)
+                or (node.op == 'call_method' and node.target in ('matmul', 'bmm', '__matmul__'))):
+            continue
+        if len(node.args) != 2 or node.kwargs or node.args[0] is node.args[1]:
+            continue
+        q, k = map(_value, node.args)
+        if not all(isinstance(t, torch.Tensor) and t.layout == torch.strided
+                   and t.ndim in (3, 4) and all(type(d) is int and d > 0 for d in (*t.shape, *t.stride()))
+                   for t in (q, k)):
+            continue
+        if (q.dtype not in (torch.float16, torch.bfloat16, torch.float32) or k.dtype != q.dtype
+                or q.device != k.device or q.shape[:-2] != k.shape[:-2] or q.size(-1) != k.size(-2)
+                or q.stride(-1) != 1 or k.stride(-2) != 1 or k.stride(-1) <= k.size(-2)
+                or k.numel() < 65536 or k.is_contiguous()):
+            continue
+        # Do not replace an arbitrary strided operand. Require a permutation
+        # of a dense key, and a batch/head split which forces a copy when
+        # collapsing those axes. A normal two-dimensional transpose can be
+        # consumed directly by the matrix library.
+        from torch._prims_common import is_non_overlapping_and_dense
+        if (k.ndim != 4 or not is_non_overlapping_and_dense(k) or k.size(0) == 1 or k.size(1) == 1
+                or k.stride(0) == k.size(1) * k.stride(1)):
+            continue
+        source = node.args[1]
+        if source not in packed:
+            with gm.graph.inserting_before(node):
+                value = gm.graph.call_function(torch.ops.flagtree_p800.model_contiguous.default, (source,))
+            value.meta['example_value'] = k.new_empty(k.shape)
+            packed[source] = value
+            copies.append(dict(kind='attention_key_copy', node=source.name, elements=k.numel()))
+        node.args = (node.args[0], packed[source])
+    if copies:
+        gm.graph.lint()
+        gm.recompile()
+    return copies
+
+
+def prepare_attention_copies(gm):
+    """Pack existing mask casts and relative bias views before broadcast."""
+    import operator
+    from ._explicit_rounding import _cast
+    from ._model_inductor import _value
+    from ._p800_softmax_schema import softmax_args
+
+    # This helper only runs on private replay-safe schedule candidates.
+    copies = []
+    cache = {}
+    score_ops = (operator.add, operator.sub, operator.mul, operator.truediv,
+                 torch.add, torch.sub, torch.mul, torch.div, torch.ops.aten.add.Tensor,
+                 torch.ops.aten.sub.Tensor, torch.ops.aten.mul.Tensor, torch.ops.aten.div.Tensor)
+
+    def static(t):
+        return (isinstance(t, torch.Tensor) and t.layout == torch.strided
+                and all(type(d) is int and d > 0 for d in t.shape)
+                and all(type(d) is int for d in t.stride()))
+
+    def is_cast(n):
+        if n.meta.get('f06_storage_round') and n.args:
+            n = n.args[0]
+        if not isinstance(n, torch.fx.Node) or not _cast(n) or not n.args:
+            return False
+        src = _value(n.args[0])
+        dst = _value(n)
+        return (static(src) and static(dst) and src.device == dst.device and src.shape == dst.shape
+                and src.dtype in (torch.int64, torch.int32, torch.bool, torch.uint8)
+                and dst.dtype in (torch.float16, torch.float32, torch.bfloat16))
+
+    def materialize(n, parent, value, kind):
+        if n not in cache:
+            # Insert after the definition to dominate every score use. Other
+            # consumers retain the original value, strides and storage aliases.
+            with gm.graph.inserting_after(n):
+                packed = gm.graph.call_function(torch.ops.flagtree_p800.model_contiguous.default, (n,))
+            packed.meta['example_value'] = value.new_empty(value.shape)
+            cache[n] = packed
+            copies.append(dict(kind=kind, node=n.name, elements=value.numel()))
+        parent.replace_input_with(n, cache[n])
+
+    for node in list(gm.graph.nodes):
+        spec = softmax_args(node)
+        if spec is None:
+            continue
+        root, dim = spec
+        output = _value(root)
+        if (not static(output) or output.ndim < 3 or output.numel() < 65536
+                or output.dtype not in (torch.float16, torch.float32, torch.bfloat16)
+                or dim not in (-1, output.ndim - 1)):
+            continue
+        stack = [root]
+        seen = set()
+        while stack:
+            parent = stack.pop()
+            if parent in seen:
+                continue
+            seen.add(parent)
+            if not ((parent.op == 'call_function' and parent.target in score_ops and 'out' not in parent.kwargs)
+                    or (parent.op == 'call_method' and parent.target in ('add', 'sub', 'mul', 'div'))):
+                continue
+            for n in parent.all_input_nodes:
+                value = _value(n)
+                if (not static(value) or value.device != output.device or value.dtype != output.dtype
+                        or not value.ndim or value.ndim > output.ndim or n in cache.values()):
+                    continue
+                shape = (1,) * (output.ndim - value.ndim) + tuple(value.shape)
+                if any(d not in (1, target) for d, target in zip(shape, output.shape)):
+                    continue
+                compact = value.numel() < output.numel()
+                if compact and shape[-2:] == (1, output.shape[-1]) and is_cast(n):
+                    # Keep the original integer conversion itself. Never
+                    # assume a mask is binary or reorder its subtraction.
+                    materialize(n, parent, value, 'attention_mask_cast')
+                elif (compact and shape[-2:] == output.shape[-2:] and not value.is_contiguous()
+                      and all(stride > 0 for stride in value.stride()) and not value.requires_grad):
+                    materialize(n, parent, value, 'attention_bias_copy')
+                else:
+                    stack.append(n)
+    if copies:
+        gm.graph.lint()
+        gm.recompile()
+    return copies
+
+
+def preserve_block_transpose(gm, nodes=None, *, dtypes=(torch.float32,)):
     from torch._prims_common import is_non_overlapping_and_dense
     from ._model_inductor import _value
     records = []
@@ -652,7 +810,7 @@ def preserve_block_transpose(gm, nodes=None):
         if not explicit and not (reshape and node.args):
             continue
         value = _value(node.args[0])
-        if (not isinstance(value, torch.Tensor) or value.dtype != torch.float32
+        if (not isinstance(value, torch.Tensor) or value.dtype not in dtypes
                 or value.layout != torch.strided or value.ndim < 2 or value.is_contiguous()
                 or not all(type(n) is int for n in value.shape)):
             continue

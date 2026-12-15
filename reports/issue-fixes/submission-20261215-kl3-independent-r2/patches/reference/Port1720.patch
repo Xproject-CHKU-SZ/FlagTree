@@ -1,0 +1,142 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+index 56186c004338a50ef299695dd0c2952cd7dca0f7..942b9b654000e830a686b5e7436aa224661b617b 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -2608,6 +2608,20 @@ struct XPUGM2LMOpConversion
+       : ConvertOpToLLVMPattern<triton::xpu::GM2LMOp>(converter, benefit),
+         LoadStoreConversionBase(targetInfo, axisAnalysisPass) {}
+ 
++  void emitPredicatedCopy(Location loc, ConversionPatternRewriter &rewriter,
++                          MLIRContext *ctx, Value predicate, Value src,
++                          Value dst, Value bytes) const {
++    Block *block = rewriter.getInsertionBlock();
++    Block *next = rewriter.splitBlock(block, rewriter.getInsertionPoint());
++    Block *copy = rewriter.createBlock(next);
++    rewriter.setInsertionPointToEnd(block);
++    rewriter.create<LLVM::CondBrOp>(loc, predicate, copy, next);
++    rewriter.setInsertionPointToStart(copy);
++    createGM2LMOp(rewriter, ctx, loc, src, dst, i32_val(0), bytes);
++    rewriter.create<LLVM::BrOp>(loc, next);
++    rewriter.setInsertionPointToStart(next);
++  }
++
+   LogicalResult
+   matchAndRewrite(triton::xpu::GM2LMOp op, OpAdaptor adaptor,
+                   ConversionPatternRewriter &rewriter) const override {
+@@ -2653,6 +2667,71 @@ struct XPUGM2LMOpConversion
+     Value elemBytes = i32_val(elemNbits / 8u);
+     Value offsetBytes = i32_val(0);
+ 
++    OffsetState offsetState = static_cast<OffsetState>(op.getOffsetState());
++    int32_t fixedStride = op.getFixedStride();
++
++    // Mask.cpp converts supported prefix masks to element counts. The other
++    // i1 masks still need predication. Masked lanes retain the value staged in
++    // the local buffer by OtherSim (or consumed by the explicit select).
++    if (len && getElementTypeOrSelf(len.getType()).isInteger(1)) {
++      auto predicates = unpackLLElements(loc, llLen, rewriter);
++      if (predicates.size() != llGMPtrs.size() ||
++          predicates.size() != llLMPtrs.size() || predicates.empty())
++        return rewriter.notifyMatchFailure(op,
++                                           "incompatible masked DMA layout");
++
++      auto source = [&](unsigned i) {
++        return bitcast(llGMPtrs[i], ptr_ty(ctx, 1));
++      };
++      auto destination = [&](unsigned i) {
++        return bitcast(llLMPtrs[i], ptr_ty(ctx, 0));
++      };
++      auto copyLanes = [&]() {
++        for (unsigned i = 0; i < predicates.size(); ++i)
++          emitPredicatedCopy(loc, rewriter, ctx, predicates[i], source(i),
++                             destination(i), elemBytes);
++      };
++
++      // Use the same contiguous cases as the unmasked lowering below.
++      bool contiguous =
++          offsetState == OffsetState::Continuous ||
++          (offsetState == OffsetState::LocallyContinuous &&
++           op.getRowLen() > 0 && op.getRowLen() % numElems == 0) ||
++          (offsetState == OffsetState::Unknown && fixedStride == 1 &&
++           numElems <= targetInfo.getXPUBufferSize());
++      if (!coreDealMultiRows && contiguous && predicates.size() == numElems &&
++          numElems > 1) {
++        Value allActive = predicates[0];
++        Value anyActive = predicates[0];
++        for (Value predicate : llvm::drop_begin(predicates)) {
++          allActive = and_(allActive, predicate);
++          anyActive = or_(anyActive, predicate);
++        }
++        Block *block = rewriter.getInsertionBlock();
++        Block *next = rewriter.splitBlock(block, rewriter.getInsertionPoint());
++        Block *dense = rewriter.createBlock(next);
++        Block *checkMixed = rewriter.createBlock(next);
++        Block *mixed = rewriter.createBlock(next);
++        rewriter.setInsertionPointToEnd(block);
++        rewriter.create<LLVM::CondBrOp>(loc, allActive, dense, checkMixed);
++        rewriter.setInsertionPointToStart(dense);
++        createGM2LMOp(rewriter, ctx, loc, source(0), destination(0),
++                      offsetBytes, mul(i32_val(numElems), elemBytes));
++        rewriter.create<LLVM::BrOp>(loc, next);
++        rewriter.setInsertionPointToStart(checkMixed);
++        rewriter.create<LLVM::CondBrOp>(loc, anyActive, mixed, next);
++        rewriter.setInsertionPointToStart(mixed);
++        copyLanes();
++        rewriter.create<LLVM::BrOp>(loc, next);
++        rewriter.setInsertionPointToStart(next);
++      } else {
++        copyLanes();
++      }
++      if (!async)
++        createMfenceLMOp(rewriter, loc);
++      rewriter.replaceOp(op, {resultStruct});
++      return success();
++    }
+     // The `len` operand doubles as the mask carrier: CreateGM2LM parks the
+     // tt.load mask or a suffix length in the same slot.
+     //   * 32/64-bit int -> suffix length (a prefix of the tile is copied, which
+@@ -2698,8 +2777,6 @@ struct XPUGM2LMOpConversion
+     }
+     Value readBytes = mul(readLen, elemBytes);
+ 
+-    OffsetState offsetState = static_cast<OffsetState>(op.getOffsetState());
+-    int32_t fixedStride = op.getFixedStride();
+     // A per-element predicate is incompatible with every block DMA below.
+     if (predMask)
+       offsetState = OffsetState::Unknown;
+diff --git a/third_party/xpu/python/test/unit/language/test_xpu_masked_dma.py b/third_party/xpu/python/test/unit/language/test_xpu_masked_dma.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..73f93f99d69dca726fae199f7dbb982140344789
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_xpu_masked_dma.py
+@@ -0,0 +1,30 @@
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _masked_copy(src, predicates, dst, LIMIT: tl.constexpr, SIZE: tl.constexpr, OTHER: tl.constexpr,
++                 UNIFORM: tl.constexpr):
++    offsets = tl.arange(0, SIZE)
++    if UNIFORM:
++        active = tl.load(predicates)
++    else:
++        active = tl.load(predicates + offsets)
++    value = tl.load(src + offsets, (offsets < LIMIT) & active, other=OTHER)
++    tl.store(dst + offsets, value)
++
++
++@pytest.mark.parametrize("keep", ["all", "none", "alternating"])
++@pytest.mark.parametrize("other", [0.0, -7.0])
++@pytest.mark.parametrize("size", [32, 1024])
++def test_masked_load_with_runtime_predicate(device, keep, other, size):
++    limit = size - 3
++    offsets = torch.arange(size)
++    src = offsets.float() + 1
++    active = offsets % 2 == 0 if keep == "alternating" else torch.tensor([keep == "all"])
++    expected = torch.where((offsets < limit) & active, src, other)
++    dst = torch.empty(size, dtype=src.dtype, device=device)
++    _masked_copy[(1, )](src.to(device), active.to(device), dst, limit, size, other, keep != "alternating")
++    torch.testing.assert_close(dst.cpu(), expected, rtol=0, atol=0)

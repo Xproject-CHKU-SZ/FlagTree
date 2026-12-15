@@ -1,0 +1,22 @@
+**新回调即使返回同一网格，也会触发重复编译。**
+
+**定位**　JIT 在求值前用 grid 回调对象作为缓存键（`jit.py`）。
+
+**修复建议**　绑定参数后只求值一次，按实际网格维度缓存和发射。
+
+**对照结果**　预热 8 次，缓存项从 5 个降到 1 个。回归 0/6 → 6/6。
+
+P800 KL3 · [FlagTree c4133920e](https://github.com/flagos-ai/FlagTree/commit/c4133920ea8851ec60f756f3c8b2a75425b7c778) · 原版与 19 项组合版对照
+
+<details>
+<summary>在 P800 上复现</summary>
+
+在 KL3 环境中使用待测 XPU 构建，解压 `D03-repro.zip` 后运行以下命令。
+
+```bash
+export TRITON_CACHE_DIR="$(mktemp -d)"
+python repro.py
+python -m pytest -q test_xpu_callable_grid_cache.py
+```
+
+</details>

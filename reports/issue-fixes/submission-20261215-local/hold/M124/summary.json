@@ -1,0 +1,460 @@
+{
+ "main": "c4133920ea8851ec60f756f3c8b2a75425b7c778",
+ "patch": "2b660b9de10c396aede495c7cd727be1e4e66c0e0094df49a9c9a83ff41adb66",
+ "tree": "7c61977a3598075a23468a645b09f8b76c479c9b",
+ "lib": "9428d45a62d086fc35c2f1db0f49fcf61441e5f0e8b91e60a24d251dab72224b",
+ "parent": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+ "issue": "M124 · Jina tiny 144×12 FP32 行 softmax",
+ "revision": "R124",
+ "change": "LoadStoreOpToLLVM.cpp 按实际窗口宽度推进 LM 索引并按物理行宽映射槽位。首版修正窗口后，带填充的偏置仍错读。R124 用 shape[1] 定位 GM 指针行首，搬运字节数仍按有效列数计算。每行 16 个指针、12 个有效列时，第二行从指针 16 开始。",
+ "hashes": "补丁、库、输入、镜像、指令段、原始日志和回执均用 SHA-256。main、tree 和 PR 提交使用本地 Git 对象 ID。",
+ "previous_base": "6380a8882c7baf29e932801a9e908a67c31c53d0",
+ "diff_between_bases": [
+  ".github/workflows/benchmark/xpu/xpu3.6-qwen3.6/start.sh"
+ ],
+ "link_manifest": "4de9caceeac30ce760a01efba92105c5a0e5535a99bf82f3d68bbf4a3de8a5ad",
+ "build_scope": "官方基线与前版只差一份工作流。复核未变对象和预编译依赖，单项重编 1 个编译单元，兼容版重配并重编 4 个编译单元。R124 库与 r1 逐字节一致。",
+ "compatibility": {
+  "pr1643": "725fa477f915c4fe9fc82a8cdea800d2b28a6fdf",
+  "patch1643": "4334997c6788c2cfc98326099ef30d5e278a38a97c7170a1abe10145538bf72e",
+  "base_tree": "66d09722e55ef2d78423d58f06fa805c552eadcf",
+  "patch": "61ba46947cb09bd19dbc50f302ab3bc3fe57b0fbdac07d97493ac16676ecc201",
+  "tree": "152c1d422070a0283494f98a55684a94a064f983",
+  "lib": "264d14088d5307334c0067d06da8bee5bf0ee9c3f4a13389b378ad79671e5e96",
+  "result": "本地按 main 加 #1643 补丁模拟。普通补丁直接套用失败。已有 R124-after-1643.patch 干净应用，保留 BF16 分支和两份相同测试，本轮无需同步修改。"
+ },
+ "test_files": {
+  "LoadStoreOpToLLVM.cpp": "046cb18ab4ef76e9abec3a8941b3b08f3c4d22e335b102f223b17dd2d5296f87",
+  "test_pitched_row_softmax.py": "f548dc6b5c219b985eccbbd4e86542f7c8a7206cb10c236bbeeafdddb0941949",
+  "test_row_window.py": "0d335c45b8ad28cba07507b79bc1524d85387020278fa3d068ea1f33cf64629c"
+ },
+ "r1": {
+  "case": "ttir-scalar-2",
+  "actual_R124": "f3b151090c4566774bd1d7acf0d608cd3de1fc4841d687480963cd44cb5b5b40",
+  "expected_jointC": "3428c2620f00a6a919c2b11e6c93ad5a7007eb8e20fdf22836ead5238db9779a",
+  "request_program": "ade1b20c0c366b142de501ecd3d7a8e2f92d44d1f69317ab8bb751e46b5a6b9f",
+  "raw_log": "8b2a7de57e6d810077737cb337df851d91649ad48b2191363ce041b4c7587db6",
+  "extra_receipt": "3ac5ed7dad20d0844f4f5e9bb677f16b0f10afbb5f21fa312278fc1dda1397d5",
+  "diagnosis": "r1 的 extra 8/8。逐字节重建 Jina 请求并核对程序 SHA-256。retrial.py 用 extra_run.approved() 覆盖六组预期值，误取 jointC 组合库的镜像。相同 TTIR 和选项下，本例 R124 为 2 次 48 B 搬运，jointC 为 24 次 4 B 搬运。首个镜像断言中止，Jina 启动 0 次。",
+  "correction": "按候选源码树、编译库、后端、夹具和选项独立离线编译。核对 LLVM 写回、汇编重组、ELF 指令段与镜像内容。设备进程重编全部六组并严格匹配各自的 xpubin 后才启动。"
+ },
+ "first_round": {
+  "source": "仅复核首轮回执，不计入本轮",
+  "patch": "013bf426c6055d94b3c654e454eceb34ad17e2fde82195cff2164b729c03588c",
+  "lib": "ee5079b499f74b2ec7a57ffe273c47dc0c931682f77e2d63bf7c517a2de63245",
+  "jina_bad": {
+   "ttir-scalar-2": 0,
+   "ttir-scalar-0": 8508,
+   "ttir-scalar-1": 12540,
+   "ttir-2": 0,
+   "ttir-0": 8508,
+   "ttir-1": 12540
+  },
+  "pitched_passed": [
+   "True-12",
+   "False-12"
+  ],
+  "jina_receipt": "afe9a282272f724de0ea0b2ec89e934ae95a3e68f05645190aa2ce5d6b67f93d",
+  "extra_receipt": "afe4d7e8d7edcb644a4c99f520ffd61ddc8865b3fae1cb3b979829a53003a4bb"
+ },
+ "target": "P800 KL3，FP32，XBLOCK=128，R0_BLOCK=16，8 warps，1 stage，grid=(2,1,1)，含尾块。ttir 沿用归档选项，ttir-scalar 仅强制关闭向量化。",
+ "signatures": [
+  "0 · i64 掩码和 ALiBi 偏置",
+  "1 · FP32 加性掩码和 ALiBi 偏置",
+  "2 · 原地 softmax，无偏置"
+ ],
+ "inputs": "三份归档 TTIR 和 JIT 签名，ALiBi 行距 8192、组距 67108864。合成输入种子 20261215 至 20261218，每组每种输入重复 6 次。每次 1728 个 FP32 输出，两侧各 64 个哨兵。output_digest 是按种子顺序拼接四个输出 SHA-256 十六进制字符串再取 SHA-256，每种输入 6 次逐位一致。",
+ "fp32": "Jina 以相同 FP32 scores 的 P800 eager softmax 为参考，拒绝非有限值或 abs(diff) > 0.0003 + 0.0003 × abs(ref)。CPU FP64 从同一 scores 复算 softmax，仅作诊断。行距用例以设备 eager FP32 为参考，使用相同容差，另查输入和哨兵。",
+ "pitched": "test_pitched_softmax 的 True / False 表示是否关闭向量化，各测 pitch 12、16、29、8192。离线 test_row_slice_store 检查最后 4 条 store 相对偏移。",
+ "offline": {
+  "base": {
+   "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+   "tests": {
+    "fp32-storeli.w-4-16-12": "failed",
+    "fp32-storeli.w-4-32-28": "failed",
+    "fp16-store.h-2-16-12": "failed",
+    "fp16-store.h-2-32-28": "failed",
+    "bf16-store.h-2-16-12": "failed",
+    "bf16-store.h-2-32-28": "failed"
+   },
+   "lm_bytes": {
+    "ttir-scalar": {
+     "buffer_bytes": 128,
+     "step": 4,
+     "deltas": [
+      0,
+      64,
+      128,
+      192
+     ],
+     "iterations": 8,
+     "slots": 32,
+     "outside": 16,
+     "highest_byte": 223,
+     "complete": false
+    },
+    "ttir": {
+     "buffer_bytes": 128,
+     "step": 0,
+     "deltas": [
+      0,
+      64
+     ],
+     "iterations": 1,
+     "slots": 32,
+     "outside": 0,
+     "highest_byte": 127,
+     "complete": true
+    }
+   }
+  },
+  "R124": {
+   "lib": "9428d45a62d086fc35c2f1db0f49fcf61441e5f0e8b91e60a24d251dab72224b",
+   "tests": {
+    "fp32-storeli.w-4-16-12": "passed",
+    "fp32-storeli.w-4-32-28": "passed",
+    "fp16-store.h-2-16-12": "passed",
+    "fp16-store.h-2-32-28": "passed",
+    "bf16-store.h-2-16-12": "passed",
+    "bf16-store.h-2-32-28": "passed"
+   },
+   "lm_bytes": {
+    "ttir-scalar": {
+     "buffer_bytes": 128,
+     "step": 8,
+     "deltas": [
+      0,
+      4,
+      64,
+      68
+     ],
+     "iterations": 8,
+     "slots": 32,
+     "outside": 0,
+     "highest_byte": 127,
+     "complete": true
+    },
+    "ttir": {
+     "buffer_bytes": 128,
+     "step": 0,
+     "deltas": [
+      0,
+      64
+     ],
+     "iterations": 1,
+     "slots": 32,
+     "outside": 0,
+     "highest_byte": 127,
+     "complete": true
+    }
+   }
+  },
+  "R124-after-1643": {
+   "lib": "264d14088d5307334c0067d06da8bee5bf0ee9c3f4a13389b378ad79671e5e96",
+   "tests": {
+    "fp32-storeli.w-4-16-12": "passed",
+    "fp32-storeli.w-4-32-28": "passed",
+    "fp16-store.h-2-16-12": "passed",
+    "fp16-store.h-2-32-28": "passed",
+    "bf16-store.h-2-16-12": "passed",
+    "bf16-store.h-2-32-28": "passed"
+   },
+   "lm_bytes": {
+    "ttir-scalar": {
+     "buffer_bytes": 128,
+     "step": 8,
+     "deltas": [
+      0,
+      4,
+      64,
+      68
+     ],
+     "iterations": 8,
+     "slots": 32,
+     "outside": 0,
+     "highest_byte": 127,
+     "complete": true
+    },
+    "ttir": {
+     "buffer_bytes": 128,
+     "step": 0,
+     "deltas": [
+      0,
+      64
+     ],
+     "iterations": 1,
+     "slots": 32,
+     "outside": 0,
+     "highest_byte": 127,
+     "complete": true
+    }
+   }
+  }
+ },
+ "device": {
+  "R124": {
+   "lib": "9428d45a62d086fc35c2f1db0f49fcf61441e5f0e8b91e60a24d251dab72224b",
+   "health_before_after": true,
+   "pitched": {
+    "True-12": "passed",
+    "True-16": "passed",
+    "True-29": "passed",
+    "True-8192": "passed",
+    "False-12": "passed",
+    "False-16": "passed",
+    "False-29": "passed",
+    "False-8192": "passed"
+   },
+   "jina_groups": 6,
+   "launches": 144,
+   "comparisons": 248832,
+   "bad": 0,
+   "unstable": 0,
+   "max_abs_vs_eager_fp32": 2.384185791015625e-07,
+   "tests": [
+    {
+     "name": "ttir-scalar-2",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 2.384185791015625e-07,
+     "max_abs_vs_fp64": 1.7705108312782158e-07,
+     "max_row_sum_error": 2.384185791015625e-07,
+     "output_digest": "eccc839b5f412cba088b8baa45c278625370472344c9089d9bdde0c4bb100fa7"
+    },
+    {
+     "name": "ttir-scalar-0",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 5.960464477539063e-08,
+     "max_abs_vs_fp64": 4.469672948426151e-08,
+     "max_row_sum_error": 1.7881393432617188e-07,
+     "output_digest": "6ec7a35a15bb2266ee089c42bc3a212610817f9a62bd78012ae5e36d292c24af"
+    },
+    {
+     "name": "ttir-scalar-1",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 1.7881393432617188e-07,
+     "max_abs_vs_fp64": 1.225071264432387e-07,
+     "max_row_sum_error": 1.7881393432617188e-07,
+     "output_digest": "c5ace87a55a81cef5ae1cdccaec7ae1b0e1e50da6ac414e56baef9e1e7ab2b80"
+    },
+    {
+     "name": "ttir-2",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 2.384185791015625e-07,
+     "max_abs_vs_fp64": 1.3573291735013981e-07,
+     "max_row_sum_error": 1.7881393432617188e-07,
+     "output_digest": "2adcb1b80278130aa75a41c8b508561d992d3bc449e3d15c91ab70327725a2d7"
+    },
+    {
+     "name": "ttir-0",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 2.9802322387695312e-08,
+     "max_abs_vs_fp64": 5.1908733256222916e-08,
+     "max_row_sum_error": 2.384185791015625e-07,
+     "output_digest": "06690a8cd8477ac522a213f747a42539e8446c71d926ce08f77fcdb5bcc42321"
+    },
+    {
+     "name": "ttir-1",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 2.384185791015625e-07,
+     "max_abs_vs_fp64": 1.5762494054438747e-07,
+     "max_row_sum_error": 1.7881393432617188e-07,
+     "output_digest": "59c87672c44cfcfbdc862b40b99dfef9dc181bd3c49c36a7c4725f8c6f5a4a1c"
+    }
+   ]
+  },
+  "R124-after-1643": {
+   "lib": "264d14088d5307334c0067d06da8bee5bf0ee9c3f4a13389b378ad79671e5e96",
+   "health_before_after": true,
+   "pitched": {
+    "True-12": "passed",
+    "True-16": "passed",
+    "True-29": "passed",
+    "True-8192": "passed",
+    "False-12": "passed",
+    "False-16": "passed",
+    "False-29": "passed",
+    "False-8192": "passed"
+   },
+   "jina_groups": 6,
+   "launches": 144,
+   "comparisons": 248832,
+   "bad": 0,
+   "unstable": 0,
+   "max_abs_vs_eager_fp32": 2.384185791015625e-07,
+   "tests": [
+    {
+     "name": "ttir-scalar-2",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 2.384185791015625e-07,
+     "max_abs_vs_fp64": 1.7705108312782158e-07,
+     "max_row_sum_error": 2.384185791015625e-07,
+     "output_digest": "eccc839b5f412cba088b8baa45c278625370472344c9089d9bdde0c4bb100fa7"
+    },
+    {
+     "name": "ttir-scalar-0",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 5.960464477539063e-08,
+     "max_abs_vs_fp64": 4.469672948426151e-08,
+     "max_row_sum_error": 1.7881393432617188e-07,
+     "output_digest": "6ec7a35a15bb2266ee089c42bc3a212610817f9a62bd78012ae5e36d292c24af"
+    },
+    {
+     "name": "ttir-scalar-1",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 1.7881393432617188e-07,
+     "max_abs_vs_fp64": 1.225071264432387e-07,
+     "max_row_sum_error": 1.7881393432617188e-07,
+     "output_digest": "c5ace87a55a81cef5ae1cdccaec7ae1b0e1e50da6ac414e56baef9e1e7ab2b80"
+    },
+    {
+     "name": "ttir-2",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 2.384185791015625e-07,
+     "max_abs_vs_fp64": 1.3573291735013981e-07,
+     "max_row_sum_error": 1.7881393432617188e-07,
+     "output_digest": "2adcb1b80278130aa75a41c8b508561d992d3bc449e3d15c91ab70327725a2d7"
+    },
+    {
+     "name": "ttir-0",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 2.9802322387695312e-08,
+     "max_abs_vs_fp64": 5.1908733256222916e-08,
+     "max_row_sum_error": 2.384185791015625e-07,
+     "output_digest": "06690a8cd8477ac522a213f747a42539e8446c71d926ce08f77fcdb5bcc42321"
+    },
+    {
+     "name": "ttir-1",
+     "outcome": "passed",
+     "runs": 24,
+     "n": 1728,
+     "bad": 0,
+     "unstable": 0,
+     "max_abs_vs_eager_fp32": 2.384185791015625e-07,
+     "max_abs_vs_fp64": 1.5762494054438747e-07,
+     "max_row_sum_error": 1.7881393432617188e-07,
+     "output_digest": "59c87672c44cfcfbdc862b40b99dfef9dc181bd3c49c36a7c4725f8c6f5a4a1c"
+    }
+   ]
+  }
+ },
+ "images": {
+  "ttir-scalar-2": {
+   "ttir": "98e7880b43bcd7f8e5b20a0fb881536d9d3bf9cf0551853d3961fdb712a1be6f",
+   "python": "bf51c3b4adee3b791ea659e7207527eae0fd5dcca7b9f1d5a3144344f3ed8e0b",
+   "options": "75965957d3175d8c0475e632daca64ef9a2747c4f7bfa1743af7022ff0d44537",
+   "text": "8348af204b04ac21a0eee0f587d640b4be9ce285b2ba4e8609662397208962cf",
+   "xpubin": "f3b151090c4566774bd1d7acf0d608cd3de1fc4841d687480963cd44cb5b5b40"
+  },
+  "ttir-scalar-0": {
+   "ttir": "bb28fe4fd0d20891aa7b1bb2097038ecef90f7553219b783bb095f20a2d5e16b",
+   "python": "f446b957ad471a41fc3cb58ad215df7935a38911468c0ee1f2734451657dc8c6",
+   "options": "c391d81438ece4c4418b1a2581aa21a57ecb65c6868ca631f126fdde9ac05c16",
+   "text": "bc1c7962e2435c0f15e78506bd650461a60814cda99ca24d6df00aa7ab50b238",
+   "xpubin": "aaeaec1704f4ec21aadc4c603749cc587cbfe08202aa754a70933c4acb5bc12c"
+  },
+  "ttir-scalar-1": {
+   "ttir": "784f30be5301695ea929ca7fc432da8266e222f124302870d1c5eb50daa25b19",
+   "python": "e87cfc93fabedffc2a6aee99ec22a28e4e2c694611dc102365e4d7fdce551e34",
+   "options": "75965957d3175d8c0475e632daca64ef9a2747c4f7bfa1743af7022ff0d44537",
+   "text": "1ed79f1e37fc689ee097c730a9717465a77254488b02c64d784dd4cc125eeebd",
+   "xpubin": "8b5a9965d19bb2aedbb13ebf0d1e146f1f2eccd6b944cd1defbb83b0e60402f3"
+  },
+  "ttir-2": {
+   "ttir": "98e7880b43bcd7f8e5b20a0fb881536d9d3bf9cf0551853d3961fdb712a1be6f",
+   "python": "bf51c3b4adee3b791ea659e7207527eae0fd5dcca7b9f1d5a3144344f3ed8e0b",
+   "options": "7bc9cc466d5e5530e76e39db3e961359477f9398462ce9031a5c1f9d9875f556",
+   "text": "cc4ef6728c91924b32590e693246323ef5ca03f3bef304f6ec0f23780e08f6a0",
+   "xpubin": "c7fb9ac47630adb6356d5f80094fd0e9db0aa8a5d6c59117e5e24a968d56060c"
+  },
+  "ttir-0": {
+   "ttir": "bb28fe4fd0d20891aa7b1bb2097038ecef90f7553219b783bb095f20a2d5e16b",
+   "python": "f446b957ad471a41fc3cb58ad215df7935a38911468c0ee1f2734451657dc8c6",
+   "options": "629a7ff67be2f1a3674da0a8eb356e03b8eca8015b20d7adb4f3ed9ee36a3ba0",
+   "text": "59367f0eab7243b1c376f3838772e786a6e8ff5140bdbadb6a3332481e1eb395",
+   "xpubin": "89f183696b776b7f0f77d3959a35f490f70e9bc1f011fd637b55e418e79115e4"
+  },
+  "ttir-1": {
+   "ttir": "784f30be5301695ea929ca7fc432da8266e222f124302870d1c5eb50daa25b19",
+   "python": "e87cfc93fabedffc2a6aee99ec22a28e4e2c694611dc102365e4d7fdce551e34",
+   "options": "7bc9cc466d5e5530e76e39db3e961359477f9398462ce9031a5c1f9d9875f556",
+   "text": "47c43bcbf052f95a850620242e8b5af0acd26e4e6cb8ecfee977476aee72c49f",
+   "xpubin": "94e26237ba18f8169083a8d6110fbc6bc86b43f828c9764681a9c8a74d6c6865"
+  }
+ },
+ "receipts": {
+  "base": {
+   "offline": "2c5298812097fcb5cb891915dd25f0e8e3b2d98bd019a4ae5863655153df34e7",
+   "images": "89f1583a644b0c4bc18bd6b8a98644b5e076de72a8d05dbe6e6aadacab1d5605",
+   "backend": "cab688a727b5ba235acd1c0b180a9048b0e2b43e3e49d9b2ab76d83c90915a9a",
+   "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+  },
+  "R124": {
+   "offline": "8e7d38e626db96ccfae45902a4d7cf48aa7962098a506640f66f15f14ba4d0d0",
+   "images": "74fe36eff11cd536007bf9bc3c7363b899bfd45b6008da56b568d90ba5150677",
+   "backend": "cab688a727b5ba235acd1c0b180a9048b0e2b43e3e49d9b2ab76d83c90915a9a",
+   "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae",
+   "jina": "81134934e88499e01d5cb19ae7f4010649df7729cb9687a22b8dd336afdd3905",
+   "extra": "c55ca4c716a09c583bac3e31fe4ba74b23f2243a702e045a08ceb55a513d984c",
+   "build": "4391b8168b63b1b5c2db3d836bd510842de830a3b9e9485af6316130ca52182f",
+   "jina_log": "9ec582046de0937f686d664480791f28ee98315e59c763f35e4467d3fdf0e8cf",
+   "extra_log": "0fa1f7c35053851895d463787551e3cfcefd86dac97db8aab528b8f8db918112"
+  },
+  "R124-after-1643": {
+   "offline": "424df714afe6703a462098e162c48fdcba009034b7e9dc397ce2acd318e4a998",
+   "images": "e688f62ae3887076cab8bef6a7a2ffcb20438cd934ba792ee5ebeee142a1667a",
+   "backend": "115eb44f58ea70a59a03d10c6e247512f01b2bb5437fc661dba6f4ebe9674ab1",
+   "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae",
+   "jina": "c826d4cc0021dcd40815ec67eb7e4a499f965609d7655171b9f8f5457bf5ba30",
+   "extra": "72b7fcd515a46be79bfb1bdf670a1935ece4a5f99e541971825df59793d5b654",
+   "build": "cb75a1bd5d801176562859f99b5b27af9dbd8a6534d394718b1112ad4e818c2d",
+   "jina_log": "a1fc51a198c807b4fe881fb378f2d7c0b18666fac9ba22479f6f27de99774e21",
+   "extra_log": "f9ce7deeb1a23492a8f155804a94f4c95d4bcdc00d1bbd2e17691971da043171"
+  }
+ },
+ "limits": "仅测试 M124。原故障镜像和未修基线未上卡。离线地址检查限最终 LM 写回，FP16、BF16 仅查汇编。兼容版仅测 M124 用例，未跑 #1643 全套。无整模、任务分数、性能、上游 CI 或硬件故障消除结论。",
+ "image_scope": "两版分别离线、上卡重编，6 组输入、选项、指令段和 xpubin 哈希逐组相同，故共用 images。逐次输出哈希均一致。lm_bytes 为每份内核的最终写回字节偏移，ttir 的两个偏移各对应连续 16 个 FP32。"
+}

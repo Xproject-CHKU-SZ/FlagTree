@@ -1,0 +1,251 @@
+{
+  "id": "M32",
+  "title": "循环布尔归约无法使用大分块",
+  "original_title": "INF布尔归约的循环累加器无法按2048分块安全降层",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "Inductor分块与XPU UnrollControl适配",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M32、M135 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M32",
+  "assessment": "新补",
+  "selected": "M32",
+  "issue": "drafts/M32/issue.md",
+  "pr_group": "M32",
+  "status": "两类原核及固定Instructor整模型通过；端到端仍慢于eager",
+  "fix": "同步切分循环状态、条件和退出值，保持原始布尔语义。",
+  "observation": "P61 和 N61 每版各 855/855，六个重试用例均保留 2048 分块。",
+  "files": [
+    "review-local/f06-all-models-20261119/boolean_reduce_compat.py",
+    "review-local/f06-all-models-20261119/loader_compat.py",
+    "review-local/f06-all-models-20261119/model_probe.py",
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+    "third_party/xpu/python/test/unit/language/test_xpu_region_tiles.py",
+    "review-local/f06-all-models-20261119/check_boolean_tile_retry.py"
+  ],
+  "related": [
+    "M31"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "工作区逐文件核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied61.json"
+    },
+    {
+      "label": "两版分块、中间分块与主机入口",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-integration61.json"
+    },
+    {
+      "label": "旧 P60 实际降回 128",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-106/variant-p60/tilepolicy/policy.json"
+    },
+    {
+      "label": "P61 实际使用 2048",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-106/variant-p61/tilepolicy/policy.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 44,
+  "unavailable": [],
+  "pr": "drafts/M32/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　循环携带的布尔累加器未随区域内的值一起缩小（UnrollControl.cpp）。\n\n**后果**　isinf 与 any 组合在大分块编译失败，被迫回退。\n\n**处理**　同步切分循环状态、条件和退出值，保持原始布尔语义。\n\n**验证**　P61 和 N61 每版各 855/855，六个重试用例均保留 2048 分块。\n\nM32、M135 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "P800个人Docker固定Inductor源码SHA2560dd634ba...；原生成核为43个8038元素分组，实际有效输入345600，原num_warps16；指纹见证据。",
+  "original_evidence": "原内核2048、1024、512、256分块均触发UnrollControl拒绝缩小循环携带布尔值；128编译通过。P800的FP16/FP32各17个案例逐位匹配CPU和厂商参考，包含63/64、127/128、2047/2048、8037/8038及末尾Inf，NaN、Inf抵消、大有限值；输出哨兵不变，8份eager/1份融合二进制。",
+  "latest_notes": [
+    "2026-12-15 原生编译器复测，循环边界与整块 DMA，M32。官方 6380a8882 加 P61 和工作区 N61，P800 KL3。P60 将条件内整块 GM2LM 的指针改成切片，整块分配仍为 32 路，留下两处到 2 路的未完成 LLVM 转换。UnrollControl 在分块决策时为含整块搬运的嵌套区域保留完整树。FP32、FP16、BF16，原 any 与带夹紧分支两核，128 和 2048 两种块合计 P60 为 171/342，N60 为 342/342，P61、N61 各 342/342。实发二进制交错回放，P61 2048 相对 P60 128 的 6 组热调用中位数快 5.10 至 6.26 倍，未用作整模计分。旧入口限块另核。",
+    "2026-12-15 跨精度复测，原生大分块优先与失败重试，M32。P61、N61 追加 256、512、1024 分块各 513 项，合计五档原核和带夹紧分支每版 855/855 通过。原非冻结加载器在检查缓存前强制 128，现保留原请求，仅在审核过的布尔签名遇到已知编译异常时用配置副本重试。真实 Torch 2.9 CachingAutotuner 下旧 P60 六项由 2048 回退到 128，P61 和 N61 各六项保留 2048，每版另验 6 个不应重试的反例。未更改冻结任务，未新做整模型计分。"
+  ],
+  "source_refs": [
+    {
+      "label": "发现错误后手册及官方源代码对照",
+      "path": "review-local/f06-all-models-20261119/instructor-unroll-handbook-review.json"
+    },
+    {
+      "label": "修改前手册核对",
+      "path": "review-local/f06-all-models-20261119/instructor-any-tile-handbook-review.json"
+    },
+    {
+      "label": "原始INF归约内核",
+      "path": "review-local/f06-all-models-20261119/instructor_any_kernel.py"
+    },
+    {
+      "label": "各分块CPU编译复现脚本",
+      "path": "review-local/f06-all-models-20261119/probe_instructor_any_compile.py"
+    },
+    {
+      "label": "2048失败与128通过的CPU证据",
+      "path": "review-local/f06-all-models-20261119/instructor-any-tile-compile-validation.json"
+    },
+    {
+      "label": "独立P800复现与34项检查脚本",
+      "path": "review-local/f06-all-models-20261119/probe_boolean_reduce_tiles.py"
+    },
+    {
+      "label": "P800前后验证及机器码",
+      "path": "review-local/f06-all-models-20261119/instructor-any-tile-device-validation.json"
+    },
+    {
+      "label": "缓存之前的限定分块修改",
+      "path": "review-local/f06-all-models-20261119/boolean_reduce_compat.py"
+    },
+    {
+      "label": "正式代码同一性与适用范围",
+      "path": "review-local/f06-all-models-20261119/instructor-any-tile-deployment.json"
+    },
+    {
+      "label": "实际旧报错自动检索新条目的验证",
+      "path": "review-local/f06-all-models-20261119/compiler-handbook-lookup-validation.json"
+    },
+    {
+      "label": "限幅变体手册复查和正式失败证据",
+      "path": "review-local/f06-all-models-20261119/instructor-clamp-tile-handbook-review.json"
+    },
+    {
+      "label": "限幅变体原代码编译前后对照",
+      "path": "review-local/f06-all-models-20261119/instructor-clamp-tile-compile-validation.json"
+    },
+    {
+      "label": "限幅变体P800复现及校验脚本",
+      "path": "review-local/f06-all-models-20261119/probe_boolean_clamp_tiles.py"
+    },
+    {
+      "label": "未改动数学的两种原始生成核",
+      "path": "review-local/f06-all-models-20261119/instructor_clamp_any_kernels.py"
+    },
+    {
+      "label": "限幅变体80项设备验证",
+      "path": "review-local/f06-all-models-20261119/instructor-clamp-tile-device-validation.json"
+    },
+    {
+      "label": "受测函数正式部署",
+      "path": "review-local/f06-all-models-20261119/instructor-clamp-tile-deployment.json"
+    },
+    {
+      "label": "源码审核装饰器差异与修正依据",
+      "path": "review-local/f06-all-models-20261119/clamp-kernel-source-audit-handbook-review.json"
+    },
+    {
+      "label": "整模型重测队列",
+      "path": "review-local/f06-all-models-20261119/clamp-and-catalog-retest-queue.json"
+    },
+    {
+      "label": "Instructor完整模型数值、路由、耗时及机器码验证",
+      "path": "review-local/f06-all-models-20261119/instructor-clamp-safe-stack-model-validation.json"
+    },
+    {
+      "label": "本地源码 review-local/f06-all-models-20261119/boolean_reduce_compat.py",
+      "path": "review-local/f06-all-models-20261119/boolean_reduce_compat.py"
+    },
+    {
+      "label": "本地源码 review-local/f06-all-models-20261119/loader_compat.py",
+      "path": "review-local/f06-all-models-20261119/loader_compat.py"
+    },
+    {
+      "label": "本地源码 review-local/f06-all-models-20261119/model_probe.py",
+      "path": "review-local/f06-all-models-20261119/model_probe.py"
+    },
+    {
+      "label": "2026-11-23 v58 编译缺口、接口替换及 P800 验证",
+      "path": "review-local/f06-all-models-20261119/layernorm-fast-paths-20261123/report.txt"
+    },
+    {
+      "label": "v58 实际路由、8类输出与端到端耗时",
+      "path": "review-local/f06-all-models-20261119/layernorm-fast-paths-20261123/summary.json"
+    },
+    {
+      "label": "慢速接口、替代方式与适用条件",
+      "path": "review-local/f06-all-models-20261119/layernorm-fast-paths-20261123/interface-catalog.json"
+    },
+    {
+      "label": "v58 隔离修复差异与前后基线",
+      "path": "review-local/f06-all-models-20261119/layernorm-fast-paths-20261123/repair.patch"
+    },
+    {
+      "label": "v58 实际执行机器码与中间产物",
+      "path": "review-local/f06-all-models-20261119/layernorm-fast-paths-20261123/device-summary.json"
+    },
+    {
+      "label": "双输出方差32列/64列累加顺序证据",
+      "path": "review-local/f06-all-models-20261119/layernorm-fast-paths-20261123/precision-order-difference.json"
+    },
+    {
+      "label": "完整模型缓存路线实际布局对照",
+      "path": "review-local/f06-all-models-20261119/layernorm-fast-paths-20261123/complete-model-cache-layouts.json"
+    },
+    {
+      "label": "hkunlp/instructor-base float16 P800 归因与编译证据",
+      "path": "review-local/f06-all-models-20261119/results/9d81952fb4ff9b57c69c-float16-1795114586193593554/failure-diagnosis.json"
+    },
+    {
+      "label": "hkunlp/instructor-base float16 P800 归因与编译证据",
+      "path": "review-local/f06-all-models-20261119/results/9d81952fb4ff9b57c69c-float16-1795115489862182625/failure-diagnosis.json"
+    },
+    {
+      "label": "P60 到 P61 的编译器及回归增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-to-p61.patch"
+    },
+    {
+      "label": "N60 到 N61 的工作区增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n61.patch"
+    },
+    {
+      "label": "累计补丁与二进制指纹",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p61n61.json"
+    },
+    {
+      "label": "完整套件与编译器检查",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-61.json"
+    },
+    {
+      "label": "原生成内核、124 份实发 ELF 和指令段哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-regions61.json"
+    },
+    {
+      "label": "原二进制交错回放",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-perf61.json"
+    },
+    {
+      "label": "工作区逐文件核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied61.json"
+    },
+    {
+      "label": "旧模型入口的失败后重试",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p800-boolean-tile-retry.patch"
+    },
+    {
+      "label": "两版分块、中间分块与主机入口",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-integration61.json"
+    },
+    {
+      "label": "旧 P60 实际降回 128",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-106/variant-p60/tilepolicy/policy.json"
+    },
+    {
+      "label": "P61 实际使用 2048",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-106/variant-p61/tilepolicy/policy.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_xpu_region_tiles.py",
+      "path": "third_party/xpu/python/test/unit/language/test_xpu_region_tiles.py"
+    },
+    {
+      "label": "本地源码 review-local/f06-all-models-20261119/check_boolean_tile_retry.py",
+      "path": "review-local/f06-all-models-20261119/check_boolean_tile_retry.py"
+    }
+  ]
+}

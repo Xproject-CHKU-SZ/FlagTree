@@ -1,0 +1,191 @@
+diff --git a/review-local/f06-all-models-20261119/check_boolean_tile_retry.py b/review-local/f06-all-models-20261119/check_boolean_tile_retry.py
+new file mode 100644
+--- /dev/null
++++ b/review-local/f06-all-models-20261119/check_boolean_tile_retry.py
+@@ -0,0 +1,93 @@
++"""M32 device regression. Run in a fresh process with a single visible P800."""
++import copy
++
++import torch
++import triton
++from torch._inductor.runtime import triton_helpers
++
++from instructor_any_kernel import triton_red__6
++from instructor_clamp_any_kernels import triton_red__10, triton_red__15
++from loader_compat import boolean_inf_reduction_tiles
++
++
++def main():
++    assert torch.cuda.device_count() == 1
++    from torch._inductor.runtime import triton_heuristics as h
++    from torch._inductor.runtime.hints import DeviceProperties
++    import logging
++    logging.getLogger(h.__name__).setLevel(logging.CRITICAL)
++    torch.set_num_threads(1)
++    triton_helpers.set_driver_to_gpu()
++    device=DeviceProperties.create(torch.device('cuda:0'))
++    print('Device',device,flush=True)
++    before=h.CachingAutotuner._precompile_config
++    saved=h.cached_autotune
++    events={}
++    records=[]
++    with boolean_inf_reduction_tiles(events):
++        for dtype,tag in [(torch.float32,'*fp32'),(torch.float16,'*fp16'),(torch.bfloat16,'*bf16')]:
++            for clamp in [False,True]:
++                fn=(triton_red__10 if dtype==torch.float16 else triton_red__15) if clamp else triton_red__6
++                ptrs=[tag,tag,'*i1',tag,'*i1'] if clamp else [tag,tag,'*i1']
++                sig=dict(zip(fn.arg_names,ptrs+['i32','i32','constexpr','constexpr']))
++                cfg=triton.Config(dict(XBLOCK=1,R0_BLOCK=2048),num_warps=16,num_stages=1)
++                attrs={(i,):[('tt.divisibility',16)] for i in range(len(ptrs))}
++                meta=dict(signature=sig,configs=[attrs],device=device,constants={})
++                tuner=h.cached_autotune(dict(x=64,r0_=8192),configs=[cfg],triton_meta=meta,
++                    heuristic_type=h.HeuristicType.REDUCTION,filename=__file__,inductor_meta={})(fn)
++                assert tuner.configs[0].kwargs=={'XBLOCK':1,'R0_BLOCK':2048}
++                count=len(events['changes'])
++                result=tuner._precompile_config(cfg)
++                tile=result.config.kwargs['R0_BLOCK']
++                assert tile==(2048 if count==len(events['changes']) else 128)
++                assert cfg.kwargs=={'XBLOCK':1,'R0_BLOCK':2048}
++                k=result.kernel
++                assert not k.metadata.is_sdnn
++                x=torch.zeros(345600,dtype=dtype)
++                x[2048]=float('inf')
++                x[-1]=-float('inf')
++                a=x.cuda()
++                b=torch.zeros_like(a)
++                sel=torch.tensor([False],device='cuda',dtype=torch.bool)
++                args=(b,b,sel,a) if clamp else (a,b)
++                raw=torch.full((128,),165,dtype=torch.uint8,device='cuda')
++                expected=[0,42]
++                for repeat in range(2):
++                    k[(43,1,1)](*args,raw.view(torch.bool),43,8038)
++                    actual=raw.cpu()
++                    assert actual[:43].nonzero().flatten().tolist()==expected and torch.all(actual[43:]==165)
++                    a.zero_()
++                    expected=[]
++                records.append(dict(dtype=str(dtype),clamp=clamp,tile=tile,passed=True))
++    assert events['restored'] and h.cached_autotune is saved and h.CachingAutotuner._precompile_config is before
++    # Verify that mismatched operators, errors and unsupported signatures never retry.
++    from types import SimpleNamespace
++    def fail(tuner,cfg):
++        attempts.append(cfg.kwargs['R0_BLOCK'])
++        raise RuntimeError(tuner.error)
++    h.CachingAutotuner._precompile_config=fail
++    negative={}
++    try:
++        with boolean_inf_reduction_tiles(negative):
++            for n in range(6):
++                attempts=[]
++                x=SimpleNamespace(fn=fn,heuristic_type=h.HeuristicType.REDUCTION,
++                    error='failed to translate module to LLVM IR',triton_meta=copy.deepcopy(meta))
++                conf=copy.deepcopy(cfg)
++                if n==0:x.error='different exception'
++                elif n==1:x.heuristic_type=h.HeuristicType.POINTWISE
++                elif n==2:x.triton_meta['signature']['out_ptr0']='*fp32'
++                elif n==3:x.fn=SimpleNamespace(src='unrelated')
++                elif n==4:conf.kwargs['R0_BLOCK']=128
++                elif n==5:conf.kwargs['R1_BLOCK']=16
++                try:h.CachingAutotuner._precompile_config(x,conf)
++                except RuntimeError as err:assert str(err)==x.error
++                else:raise AssertionError(n)
++                assert len(attempts)==1,(n,attempts)
++    finally:h.CachingAutotuner._precompile_config=before
++    assert negative['restored'] and not negative['changes']
++    print('tile policy',len(records),[r['tile'] for r in records],negative['restored'])
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/review-local/f06-all-models-20261119/loader_compat.py b/review-local/f06-all-models-20261119/loader_compat.py
+--- a/review-local/f06-all-models-20261119/loader_compat.py
++++ b/review-local/f06-all-models-20261119/loader_compat.py
+@@ -841,54 +841,51 @@
+ 
+ @contextmanager
+ def boolean_inf_reduction_tiles(record):
++    """Try the requested tile. Only retry a failed boolean reduction on older XPU compilers."""
+     from torch._inductor.runtime import triton_heuristics as heuristics
+ 
+     digest = hashlib.sha256(Path(heuristics.__file__).read_bytes()).hexdigest()
+     if digest != '0dd634ba30beddd0a4ea6f4ed0bdaf24ecc4d92071e0bc11ad4b070715157662':
+         raise RuntimeError('Unvalidated Inductor autotune implementation')
+-    original = heuristics.cached_autotune
+-    signature = inspect.signature(original)
++    cls = heuristics.CachingAutotuner
++    original = cls._precompile_config
+     record.update(heuristic_sha256=digest, changes=[], restored=False)
+ 
+-    def cached_autotune(*args, **kwargs):
+-        bound = signature.bind(*args, **kwargs)
+-        bound.apply_defaults()
+-        arguments = dict(bound.arguments)
+-        meta = arguments['triton_meta']
+-        pointers = [v for v in meta['signature'].values() if isinstance(v, str) and v.startswith('*')]
+-        supported = ([f, f, '*i1'] for f in ('*fp16', '*fp32'))
+-        clamped = ([f, f, '*i1', f, '*i1'] for f in ('*fp16', '*fp32'))
+-        if (arguments['heuristic_type'] != heuristics.HeuristicType.REDUCTION
+-                or pointers not in (*supported, *clamped)):
+-            return original(*args, **kwargs)
+-
+-        def decorate(fn):
+-            source = fn.src
+-            configs = arguments['configs']
+-            if ('libdevice.isinf(' in source and 'triton_helpers.any(' in source
+-                    and configs and all(c.kwargs.get('XBLOCK') == 1 and 'R0_BLOCK' in c.kwargs
+-                                        and not any(k.startswith('R1_') for k in c.kwargs) for c in configs)):
+-                bounded = copy.deepcopy(configs)
+-                for config in bounded:
+-                    config.kwargs['R0_BLOCK'] = min(config.kwargs['R0_BLOCK'], 128)
+-                before = [dict(c.kwargs) for c in configs]
+-                after = [dict(c.kwargs) for c in bounded]
+-                if before != after:
+-                    record['changes'].append(dict(source_sha256=hashlib.sha256(source.encode()).hexdigest(),
+-                                                   before=before, after=after,
+-                                                   stage='before_check_autotune_cache'))
+-                    arguments['configs'] = bounded
+-            return original(**arguments)(fn)
+-
+-        return decorate
+-
+-    heuristics.cached_autotune = cached_autotune
++    def compile_with_retry(tuner, cfg):
++        try:
++            return original(tuner, cfg)
++        except RuntimeError as error:
++            message = str(error)
++            if ('unroll control cannot narrow hoisted operand' not in message
++                    and 'failed to translate module to LLVM IR' not in message):
++                raise
++            if (tuner.heuristic_type != heuristics.HeuristicType.REDUCTION
++                    or set(cfg.kwargs) != {'XBLOCK', 'R0_BLOCK'}
++                    or cfg.kwargs['XBLOCK'] != 1 or cfg.kwargs['R0_BLOCK'] <= 128):
++                raise
++            pointers = [v for v in tuner.triton_meta['signature'].values()
++                        if isinstance(v, str) and v.startswith('*')]
++            formats = ('*fp16', '*bf16', '*fp32')
++            signatures = [[f, f, '*i1'] for f in formats] + [[f, f, '*i1', f, '*i1'] for f in formats]
++            source = tuner.fn.src
++            if (pointers not in signatures or 'libdevice.isinf(' not in source
++                    or 'triton_helpers.any(' not in source):
++                raise
++            fallback = copy.deepcopy(cfg)
++            fallback.kwargs['R0_BLOCK'] = 128
++            result = original(tuner, fallback)
++            record['changes'].append(dict(source_sha256=hashlib.sha256(source.encode()).hexdigest(),
++                                          before=[dict(cfg.kwargs)], after=[dict(fallback.kwargs)],
++                                          stage='after_failed_precompile', reason=message[-400:]))
++            return result
++
++    cls._precompile_config = compile_with_retry
+     try:
+         yield record
+     finally:
+-        if heuristics.cached_autotune is cached_autotune:
+-            heuristics.cached_autotune = original
+-        record['restored'] = heuristics.cached_autotune is original
++        if cls._precompile_config is compile_with_retry:
++            cls._precompile_config = original
++        record['restored'] = cls._precompile_config is original
+ 
+ 
+ def validated_boolean_reduction_model_policy(spec, manifest, dtype, output_directory):

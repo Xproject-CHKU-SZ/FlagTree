@@ -1,0 +1,55 @@
+{
+  "id": "U26h",
+  "title": "TLE 私有 LM 带掩码写入在分块后无法通过布局校验",
+  "location": "TLECoreTiling.cpp · tt.store",
+  "cause": "私有本地指针和写入值采用新布局，存储谓词仍保留旧布局。指针与谓词类型不匹配。",
+  "effect": "先把描述符复制入 LM、再将最后五列清零时，编译器在 tt.store 报 mask type matches ptr type 校验失败，未生成设备内核。",
+  "fix": "在写入点转换本地存储的谓词布局，避免将带谓词写入打包为无条件存储。逐标量保护写入，保留 BF16 回写转换。",
+  "covered": [],
+  "refs": {},
+  "issueTitle": "[XPU] 私有 LM 的掩码写入在分块后无法通过布局校验",
+  "prKey": "U26h",
+  "prTitle": "[XPU] 同步私有 LM 写入的谓词布局并逐元素保护写回",
+  "patch": [
+    "U26h.patch"
+  ],
+  "scope": "官方 XPU Release，离线编译",
+  "validation": "原版掩码写零 6/6 编译失败，候选编译 12/12。待逐行结果、假谓词保持和保护区实卡验证。",
+  "checks": [
+    "base/guardstore",
+    "U26h/guardstore"
+  ],
+  "note": "U26a 的数值问题和 U26b 的掩码读分别保留。",
+  "example": "U26h",
+  "state": "Issue 可提，PR 待复核",
+  "source": [
+    "/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/test.json",
+    "/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/U26h/tests/guardstore/test.json"
+  ],
+  "existing": null,
+  "repo": "FlagTree",
+  "cmd": null,
+  "texts": {},
+  "files": {
+    "U26h.patch": "patches/U26h.patch",
+    "U26h.series": "series/U26h.series",
+    "U26h-repro.zip": "repro/U26h-repro.zip"
+  },
+  "run": "python3 -m pytest -q test_local_store.py -k test_binary",
+  "members": [
+    "U26h"
+  ],
+  "patch_sha256": {
+    "U26h.patch": "90220526a514ba937a8bedecd9371594f28f24f0c36d30509d8f922979d58f90"
+  },
+  "baseline": "c4133920ea8851ec60f756f3c8b2a75425b7c778",
+  "pr_verification": {
+    "status": "待复核",
+    "local": "guardstore 离线编译或 IR 12/12",
+    "device": "缺可采信完整套件",
+    "scope": "原版掩码写零 6/6 编译失败，候选编译 12/12。待逐行结果、假谓词保持和保护区实卡验证。",
+    "receipt": "evidence/pr-verification/U26h/receipt.json",
+    "tree": "740b0334acb738fb759809b6251b1e91e610fb39"
+  },
+  "historical_scope": "原 receipts、variants 及下列旧运行结果仅作历史对照。验收以 pr_verification 为准。"
+}

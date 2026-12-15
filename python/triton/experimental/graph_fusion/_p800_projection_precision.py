@@ -10,6 +10,7 @@ from ._source_precision import from_transformer_module
 
 
 _SIGLIP_LAYER = 'transformers.models.siglip.modeling_siglip.SiglipEncoderLayer'
+_SIGLIP2_LAYER = 'transformers.models.siglip2.modeling_siglip2.Siglip2EncoderLayer'
 _MODERN_ATTN = 'transformers.models.modernbert.modeling_modernbert.ModernBertAttention'
 
 
@@ -58,22 +59,23 @@ def _encoder_projection(node):
     if not all(isinstance(t, torch.Tensor) and t.device.type == 'cuda' and t.dtype == torch.float32
                for t in (a, weight)) or a.ndim != 3 or weight.ndim != 2:
         return None
-    if any(type(s) is not int for s in weight.shape):
+    if (a.device != weight.device or type(a.shape[-1]) is not int or
+            any(type(s) is not int or s <= 0 for s in weight.shape) or a.shape[-1] != weight.shape[1]):
         return None
     if b is not None:
         bias = _value(b)
-        if not isinstance(bias, torch.Tensor) or bias.device != a.device:
+        if (not isinstance(bias, torch.Tensor) or bias.device != a.device or not bias.is_contiguous()
+                or bias.ndim != 1 or type(bias.shape[0]) is not int or bias.shape[0] != weight.shape[0]):
             return None
         if bias.dtype != torch.float32:
             # The P800 functional Linear and its vendor lowering accept a
             # narrow bias with FP32 operands. aten.linear does not.
-            if (bias.dtype not in (torch.float16, torch.bfloat16) or not bias.is_contiguous()
-                    or bias.ndim != 1 or type(bias.shape[0]) is not int or bias.shape[0] != weight.shape[0]
+            if (bias.dtype not in (torch.float16, torch.bfloat16)
                     or not (node.target is F.linear or str(node.target) in (
                         '_dynamo_workaround.linear', '_dynamo_workaround.linear.default'))):
                 return None
     n, k = weight.shape
-    if b is not None and (n, k) in ((768, 768), (3072, 768), (768, 3072)) and from_transformer_module(node, _SIGLIP_LAYER):
+    if b is not None and from_transformer_module(node, _SIGLIP_LAYER, _SIGLIP2_LAYER):
         return 'siglip_encoder', (x, w, b)
     if b is None and (n, k) == (768, 768) and from_transformer_module(node, _MODERN_ATTN):
         return 'modernbert_attention_output', (x, w, b)

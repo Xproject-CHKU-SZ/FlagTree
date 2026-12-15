@@ -40,7 +40,7 @@ def _plan(source, binding):
             return None
         direct = len(shape) == 2 or (len(returns) == 1 and isinstance(returns[0], ast.Name))
         if direct:
-            if dtype not in ('float16', 'float32') or (len(shape) == 2 and stride != (shape[1], 1)):
+            if len(shape) == 2 and stride != (shape[1], 1):
                 return None
             returned = [v.id for v in returns]
             if sorted(returned) != sorted(outputs):

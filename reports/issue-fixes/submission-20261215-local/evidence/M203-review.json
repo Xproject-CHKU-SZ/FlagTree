@@ -1,0 +1,159 @@
+{
+  "id": "M203",
+  "title": "FP64 写回 BF16 时发生二次舍入",
+  "original_title": "XPU 解释器将 FP64 写入 BF16 时经由 FP32 二次舍入",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "XPU / Python 解释器",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M202、M203 共用一份 PR 草稿。该组有独立补丁。",
+  "target": "M202",
+  "assessment": "新补",
+  "selected": "M203",
+  "issue": "drafts/M203/issue.md",
+  "pr_group": "M202",
+  "status": "主机解释器已本地修复，双环境复核通过",
+  "fix": "从原 FP64 值直接生成目标格式，保留相对中点的位置。",
+  "observation": "已覆盖 BF16 正负相邻值中点、两侧邻居和溢出。与 M202 共享测试。",
+  "files": [
+    "third_party/xpu/python/triton/runtime/interpreter.py",
+    "third_party/xpu/python/test/unit/language/test_interpreter_bits.py"
+  ],
+  "related": [
+    "M201",
+    "M202"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "M202"
+  ],
+  "evidence": [
+    {
+      "label": "cpurows3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows3/result.json"
+    },
+    {
+      "label": "cpurows4 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows4/result.json"
+    },
+    {
+      "label": "cpurows5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows5/result.json"
+    },
+    {
+      "label": "双版本结果及源文件哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/interpreter-39.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 22,
+  "unavailable": [],
+  "pr": "drafts/M202/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　普通写回路径先把 FP64 转成 FP32，再编码为 BF16（interpreter.py）。\n\n**后果**　跨越舍入中点，261,116 个样本中有 65,278 项不同。\n\n**处理**　从原 FP64 值直接生成目标格式，保留相对中点的位置。\n\n**验证**　已覆盖 BF16 正负相邻值中点、两侧邻居和溢出。与 M202 共享测试。\n\nM202、M203 共用一份 PR 草稿。该组有独立补丁。",
+  "baseline": "官方原版直接编码 FP64 通过，但普通写回误经 FP32 导致 261116 个测试值中 65278 个不同。",
+  "original_evidence": "全 BF16 正负相邻间隔的中点、两侧 FP64 邻居、编码点及溢出样本通过。两种写回和向零舍入均核对。",
+  "latest_notes": [
+    "2026-12-15 跨精度续验，XPU 解释执行与舍入回归，M203。官方原版直接编码 FP64 通过，但普通写回误经 FP32 导致 261116 个测试值中 65278 个不同。原始 FP64 直接进入目标位格式编码，保留源值相对舍入中点的位置。全 BF16 正负相邻间隔的中点、两侧 FP64 邻居、编码点及溢出样本通过。两种写回和向零舍入均核对。 覆盖官方 P72 和工作区 N71 加独立解释器增量，F06 v24，主机解释执行。FP8 仅验证五种格式的有限编码回环及 NaN 分类。"
+  ],
+  "source_refs": [
+    {
+      "label": "XPU 解释执行与舍入回归逐项复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/next39r.json"
+    },
+    {
+      "label": "rnd0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd0/result.json"
+    },
+    {
+      "label": "rnd1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd1/result.json"
+    },
+    {
+      "label": "rnd5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd5/result.json"
+    },
+    {
+      "label": "rnd6 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd6/result.json"
+    },
+    {
+      "label": "rnd7 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd7/result.json"
+    },
+    {
+      "label": "formats0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats0/result.json"
+    },
+    {
+      "label": "formats1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats1/result.json"
+    },
+    {
+      "label": "formats2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats2/result.json"
+    },
+    {
+      "label": "formats3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats3/result.json"
+    },
+    {
+      "label": "cpurows1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows1/result.json"
+    },
+    {
+      "label": "cpurows2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows2/result.json"
+    },
+    {
+      "label": "cpurows3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows3/result.json"
+    },
+    {
+      "label": "cpurows4 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows4/result.json"
+    },
+    {
+      "label": "cpurows5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows5/result.json"
+    },
+    {
+      "label": "双版本结果及源文件哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/interpreter-39.json"
+    },
+    {
+      "label": "相邻舍入与完整位型回归",
+      "path": "third_party/xpu/python/test/unit/language/test_interpreter_bits.py"
+    },
+    {
+      "label": "原始核解释执行",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/cpurows.py"
+    },
+    {
+      "label": "写回前后对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/roundprobe.py"
+    },
+    {
+      "label": "official 解释器专用增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-interpreter-39.patch"
+    },
+    {
+      "label": "workspace 解释器专用增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-interpreter-39.patch"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/triton/runtime/interpreter.py",
+      "path": "third_party/xpu/python/triton/runtime/interpreter.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_interpreter_bits.py",
+      "path": "third_party/xpu/python/test/unit/language/test_interpreter_bits.py"
+    }
+  ]
+}

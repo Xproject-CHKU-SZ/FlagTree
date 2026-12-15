@@ -1,0 +1,17 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp
+@@ -2441,6 +2441,13 @@
+         unordered = false;
+         return;
+       }
++      // A lane mask can select BF16 loads before a reduction whose
++      // result goes straight to GM, without any BF16 LM store.
++      if (isa<arith::SelectOp, triton::xpu::VSelectOp>(op)) {
++        DenseSet<Operation *> visited;
++        if (tleDependsOnLaneIndex(op->getOperand(0), visited))
++          unordered = false;
++      }
+       if (!op->hasAttr("xpu.lm_bf16"))
+         return;
+       ++bf16Ops;

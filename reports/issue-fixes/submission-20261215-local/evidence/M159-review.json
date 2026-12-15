@@ -1,0 +1,213 @@
+{
+  "id": "M159",
+  "title": "KL3 长序列掩码池化的双归约在 UnrollControl 阶段拒绝切片",
+  "original_title": "KL3 长序列掩码池化的双归约在 UnrollControl 阶段拒绝切片",
+  "date": "2026-12-15",
+  "group": "本地 F06 与集成",
+  "component": "P800 Inductor 掩码平均池化",
+  "action": "新补问题",
+  "owner": "FlagTree",
+  "reason": "底层原核仍有故障，F06 已绕行。保留原核反例，暂不生成修复 PR。",
+  "target": "",
+  "assessment": "新补",
+  "selected": "M159",
+  "issue": "drafts/M159/issue.md",
+  "pr_group": "",
+  "status": "F06 FP32 调优候选已规避，原生编译与 FP16 长序列仍受影响",
+  "fix": "对已匹配的长序列改用两个独立求和，保留原融合核复现。",
+  "observation": "F06 备选路径已有输出对照。原始展开失败仍需单独修复。",
+  "files": [
+    "python/triton/experimental/graph_fusion/_p800_model_schedule.py",
+    "python/test/unit/runtime/test_graph_fusion_row_search.py",
+    "python/triton/experimental/graph_fusion/_p800_model_schedule.py:preserve_masked_mean_sums",
+    "python/triton/experimental/graph_fusion/_model_inductor.py:compile_native_inductor",
+    "python/test/unit/runtime/test_graph_fusion_masked_mean_precision.py"
+  ],
+  "related": [
+    "F38",
+    "M158"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [],
+  "evidence": [
+    {
+      "label": "首轮超时和调用栈",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-64/variant-n52/pairfp32/run.log.zst"
+    },
+    {
+      "label": "FP32 六形状重试",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-65/variant-n52/pairfp32/pair.json"
+    },
+    {
+      "label": "BF16 六形状连续运行",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-65/variant-p53/pairbf16/pair.json"
+    },
+    {
+      "label": "v12 变更范围及校验器回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-validation12.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 36,
+  "unavailable": [],
+  "pr": "",
+  "compatible_files": [],
+  "draft": "仅 Issue",
+  "type": "新增草稿",
+  "editorial": "**定位**　双归约遇到长序列和末维零步长的掩码，展开阶段拒绝切片（UnrollControl.cpp）。\n\n**后果**　原融合核不能生成可执行程序。\n\n**修复建议**　对已匹配的长序列改用两个独立求和，保留原融合核复现。\n\n**验证**　F06 备选路径已有输出对照。原始展开失败仍需单独修复。\n\n保留原核失败记录。绕行结果仅适用于已测配置。",
+  "baseline": "16×151、16×119、16×164、16×112 的 FP32 池化归约在发射前失败。UnrollControl 无法收窄循环外提的非广播常量操作数。",
+  "original_evidence": "默认 FP32 校验覆盖四种原失败形状，均选中 inductor_p800_tuned。保留原始分母下限与精度门槛。",
+  "latest_notes": [
+    "2026-12-15 跨精度复核，Inductor 目标识别及掩码求和的输入精度，M159。独立 v11，保留实际 FP32、FP16、BF16 输入，Int64 掩码转 FP32。每版 18 组的商、分子、分母、乘积共 72 个 FP32 输出都与同操作数 P800 eager FP32 逐位相同。F06 保留两次原生求和。N52 连续完成。P53 的 BF16 在 119×384 处进入 Inductor 选优计时，两次栈均在 torch.cuda.synchronize，超时 124。最后四形状用独立进程通过。未将分进程结果算作连续全过，未改变底层原生双归约。",
+    "2026-12-15 跨精度复核，v12 双求和连续调用与重试，M159。v12，P53、N52 各三精度各 6 个形状，72 个输出逐位相同。N52 的 FP32 首次 3/6 后同步超时，完整重跑 6/6。P800 KL3，FP32、FP16、BF16 实际输入和 Int64 掩码，各精度六形状分别同进程回放。全部输入、FP32 商、分子、分母与乘积的哈希和 v11、同操作数设备 eager FP32 比较一致。N52 首次 151×384 的两次栈均在 Inductor 选优计时的 torch.cuda.synchronize，超时 124。P53 的 v11 在 BF16 的 119×384 发生过同类阻塞，v12 完整通过。两次原生求和均保留，未认定阻塞已修复、原生双归约融合正确或整模已通过。"
+  ],
+  "source_refs": [
+    {
+      "label": "长序列编译失败",
+      "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/tiles/localdriver_tiles.json"
+    },
+    {
+      "label": "仅修短序列的对照",
+      "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/guarded/localdriver_guard32.json"
+    },
+    {
+      "label": "完整复测",
+      "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/paired/localdriver_full32.json"
+    },
+    {
+      "label": "掩码配对求和差分与自动化回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/pairs/changes.diff"
+    },
+    {
+      "label": "修改后本地 CPU 逐项回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/cpu-pairs2.json"
+    },
+    {
+      "label": "v2 wheel 清单与原包校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/v2/build.json"
+    },
+    {
+      "label": "完整、分段、评分入口重放",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/v2/dispatch.json"
+    },
+    {
+      "label": "13 份设备回执校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/measured-b.json"
+    },
+    {
+      "label": "6 种形状、24 个 FP32 输出",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/pairfp16/pair.json"
+    },
+    {
+      "label": "超时前两个形状",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/pairbf16/pair.json"
+    },
+    {
+      "label": "退出 124 的设备记录",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/pairbf16/receipt.json"
+    },
+    {
+      "label": "同操作数与公开输出检查",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/pair_card.py"
+    },
+    {
+      "label": "v11 实机样本与超时记录",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-v11-15.json"
+    },
+    {
+      "label": "独立 wheel 及原始文件指纹",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/v11/build.json"
+    },
+    {
+      "label": "fixedP 实际执行的 177 个用例",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/audit11-5/fixedP/verified-wrap/suite.json"
+    },
+    {
+      "label": "fixedP 编译器与测试哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/audit11-5/fixedP/verified-wrap/receipt.json"
+    },
+    {
+      "label": "fixedN 实际执行的 177 个用例",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/audit11-5/fixedN/verified-wrap/suite.json"
+    },
+    {
+      "label": "fixedN 编译器与测试哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/audit11-5/fixedN/verified-wrap/receipt.json"
+    },
+    {
+      "label": "BF16 掩码归约未完成的实机回执",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/audit11-5/fixedN/pairbf16/receipt.json"
+    },
+    {
+      "label": "U12 单文件对照与 345 项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-target53.json"
+    },
+    {
+      "label": "三精度输入与全部输出哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-pairs52.json"
+    },
+    {
+      "label": "原始计时阻塞栈",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-62/variant-p53/pairbf16/run.log.zst"
+    },
+    {
+      "label": "官方缺少 U12 的错误",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-61/variant-p52/pairfp32/pair.json"
+    },
+    {
+      "label": "BF16 连续回放",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-61/variant-n52/pairbf16/pair.json"
+    },
+    {
+      "label": "修订版指纹",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p53n52.json"
+    },
+    {
+      "label": "P52 追加 U12",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-target53.patch"
+    },
+    {
+      "label": "官方累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p53.patch"
+    },
+    {
+      "label": "v12 逐项输入与输出比对",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-pairs12.json"
+    },
+    {
+      "label": "首轮超时和调用栈",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-64/variant-n52/pairfp32/run.log.zst"
+    },
+    {
+      "label": "FP32 六形状重试",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-65/variant-n52/pairfp32/pair.json"
+    },
+    {
+      "label": "BF16 六形状连续运行",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-65/variant-p53/pairbf16/pair.json"
+    },
+    {
+      "label": "v12 变更范围及校验器回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-validation12.json"
+    },
+    {
+      "label": "本地源码 python/triton/experimental/graph_fusion/_p800_model_schedule.py",
+      "path": "python/triton/experimental/graph_fusion/_p800_model_schedule.py"
+    },
+    {
+      "label": "本地源码 python/test/unit/runtime/test_graph_fusion_row_search.py",
+      "path": "python/test/unit/runtime/test_graph_fusion_row_search.py"
+    },
+    {
+      "label": "本地源码 python/triton/experimental/graph_fusion/_model_inductor.py",
+      "path": "python/triton/experimental/graph_fusion/_model_inductor.py"
+    },
+    {
+      "label": "本地源码 python/test/unit/runtime/test_graph_fusion_masked_mean_precision.py",
+      "path": "python/test/unit/runtime/test_graph_fusion_masked_mean_precision.py"
+    }
+  ]
+}

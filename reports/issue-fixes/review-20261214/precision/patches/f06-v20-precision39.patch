@@ -1,0 +1,271 @@
+diff --git a/python/test/unit/runtime/test_graph_fusion_model_inductor.py b/python/test/unit/runtime/test_graph_fusion_model_inductor.py
+--- a/python/test/unit/runtime/test_graph_fusion_model_inductor.py
++++ b/python/test/unit/runtime/test_graph_fusion_model_inductor.py
+@@ -801,6 +801,15 @@
+             self.assertEqual(seen,[dict(resource_kind='sdnn',buffer_size_limit=512)])
+             self.assertIs(triton.compile,compile)
+ 
++    def test_pointwise_buffers_include_all_live_reads(self):
++        from triton.experimental.graph_fusion._p800_model_schedule import _sdnn_pointwise_block
++        for dtype, n, expect in (('*fp32', 3, 131072), ('*fp32', 4, 65536), ('*bf16', 4, 65536),
++                                 ('*fp16', 4, 131072), ('*fp16', 7, 65536), ('*fp32', 8, 32768)):
++            signature = {f'p{i}': dtype for i in range(n + 1)}
++            self.assertEqual(_sdnn_pointwise_block(signature, {}), expect)
++            self.assertEqual(_sdnn_pointwise_block({'p': dtype}, {'num_load': n}), expect)
++        self.assertEqual(_sdnn_pointwise_block({'p': '*fp16', 'q': '*fp32'}, {'num_load': 4}), 65536)
++
+     def test_legacy_kl3_resource_still_requires_binary_evidence(self):
+         from types import SimpleNamespace
+         from unittest.mock import patch
+diff --git a/python/test/unit/runtime/test_graph_fusion_operator_precision.py b/python/test/unit/runtime/test_graph_fusion_operator_precision.py
+--- a/python/test/unit/runtime/test_graph_fusion_operator_precision.py
++++ b/python/test/unit/runtime/test_graph_fusion_operator_precision.py
+@@ -21,6 +21,37 @@
+ 
+ 
+ class PrecisionBoundaryTests(unittest.TestCase):
++    def test_embedding_bag_preserves_native_reduction_and_live_offsets(self):
++        for dtype in (torch.float16, torch.bfloat16):
++            for index_type in (torch.int32, torch.int64):
++                for mode in ('sum', 'mean', 'max'):
++                    class Bags(torch.nn.Module):
++                        def forward(self, x, w, o):
++                            return F.embedding_bag(input=x, weight=w, offsets=o, padding_idx=0,
++                                                   mode=mode, include_last_offset=True)
++                    x = torch.tensor([0, 3, 1, 5, 4, 3], dtype=index_type)
++                    w = torch.randn(7, 9, dtype=dtype)
++                    o = torch.tensor([0, 3, 3, 6], dtype=index_type)
++                    gm = capture(Bags(), (x, w, o))
++                    rows = preserve_native_compute(gm)
++                    self.assertEqual(rows[0]['action'], 'native_compute_boundary')
++                    for offsets in (o, o.new_tensor([0, 1, 4, 6])):
++                        torch.testing.assert_close(gm(x, w, offsets), Bags()(x, w, offsets), atol=0, rtol=0)
++
++    def test_implicit_offsets_and_mutating_bag(self):
++        x = torch.tensor([[0, 3, 1], [5, 4, 3]])
++        for dtype in (torch.float16, torch.bfloat16):
++            w = torch.randn(7, 9, dtype=dtype)
++            for limit in (None, 0.5):
++                gm = capture(lambda x, w: F.embedding_bag(x, w, max_norm=limit), (x, w.clone()))
++                rec = preserve_native_compute(gm)
++                expected = 'native_compute_boundary' if limit is None else 'native_candidate_required'
++                self.assertEqual(rec[0]['action'], expected)
++                live = w.clone()
++                ref = w.clone()
++                torch.testing.assert_close(gm(x, live), F.embedding_bag(x, ref, max_norm=limit), atol=0, rtol=0)
++                self.assertTrue(torch.equal(live, ref))
++
+     def test_native_low_linear_keeps_casts_and_both_public_outputs(self):
+         class Model(torch.nn.Module):
+             def forward(self, x, w, b):
+diff --git a/python/test/unit/runtime/test_p800_projection_precision.py b/python/test/unit/runtime/test_p800_projection_precision.py
+--- a/python/test/unit/runtime/test_p800_projection_precision.py
++++ b/python/test/unit/runtime/test_p800_projection_precision.py
+@@ -62,6 +62,26 @@
+                 linear.meta['nn_module_stack'] = {'owner': ('encoder', owner)}
+                 self.assertIsNone(precision._encoder_projection(linear))
+ 
++    def test_reviewed_encoder_respects_bias_dtype_and_device(self):
++        mode = FakeTensorMode()
++        for dtype in (torch.float32, torch.float16, torch.bfloat16):
++            for kind in ('siglip', 'siglip2'):
++                for op in (F.linear, torch.ops.aten.linear.default):
++                    graph = fx.Graph()
++                    args = []
++                    for name, shape in [('x', (2, 3, 17)), ('w', (19, 17)), ('b', (19,))]:
++                        node = graph.placeholder(name)
++                        value = torch.empty(shape, device='meta', dtype=dtype if name == 'b' else torch.float32)
++                        node.meta['val'] = FakeTensor(mode, value, torch.device('cuda:0'))
++                        args.append(node)
++                    dot = graph.call_function(op, (), dict(input=args[0], weight=args[1], bias=args[2]))
++                    owner = f'transformers.models.{kind}.modeling_{kind}.{kind.capitalize()}EncoderLayer'
++                    dot.meta['nn_module_stack'] = {'owner': ('encoder', owner)}
++                    allowed = dtype == torch.float32 or op is F.linear
++                    self.assertEqual(precision._encoder_projection(dot) is not None, allowed)
++                    args[1].meta['val'] = FakeTensor(mode, torch.empty((19, 17), device='meta'), torch.device('cuda:1'))
++                    self.assertIsNone(precision._encoder_projection(dot))
++
+     def test_private_pool_projections_preserve_both_outputs(self):
+         rng = torch.Generator().manual_seed(17)
+         def sample(*size):
+diff --git a/python/triton/experimental/graph_fusion/_operator_precision.py b/python/triton/experimental/graph_fusion/_operator_precision.py
+--- a/python/triton/experimental/graph_fusion/_operator_precision.py
++++ b/python/triton/experimental/graph_fusion/_operator_precision.py
+@@ -35,6 +35,17 @@
+         _lower_direct(target, torch.ops.aten.relu.default)
+     elif op is _clamp:
+         _lower_direct(target, torch.ops.aten.clamp.default)
++    elif op is _embedding_bag:
++        @register_lowering(target, type_promotion_kind=None)
++        def lower(ids, weight, offsets, mode, last, padding, sample_weights):
++            if offsets is None:
++                # F.embedding_bag builds the implicit offsets for a 2D input.
++                return fallback_handler(target, add_to_fallback_set=False)(
++                    ids, weight, offsets, mode, last, padding, sample_weights)
++            native = torch.ops.aten.embedding_bag.padding_idx
++            return fallback_handler(native, add_to_fallback_set=False)(
++                weight, ids, offsets, False, {'sum': 0, 'mean': 1, 'max': 2}[mode],
++                False, sample_weights, last, padding)[0]
+     elif op is _matmul:
+         @register_lowering(target, type_promotion_kind=None)
+         def lower(x, y, kind):
+@@ -287,6 +298,56 @@
+ @_normalize.register_fake
+ def _normalize_fake(x, p, dim, eps):
+     return F.normalize(x, p=p, dim=dim, eps=eps)
++
++
++@torch.library.custom_op('flagtree_p800::precision_embedding_bag', mutates_args=())
++def _embedding_bag(ids: torch.Tensor, weight: torch.Tensor, offsets: torch.Tensor | None,
++                   mode: str, last: bool, padding: int | None, sample_weights: torch.Tensor | None) -> torch.Tensor:
++    return F.embedding_bag(ids, weight, offsets, mode=mode, include_last_offset=last,
++                           padding_idx=padding, per_sample_weights=sample_weights)
++
++
++@_embedding_bag.register_fake
++def _bag_fake(ids, weight, offsets, mode, last, padding, sample_weights):
++    return F.embedding_bag(ids, weight, offsets, mode=mode, include_last_offset=last,
++                           padding_idx=padding, per_sample_weights=sample_weights)
++
++
++def _bag_operands(node):
++    names = ('input', 'weight', 'offsets', 'max_norm', 'norm_type', 'scale_grad_by_freq',
++             'mode', 'sparse', 'per_sample_weights', 'include_last_offset', 'padding_idx')
++    if (len(node.args) > len(names) or set(node.kwargs) - set(names)
++            or set(names[:len(node.args)]) & node.kwargs.keys()):
++        return None
++    bound = dict(zip(names, node.args), **node.kwargs)
++    ids, weight, offsets = (bound.get(k) for k in names[:3])
++    x, w, o = map(_value, (ids, weight, offsets))
++    mode = bound.get('mode', 'mean')
++    last = bound.get('include_last_offset', False)
++    pad = bound.get('padding_idx')
++    sample = bound.get('per_sample_weights')
++    # max_norm mutates the weight. Sparse gradients, malformed indices,
++    # and mixed sample weights must retain the original functional call.
++    if (bound.get('max_norm') is not None or bound.get('sparse', False) is not False
++            or bound.get('scale_grad_by_freq', False) is not False
++            or type(mode) is not str or mode not in ('sum', 'mean', 'max')
++            or type(last) is not bool or (pad is not None and type(pad) is not int)
++            or not isinstance(x, torch.Tensor) or not isinstance(w, torch.Tensor)
++            or w.ndim != 2 or w.dtype not in LOW or x.dtype not in (torch.int32, torch.int64)
++            or x.device != w.device):
++        return None
++    if offsets is None:
++        if x.ndim != 2:
++            return None
++    elif (x.ndim != 1 or not isinstance(o, torch.Tensor) or o.ndim != 1
++          or o.dtype != x.dtype or o.device != w.device):
++        return None
++    if sample is not None:
++        v = _value(sample)
++        if (mode != 'sum' or not isinstance(v, torch.Tensor) or v.device != w.device
++                or v.dtype != w.dtype or v.shape != x.shape):
++            return None
++    return ids, weight, offsets, mode, last, pad, sample
+ 
+ 
+ def preserve_native_compute(gm):
+@@ -429,6 +490,10 @@
+                 op, args = _conv2d, (bound['input'], bound['weight'], bound.get('bias'),
+                     pair(bound.get('stride', 1)), pair(bound.get('padding', 0)),
+                     pair(bound.get('dilation', 1)), bound.get('groups', 1))
++        elif node.op == 'call_function' and node.target is F.embedding_bag:
++            bound = _bag_operands(node)
++            if bound is not None:
++                op, args = _embedding_bag, bound
+         elif node.op == 'call_function' and node.target is F.embedding:
+             names = ('input', 'weight', 'padding_idx', 'max_norm', 'norm_type', 'scale_grad_by_freq', 'sparse')
+             bound = dict(zip(names, node.args), **node.kwargs)
+diff --git a/python/triton/experimental/graph_fusion/_p800_model_schedule.py b/python/triton/experimental/graph_fusion/_p800_model_schedule.py
+--- a/python/triton/experimental/graph_fusion/_p800_model_schedule.py
++++ b/python/triton/experimental/graph_fusion/_p800_model_schedule.py
+@@ -166,6 +166,14 @@
+                     kwargs['options']['enable_fp_fusion'] = bool(fp_fusion)
+                 if resource_kind is not None:
+                     kwargs['options']['resource_kind'] = resource_kind
++                    # KL3's original backend accepts only the boolean switch.
++                    # Forward it for actual JIT sources. The emitted metadata
++                    # must still independently confirm the resource.
++                    if resource_kind == 'sdnn' and hasattr(source, 'signature'):
++                        from triton.backends.xpu.compiler import XPUOptions
++                        fields = XPUOptions.__dataclass_fields__
++                        if 'is_sdnn' in fields and 'resource_kind' not in fields:
++                            kwargs['options']['is_sdnn'] = True
+                 if sdnn_tensor_bytes is not None:
+                     kwargs['options']['xpu_sdnn_tensor_bytes'] = sdnn_tensor_bytes
+             result = original(source, *args, **kwargs)
+@@ -506,6 +514,23 @@
+     return apply
+ 
+ 
++def _sdnn_pointwise_block(signature, metadata):
++    """Bound simultaneously live input tiles under KL3's SDNN buffer budget."""
++    # The output can reuse an input buffer. BF16 arithmetic materializes
++    # FP32 temporaries. Count repeated reads even when a pointer is shared.
++    pointers = [t for t in signature.values() if isinstance(t, str) and t.startswith('*')]
++    stores = metadata.get('num_store', 1)
++    loads = metadata.get('num_load', 0)
++    if not isinstance(stores, int) or not isinstance(loads, int):
++        return 131072
++    live = max(1, loads, stores, len(pointers) - stores)
++    width = 2 if pointers and all(t == '*fp16' for t in pointers) else 4
++    block = 131072
++    while block > 1 and block * live * width > 1605632:
++        block //= 2
++    return block
++
++
+ def _p800_resource_config(kind, *args, **kwargs):
+     """Persist an EW/DMA candidate through Inductor's deferred compilation.
+ 
+@@ -515,7 +540,8 @@
+     from torch._inductor.runtime.triton_heuristics import fixed_config
+     buffer_bytes = 512 if kind == 'sdnn' else kwargs['triton_meta'].get('buffer_size_limit',512)
+     if kind == 'sdnn':
+-        kwargs['config'] = dict(kwargs['config'], XBLOCK=131072)
++        block = _sdnn_pointwise_block(kwargs['triton_meta'].get('signature', {}), kwargs.get('inductor_meta') or {})
++        kwargs['config'] = dict(kwargs['config'], XBLOCK=block)
+     kwargs['triton_meta'] = dict(kwargs['triton_meta'], buffer_size_limit=buffer_bytes)
+     decorate = fixed_config(*args, **kwargs)
+     def apply(fn):
+diff --git a/python/triton/experimental/graph_fusion/_p800_projection_precision.py b/python/triton/experimental/graph_fusion/_p800_projection_precision.py
+--- a/python/triton/experimental/graph_fusion/_p800_projection_precision.py
++++ b/python/triton/experimental/graph_fusion/_p800_projection_precision.py
+@@ -10,6 +10,7 @@
+ 
+ 
+ _SIGLIP_LAYER = 'transformers.models.siglip.modeling_siglip.SiglipEncoderLayer'
++_SIGLIP2_LAYER = 'transformers.models.siglip2.modeling_siglip2.Siglip2EncoderLayer'
+ _MODERN_ATTN = 'transformers.models.modernbert.modeling_modernbert.ModernBertAttention'
+ 
+ 
+@@ -58,22 +59,23 @@
+     if not all(isinstance(t, torch.Tensor) and t.device.type == 'cuda' and t.dtype == torch.float32
+                for t in (a, weight)) or a.ndim != 3 or weight.ndim != 2:
+         return None
+-    if any(type(s) is not int for s in weight.shape):
++    if (a.device != weight.device or type(a.shape[-1]) is not int or
++            any(type(s) is not int or s <= 0 for s in weight.shape) or a.shape[-1] != weight.shape[1]):
+         return None
+     if b is not None:
+         bias = _value(b)
+-        if not isinstance(bias, torch.Tensor) or bias.device != a.device:
++        if (not isinstance(bias, torch.Tensor) or bias.device != a.device or not bias.is_contiguous()
++                or bias.ndim != 1 or type(bias.shape[0]) is not int or bias.shape[0] != weight.shape[0]):
+             return None
+         if bias.dtype != torch.float32:
+             # The P800 functional Linear and its vendor lowering accept a
+             # narrow bias with FP32 operands. aten.linear does not.
+-            if (bias.dtype not in (torch.float16, torch.bfloat16) or not bias.is_contiguous()
+-                    or bias.ndim != 1 or type(bias.shape[0]) is not int or bias.shape[0] != weight.shape[0]
++            if (bias.dtype not in (torch.float16, torch.bfloat16)
+                     or not (node.target is F.linear or str(node.target) in (
+                         '_dynamo_workaround.linear', '_dynamo_workaround.linear.default'))):
+                 return None
+     n, k = weight.shape
+-    if b is not None and (n, k) in ((768, 768), (3072, 768), (768, 3072)) and from_transformer_module(node, _SIGLIP_LAYER):
++    if b is not None and from_transformer_module(node, _SIGLIP_LAYER, _SIGLIP2_LAYER):
+         return 'siglip_encoder', (x, w, b)
+     if b is None and (n, k) == (768, 768) and from_transformer_module(node, _MODERN_ATTN):
+         return 'modernbert_attention_output', (x, w, b)

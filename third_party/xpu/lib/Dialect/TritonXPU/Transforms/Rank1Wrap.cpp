@@ -311,18 +311,63 @@ struct RepairRank1Wrap : PassWrapper<RepairRank1Wrap, OperationPass<ModuleOp>> {
       auto type =
           MemRefType::get({ShapedType::kDynamic}, oldType.getElementType(),
                           layout, oldType.getMemorySpace());
-      auto source = builder.create<memref::ReinterpretCastOp>(
-          loc, type, view.getSource(), OpFoldResult(wrapped),
-          ArrayRef<OpFoldResult>{length},
-          ArrayRef<OpFoldResult>{builder.getIndexAttr(1)});
-      auto dynamicSource = builder.create<memref::CastOp>(loc, oldType, source);
-      auto dest = builder.create<memref::SubViewOp>(
-          loc, destination, ArrayRef<OpFoldResult>{pos},
-          ArrayRef<OpFoldResult>{length},
-          ArrayRef<OpFoldResult>{builder.getIndexAttr(1)});
-      Operation *copy = dma->clone();
-      copy->setOperands({dynamicSource.getResult(), dest.getResult()});
-      builder.insert(copy);
+      auto transfer = [&](Value from, Value to, Value size) {
+        auto source = builder.create<memref::ReinterpretCastOp>(
+            loc, type, view.getSource(), OpFoldResult(from),
+            ArrayRef<OpFoldResult>{size},
+            ArrayRef<OpFoldResult>{builder.getIndexAttr(1)});
+        auto dynamicSource =
+            builder.create<memref::CastOp>(loc, oldType, source);
+        auto dest = builder.create<memref::SubViewOp>(
+            loc, destination, ArrayRef<OpFoldResult>{to},
+            ArrayRef<OpFoldResult>{size},
+            ArrayRef<OpFoldResult>{builder.getIndexAttr(1)});
+        Operation *copy = dma->clone();
+        copy->setOperands({dynamicSource.getResult(), dest.getResult()});
+        builder.insert(copy);
+      };
+
+      // KL3 converts a BF16 input in rows of 32 FP32 lanes. A converted
+      // DMA starting inside a row drops the leading lanes of subsequent
+      // rows. Split only its unaligned head, keeping the rest as one DMA.
+      constexpr int64_t lanes = 32;
+      bool alignedTile =
+          fullTile && fullWidth % lanes == 0 && period % lanes == 0;
+      if (!alignedTile && oldType.getElementType().isBF16() &&
+          dstType.getElementType().isF32()) {
+        Value row = builder.create<arith::ConstantIndexOp>(loc, lanes);
+        Value base = pos;
+        if (!fullTile)
+          base = builder.create<arith::AddIOp>(
+              loc, pos, materialize(dst.getMixedOffsets()[0]));
+        Value lane = builder.create<arith::RemUIOp>(loc, base, row);
+        Value left = builder.create<arith::SubIOp>(loc, row, lane);
+        Value aligned = builder.create<arith::CmpIOp>(
+            loc, arith::CmpIPredicate::eq, lane, zero);
+        Value head = builder.create<arith::MinUIOp>(loc, length, left);
+        Value first =
+            builder.create<arith::SelectOp>(loc, aligned, length, head);
+        Value more = builder.create<arith::CmpIOp>(
+            loc, arith::CmpIPredicate::ult, first, length);
+        Value two = builder.create<arith::ConstantIndexOp>(loc, 2);
+        Value runs = builder.create<arith::SelectOp>(loc, more, two, one);
+        // Keep a single DMA site inside the wrap loop so the SDNN scheduler
+        // can issue a single completion event for the whole destination.
+        auto parts = builder.create<scf::ForOp>(loc, zero, runs, one);
+        builder.setInsertionPointToStart(parts.getBody());
+        Value iv = parts.getInductionVar();
+        Value skip = builder.create<arith::MulIOp>(loc, iv, first);
+        Value isFirst = builder.create<arith::CmpIOp>(
+            loc, arith::CmpIPredicate::eq, iv, zero);
+        Value rest = builder.create<arith::SubIOp>(loc, length, first);
+        Value size = builder.create<arith::SelectOp>(loc, isFirst, first, rest);
+        Value from = builder.create<arith::AddIOp>(loc, wrapped, skip);
+        Value to = builder.create<arith::AddIOp>(loc, pos, skip);
+        transfer(from, to, size);
+        builder.setInsertionPointAfter(parts);
+      } else {
+        transfer(wrapped, pos, length);
+      }
       Value next = builder.create<arith::AddIOp>(loc, pos, length);
       builder.create<scf::YieldOp>(loc, next);
       dma->erase();

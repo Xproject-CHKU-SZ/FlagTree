@@ -1,0 +1,56 @@
+{
+  "id": "M198",
+  "validation": "缓存变换中等价与非等价读取 20/78 → 78/78。仅改缓存后带掩码的设备读写 0/12 → 0/12。与短行、扫描和跨列搬运改动合用后为 12/12。",
+  "scope": "离线变换与 P800 KL3 读写分列",
+  "note": "本补丁的验收限于缓存变换。12/12 来自旧 CombinedRows，使用 Short197 与展开修订前的 D05。含 CorrectRows 的新组合只核对源码应用，未作设备验收。 独立版仍有 12 项读写失败，保留 PR 待复核。",
+  "cause": "仅凭相同地址复用不同谓词和回填值的读取。",
+  "effect": "Nomic 的 FP16 旋转位置编码错误复用了先前的结果。",
+  "fix": "核对掩码、回填、类型和搬运属性，只在中间无写入冲突时复用。",
+  "state": "Issue 可提，PR 待复核",
+  "source": [
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release4/base-csepass/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release4/Cache198-csepass/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-controls/base-cache/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/Cache198-cache/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-rowmix/CombinedRows-rows/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-sign/PublishP72-rows/receipt.json"
+  ],
+  "receipts": {
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release4/base-csepass/receipt.json": "e97e30ca379f8553e69e67f371e26b276bbe8a37a32fffba1aaebd1f3f2df122",
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release4/Cache198-csepass/receipt.json": "437aa3a9d56ce29cc70d8f6c412b6bb18e47cf2bf39203f87d578f3e13c5a3b1",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-controls/base-cache/receipt.json": "6f75df92d8b68a8b45d8692404d7351afd1de8437340eb0175e9a3dcff2220ed",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/Cache198-cache/receipt.json": "2fc32b86cd0b2fdfb88576071f4c63dcbb3bf8bd1abc59e3b9f0bcca269dc32a",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-rowmix/CombinedRows-rows/receipt.json": "d4f1f8551ec1f391cc6cb47f2411ced96a608caae5ab1f62c9e85892da0b2b8d",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-sign/PublishP72-rows/receipt.json": "2d19f4c1c579f019406829c35410e32cb009bed7630c662d0f206e7c2e49c8f6"
+  },
+  "variants": {
+    "base": {
+      "tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "Cache198": {
+      "tree": "cdb9c6f9345c760cef392282a48740083540ac33",
+      "lib": "43d2f0526fff4d7f1622a937b8236c7f9775546351a746b3260d05eecf91de94",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "PublishP72": {
+      "tree": "d4315b110b8a58484e401e8140eeb8617a016623",
+      "lib": "68c140a423d7220be7d04d8fbce6ed6dd91661fcde5aa809caf899cfb09a0647",
+      "bitcode": "f3018e90d906eb21cef841e80e7289cb4dbe828a30d75ad56c0dc3fce4dcc049"
+    },
+    "CombinedRows": {
+      "tree": "68d066f9453fce56423a38a0b27ab222117dc794",
+      "lib": "7ef5288e8830be7589142c360923f25a301378806d2ab29a7dd12eb44ac124ff",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    }
+  },
+  "patch_sha256": {
+    "M198.patch": "56834d60340eae9dbfc4a408d0ddf75840fe7cc09692d5072a2d65abad6344b4"
+  },
+  "original_title": "MemoryCache 合并不同条件的同址读取使旋转后 K 全零",
+  "local_reference": {
+    "label": "ir69 原始输出",
+    "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/ir69/result.json"
+  }
+}

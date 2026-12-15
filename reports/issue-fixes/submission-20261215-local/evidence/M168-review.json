@@ -1,0 +1,125 @@
+{
+  "id": "M168",
+  "title": "缓冲预算重试复用已降层模块",
+  "original_title": "XPU 文件入口重调缓冲时复用已降层模块，非二次幂预算还会越过下限",
+  "date": "2026-12-14",
+  "group": "全清单测试与环境兼容",
+  "component": "XPU 文件编译与栈预算重试",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "已分离 IR 重试及下限保护，含测试。原版和 19 项组合均验证补丁应用，独立编译待验。",
+  "target": "M168",
+  "assessment": "新补",
+  "selected": "M168",
+  "issue": "drafts/M168/issue.md",
+  "pr_group": "M168",
+  "status": "本地已修复，两套编译器回归通过，未提交上游",
+  "fix": "重试时从原始文本重新解析，预算最低保留 16。",
+  "observation": "官方 Python 对照 3/5 → 5/5，成功结果与直接指定预算一致。",
+  "files": [
+    "third_party/xpu/python/triton/compiler/compiler.py",
+    "third_party/xpu/python/test/unit/backends/test_xpu_ir_retry.py",
+    "work/2026-12-14/github-pr-review/fix/precision/control/variant-o1/changes.diff"
+  ],
+  "related": [
+    "U09"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "工作区只修重试路径",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/retry1/variant-e1/trace.json"
+    },
+    {
+      "label": "直接给定最终缓冲预算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/retry2/variant-e1/trace.json"
+    },
+    {
+      "label": "工作区八项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/utretry1/variant-n3/receipt.json"
+    },
+    {
+      "label": "官方单补丁八项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/utretry1/variant-o1/receipt.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 12,
+  "unavailable": [],
+  "pr": "drafts/M168/pr.md",
+  "compatible_files": [
+    "compat/M168.patch"
+  ],
+  "draft": "Issue + PR 草稿",
+  "type": "新增草稿",
+  "editorial": "**定位**　文件入口重试时复用上次已改写的模块，折半预算还可能越过下限（compiler.py）。\n\n**后果**　合法的较小预算也会编译失败。\n\n**处理**　重试时从原始文本重新解析，预算最低保留 16。\n\n**验证**　官方 Python 对照 3/5 → 5/5，成功结果与直接指定预算一致。\n\n已分离 IR 重试及下限保护，含测试。原版和 19 项组合均验证补丁应用，独立编译待验。",
+  "baseline": "官方原版 c85deb785 的 generic0.ttir 使用预算 2048 或 1536 时首轮设备栈均为 8896 字节。第二轮 IRSource.make_ir 返回了第一次被原地改写的同一模块，ConvertTritonXPUToLLVM 失败。工作区预算 512 的 generic0 和 generic1 也复现。",
+  "original_evidence": "官方包只改 Python 后，五组预算由 3/5 到 5/5。2048→1024→512 和 1536→768 均在 4864 字节通过，二进制分别与直接指定 512 和 768 一致。工作区 512→256 后两例栈由 9152 分别降到 5888、5824 字节，第三例保持 2560 字节，三例二进制均与直接指定 256 相同。同一 C++ 库仅换 Python 后，U09 原始和交换分支各 3/3 编译。两套库各 8 个 pytest 回归通过，含 FP32、FP16、BF16 和 Int32 源文件被换后的第二次编译，16、24、63、128 预算以注入超限检查停止条件。原始 FP32 栈值直接读自真实设备 ELF。没有新实卡数值。",
+  "latest_notes": [
+    "2026-12-14 跨精度复核，栈预算重试重新解析 TTIR，M168。官方包只改 Python 后，五组预算由 3/5 到 5/5。2048→1024→512 和 1536→768 均在 4864 字节通过，二进制分别与直接指定 512 和 768 一致。工作区 512→256 后两例栈由 9152 分别降到 5888、5824 字节，第三例保持 2560 字节，三例二进制均与直接指定 256 相同。同一 C++ 库仅换 Python 后，U09 原始和交换分支各 3/3 编译。两套库各 8 个 pytest 回归通过，含 FP32、FP16、BF16 和 Int32 源文件被换后的第二次编译，16、24、63、128 预算以注入超限检查停止条件。原始 FP32 栈值直接读自真实设备 ELF。没有新实卡数值。"
+  ],
+  "source_refs": [
+    {
+      "label": "原始官方预算和模块复用",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/retry3/base/trace.json"
+    },
+    {
+      "label": "只替换 Python 的官方回放",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/retry3/variant-o1/trace.json"
+    },
+    {
+      "label": "工作区原版",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/retry1/fixedN/trace.json"
+    },
+    {
+      "label": "工作区只修重试路径",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/retry1/variant-e1/trace.json"
+    },
+    {
+      "label": "直接给定最终缓冲预算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/retry2/variant-e1/trace.json"
+    },
+    {
+      "label": "工作区八项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/utretry1/variant-n3/receipt.json"
+    },
+    {
+      "label": "官方单补丁八项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/utretry1/variant-o1/receipt.json"
+    },
+    {
+      "label": "工作区循环分块的最终增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-n2/changes.diff"
+    },
+    {
+      "label": "原生官方重试增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-o1/changes.diff"
+    },
+    {
+      "label": "输入替换和预算停止条件",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_ir_retry.py"
+    },
+    {
+      "label": "原生编译链追踪",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/trace_retune.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/triton/compiler/compiler.py",
+      "path": "third_party/xpu/python/triton/compiler/compiler.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/backends/test_xpu_ir_retry.py",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_ir_retry.py"
+    },
+    {
+      "label": "本地源码 work/2026-12-14/github-pr-review/fix/precision/control/variant-o1/changes.diff",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-o1/changes.diff"
+    }
+  ]
+}

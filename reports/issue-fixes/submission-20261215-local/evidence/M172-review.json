@@ -1,0 +1,554 @@
+{
+  "id": "M172",
+  "title": "SDNN 无法降低掩码单样本 Welford",
+  "original_title": "SDNN 无法降低掩码单样本的三结果 Welford 归约",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "SDNN 多结果归约",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M172、M180 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M172",
+  "assessment": "新补",
+  "selected": "M172",
+  "issue": "drafts/M172/issue.md",
+  "pr_group": "M172",
+  "status": "掩码单位权重路径已默认接入并复测，非单位权重仍单列",
+  "fix": "限定布尔掩码和单位权重，分步计算均值、中心平方和与有效计数。",
+  "observation": "三类输入各从 0/4 到 4/4。非单位权重仍拒绝。M175 另处理 cluster 尾块。",
+  "files": [
+    "reports/issue-fixes/review-20261214/precision/patches/experimental-p17-stats.patch",
+    "reports/issue-fixes/review-20261214/precision/patches/experimental-n13-stats.patch",
+    "work/2026-12-14/github-pr-review/fix/precision/welford_raw.py",
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp",
+    "third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py",
+    "reports/issue-fixes/review-20261214/precision/patches/official-welford.patch"
+  ],
+  "related": [
+    "U29a",
+    "M103",
+    "M119",
+    "M140"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 119,
+  "unavailable": [],
+  "pr": "drafts/M172/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　后端缺少对单位权重三结果归约的等价实现（SDNNRounding.cpp）。\n\n**后果**　同一归一化图在 tt.reduce 停止编译。\n\n**处理**　限定布尔掩码和单位权重，分步计算均值、中心平方和与有效计数。\n\n**验证**　三类输入各从 0/4 到 4/4。非单位权重仍拒绝。M175 另处理 cluster 尾块。\n\nM172、M180 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "同一 2048 列 TTIR 在旧版报动态步长错误，当前主干更早停在 tt.reduce。预编译的 SDNN 合法化阶段不接受该三结果合并函数。与 cluster 展开错误分列。",
+  "original_evidence": "P15、N11 每种输入 0/4，实验 P17、N13 每种 4/4。三种非单位权重仍明确拒绝。两组原始 BF16 图的 cluster、SDNN 各编译通过，另一批同一份输入按哈希去重。CPU 公式直接求和在 60 组中 238,817 项超差，缩放补偿同 60 组归零，扩展至 96 组 2,162,688 项零超差。仅 CPU 对 FP64，尚无新设备对照。",
+  "latest_notes": [
+    "2026-12-15 更新前的状态为「独立候选通过三结果与重复测试，设备原生高偏置仍有差异，未默认开启」。",
+    "2026-12-15 跨精度复核，整数传输、构建依赖与单位权重归约，M172。官方 6380a8882 加累计本地修订 P60，工作区 feaf3f969 加已有修订 N60，P800 KL3，SDNN 对象与配套位码 0.3.6.9.2。各 178/178 项设备专项，包含 24 项描述符、16 项嵌套、54 项三结果统计和 84 项整数。主机各 1859 项及 437 个子测试通过，58 跳过。默认加入已验证的单样本掩码三结果 Welford 降层，保留权重和归约结构证明。非单位权重不纳入此路径。设备原生高偏置反例仍见 F28。"
+  ],
+  "source_refs": [
+    {
+      "label": "P15、N11 回归逐项核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-p15.json"
+    },
+    {
+      "label": "历史图、对照版本及 CPU 校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-graphs.json"
+    },
+    {
+      "label": "累计修订清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p15.json"
+    },
+    {
+      "label": "官方累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p15.patch"
+    },
+    {
+      "label": "原版向量化及诊断",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/legacy2/base/receipt.json"
+    },
+    {
+      "label": "官方修订向量化及诊断",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/legacy2/variant-p15/receipt.json"
+    },
+    {
+      "label": "原两图官方版本反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs2/base/receipt.json"
+    },
+    {
+      "label": "修订后两图",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs7/variant-p15/receipt.json"
+    },
+    {
+      "label": "独立归约实验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs9/variant-p17/receipt.json"
+    },
+    {
+      "label": "CPU 初版对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/stats-unshifted.json"
+    },
+    {
+      "label": "CPU 补偿复算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/stats-adjusted.json"
+    },
+    {
+      "label": "独立候选及验证哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/stats-candidate.json"
+    },
+    {
+      "label": "选择条件异常原日志",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/graphs3/variant-p11/run.log.zst"
+    },
+    {
+      "label": "交换分支对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/select1/variant-p15/receipt.json"
+    },
+    {
+      "label": "五批实卡对照和所有原始回执路径",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card9.json"
+    },
+    {
+      "label": "官方 P23 构建改动",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-p23/changes.diff"
+    },
+    {
+      "label": "工作区 N17 构建改动",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-n17/changes.diff"
+    },
+    {
+      "label": "官方原入口",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/dsa0/base/receipt.json"
+    },
+    {
+      "label": "新增本地缓冲设备代码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/dsa1/variant-p23d/receipt.json"
+    },
+    {
+      "label": "9/p21/affine 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p21/affine/affine.json"
+    },
+    {
+      "label": "9/p22/affine 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p22/affine/affine.json"
+    },
+    {
+      "label": "9/n17/affine 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-n17/affine/affine.json"
+    },
+    {
+      "label": "9/p22/row 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p22/row/rows.json"
+    },
+    {
+      "label": "9/n17/row 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-n17/row/rows.json"
+    },
+    {
+      "label": "9/p22/pipeline 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p22/pipeline/pipeline.json"
+    },
+    {
+      "label": "9/n17/pipeline 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-n17/pipeline/pipeline.json"
+    },
+    {
+      "label": "10/p22/stats 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-10/variant-p22/stats/stats.json"
+    },
+    {
+      "label": "10/p23/stats 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-10/variant-p23/stats/stats.json"
+    },
+    {
+      "label": "10/p23/norm 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-10/variant-p23/norm/engine-coverage-regression.json"
+    },
+    {
+      "label": "11/p23/widths 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-11/variant-p23/widths/affine.json"
+    },
+    {
+      "label": "12/p17/rowstats 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-12/variant-p17/rowstats/rowstats.json"
+    },
+    {
+      "label": "13/p23d/dsa 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-13/variant-p23d/dsa/dsa.json"
+    },
+    {
+      "label": "累计修订版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p31.json"
+    },
+    {
+      "label": "原生官方累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p31.patch"
+    },
+    {
+      "label": "工作区设备修复增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-device.patch"
+    },
+    {
+      "label": "两版 221 项和 54 个原例及变体",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-hardware.json"
+    },
+    {
+      "label": "各 158 组编译、64 组地址对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-p31.json"
+    },
+    {
+      "label": "事件号单因素与反向对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-events.json"
+    },
+    {
+      "label": "修复前后 LLVM 与设备文件",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-event-order.json"
+    },
+    {
+      "label": "P27 反例和 N27 对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card20.json"
+    },
+    {
+      "label": "中间版本 P29a",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card21.json"
+    },
+    {
+      "label": "P31、N30 设备结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card22.json"
+    },
+    {
+      "label": "20/p27d/grid 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-20/variant-p27d/grid/grid.json"
+    },
+    {
+      "label": "21/p29a/stats 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-21/variant-p29a/stats/stats.json"
+    },
+    {
+      "label": "22/p31d/grid 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-p31d/grid/grid.json"
+    },
+    {
+      "label": "22/p31d/stats 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-p31d/stats/stats.json"
+    },
+    {
+      "label": "22/n30d/affine 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-n30d/affine/affine.json"
+    },
+    {
+      "label": "22/p31d/affine 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-p31d/affine/affine.json"
+    },
+    {
+      "label": "22/n30d/widths 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-n30d/widths/affine.json"
+    },
+    {
+      "label": "22/p31d/widths 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-p31d/widths/affine.json"
+    },
+    {
+      "label": "原样本、编译产物和复验对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-n33.json"
+    },
+    {
+      "label": "KL3 第 23 组设备核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card23.json"
+    },
+    {
+      "label": "23/p31d/narrow 设备原始回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-23/variant-p31d/narrow/narrow.json"
+    },
+    {
+      "label": "23/n30d/narrow 设备原始回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-23/variant-n30d/narrow/narrow.json"
+    },
+    {
+      "label": "KL3 第 25 组设备核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card25.json"
+    },
+    {
+      "label": "25/p32/rowstats 设备原始回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-25/variant-p32/rowstats/rowstats.json"
+    },
+    {
+      "label": "25/n32/rowstats 设备原始回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-25/variant-n32/rowstats/receipt.json"
+    },
+    {
+      "label": "KL3 第 26 组设备核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card26.json"
+    },
+    {
+      "label": "26/p31d/bfdiag 设备原始回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-26/variant-p31d/bfdiag/bfdiag.json"
+    },
+    {
+      "label": "26/n30d/bfdiag 设备原始回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-26/variant-n30d/bfdiag/bfdiag.json"
+    },
+    {
+      "label": "26/p31d/suite 设备原始回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-26/variant-p31d/suite/receipt.json"
+    },
+    {
+      "label": "实验版本及文件哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/welford.json"
+    },
+    {
+      "label": "P31 上追加的独立候选",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-welford.patch"
+    },
+    {
+      "label": "N36 上追加的独立候选",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-welford-41.patch"
+    },
+    {
+      "label": "版本、编译、实机与分层证据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-welford.json"
+    },
+    {
+      "label": "两套预编译组件与分析来源",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/vendor-link38.json"
+    },
+    {
+      "label": "重复执行对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-repeat41.json"
+    },
+    {
+      "label": "原图及写回观测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-34/variant-p35/original/original.json"
+    },
+    {
+      "label": "宽度及错值明细",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-39/variant-n41/widechecks/widechecks.json"
+    },
+    {
+      "label": "官方增量重复数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-41/variant-p35/repeat/repeat.json"
+    },
+    {
+      "label": "工作区隔离重复数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-41/variant-n41/repeat/repeat.json"
+    },
+    {
+      "label": "三项统计与空行原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-36/variant-p35/statsout/statsout.json"
+    },
+    {
+      "label": "默认累计修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p47n47.json"
+    },
+    {
+      "label": "P31 增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-event47.patch"
+    },
+    {
+      "label": "N36 增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-event47.patch"
+    },
+    {
+      "label": "编译、二进制对照和实卡回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-default47.json"
+    },
+    {
+      "label": "各读法、同核同步及完整产物",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-order47.json"
+    },
+    {
+      "label": "跨引擎回归",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_sdnn_event_order.py"
+    },
+    {
+      "label": "填充值反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-43/variant-p35/readmode/readmode.json"
+    },
+    {
+      "label": "官方候选回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-p48/readmode/readmode.json"
+    },
+    {
+      "label": "工作区候选回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/readmode/readmode.json"
+    },
+    {
+      "label": "p35 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p35/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "p44 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p44/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "p48 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p48/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "n48 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-n48/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "P48 与 N48 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p48n48.json"
+    },
+    {
+      "label": "官方 P47 上的增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-welford-48.patch"
+    },
+    {
+      "label": "工作区 N47 上的增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-welford-48.patch"
+    },
+    {
+      "label": "含编译和实机原始结果哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-current48.json"
+    },
+    {
+      "label": "P47 的 345 项实卡回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p47/suite/receipt.json"
+    },
+    {
+      "label": "宽度原始对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/widechecks/widechecks.json"
+    },
+    {
+      "label": "原图及写回对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-p48/original/original.json"
+    },
+    {
+      "label": "三项统计及空行",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/statsout/statsout.json"
+    },
+    {
+      "label": "P35 回归反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p35/maskreg/receipt.json"
+    },
+    {
+      "label": "P48 54 项自动化回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p48/maskreg/receipt.json"
+    },
+    {
+      "label": "N48 54 项自动化回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-n48/maskreg/receipt.json"
+    },
+    {
+      "label": "掩码源原降层",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p44/_row_stats-fp16-4-1.out.mlir"
+    },
+    {
+      "label": "掩码源候选降层",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p48/_row_stats-fp16-4-1.out.mlir"
+    },
+    {
+      "label": "提交差异和补丁输出复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/base-6380.json"
+    },
+    {
+      "label": "新提交 XPU 构建命令及依赖对比",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/build-6380.json"
+    },
+    {
+      "label": "原生重链接对象及输出哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/link-6380.json"
+    },
+    {
+      "label": "实际导入模块及哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/runtime-6380.json"
+    },
+    {
+      "label": "三种编译和 P800 输出核验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-6380.json"
+    },
+    {
+      "label": "默认增量设备结果及 SDNN 失败",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-51/variant-p47/original/original.json"
+    },
+    {
+      "label": "P47 缓冲实测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-51/variant-p47/dsa/dsa.json"
+    },
+    {
+      "label": "P48 缓冲实测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-51/variant-p48/dsa/dsa.json"
+    },
+    {
+      "label": "P60 与 N60 专项及原 TTIR 复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-60.json"
+    },
+    {
+      "label": "旧版、依赖升级和 INT64 反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-combo56.json"
+    },
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    },
+    {
+      "label": "工作区相对 N52 修改",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n60.patch"
+    },
+    {
+      "label": "官方 6380a8882 对应的累计修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p60.patch"
+    },
+    {
+      "label": "本地源码 reports/issue-fixes/review-20261214/precision/patches/experimental-p17-stats.patch",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/experimental-p17-stats.patch"
+    },
+    {
+      "label": "本地源码 reports/issue-fixes/review-20261214/precision/patches/experimental-n13-stats.patch",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/experimental-n13-stats.patch"
+    },
+    {
+      "label": "本地源码 work/2026-12-14/github-pr-review/fix/precision/welford_raw.py",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/welford_raw.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py",
+      "path": "third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py"
+    },
+    {
+      "label": "本地源码 reports/issue-fixes/review-20261214/precision/patches/official-welford.patch",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-welford.patch"
+    }
+  ]
+}

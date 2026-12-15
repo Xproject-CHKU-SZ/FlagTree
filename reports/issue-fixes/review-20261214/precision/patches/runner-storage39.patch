@@ -1,0 +1,72 @@
+diff --git a/review-local/f06-all-models-20261119/reranker_boundary.py b/review-local/f06-all-models-20261119/reranker_boundary.py
+--- a/review-local/f06-all-models-20261119/reranker_boundary.py
++++ b/review-local/f06-all-models-20261119/reranker_boundary.py
+@@ -140,14 +140,7 @@
+         ('5.4.0', 'Qwen/Qwen3-Reranker-8B', '77d193c791ed757ca307ee72715aa132723da912'),
+     }
+     parameter_dtypes = {p.dtype for p in model.parameters() if p.is_floating_point()}
+-    fp16_versioned_inputs = (variant, adapter.info.model_name, adapter.info.revision) in {
+-        ('5.7.0', 'BAAI/bge-reranker-large', '55611d7bca2a7133960a6d3b71e083071bbfc312'),
+-        ('5.7.0', 'BAAI/bge-reranker-base', '2cfc18c9415c912f9d8155881c133215df768a70'),
+-        ('5.7.0', 'cross-encoder/mmarco-mMiniLMv2-L12-H384-v1', '1427fd652930e4ba29e8149678df786c240d8825'),
+-        ('5.7.0', 'cross-encoder/ms-marco-TinyBERT-L2', 'c9187181f395bd1e7907e7764adc9f3aa6afb26a'),
+-        ('5.7.0', 'cross-encoder/ms-marco-MiniLM-L2-v2', '1b5cd67b15209f24824c50370e0397743aa9b787'),
+-    }
+-    if (ordinary_inputs and parameter_dtypes == {torch.float32}) or (fp16_versioned_inputs and parameter_dtypes == {torch.float16}):
++    if ordinary_inputs and parameter_dtypes and parameter_dtypes <= {torch.float32, torch.float16, torch.bfloat16}:
+         # AOT needs normal tensor storage when functionalizing the model's mask slices.
+         prepare = torch.no_grad()(prepare.__wrapped__)
+         wrapper = NoGradCrossEncoderForward
+diff --git a/review-local/f06-all-models-20261119/tensor_pipeline.py b/review-local/f06-all-models-20261119/tensor_pipeline.py
+--- a/review-local/f06-all-models-20261119/tensor_pipeline.py
++++ b/review-local/f06-all-models-20261119/tensor_pipeline.py
+@@ -794,6 +794,13 @@
+         scope='Complete document vision and text encoders, projected image inputs, MLM head, sparse pooling and ordered COO output',
+         preprocessing='Published paired text/image preprocessing, length ordering, original batch size and device',
+         source_sha256={k: digest for k, (_, digest) in signatures.items()}, backbone_sha256=backbone_hash)
++
++
++def _reviewed_storage(module):
++    # These adapters reorder rows or identify masks. They never change the
++    # dtype of a parameter, even with a separate FP32 output projection.
++    types = {p.dtype for p in module.parameters() if p.is_floating_point()}
++    return bool(types) and types <= {torch.float32, torch.float16, torch.bfloat16}
+ 
+ 
+ def _build_original_tensor_boundary(adapter):
+@@ -1227,7 +1234,7 @@
+                 version = '5.1.0'
+             if model_key == ('nvidia/Nemotron-3-Embed-1B-BF16', 'c0c9fea93ea424587517f2c59e20db9f1d6bf615') and fingerprint == (
+                     '1e2e930c3b0f096b5961e13edd935dbcedf56912619e63f3bc530bacebf70d0a',
+-                    '79d2722eed1b7106053d6916d6c412f39855158adf685e45b67c78f075a23543') and {p.dtype for p in model.parameters() if p.is_floating_point()} == {torch.float32}:
++                    '79d2722eed1b7106053d6916d6c412f39855158adf685e45b67c78f075a23543') and _reviewed_storage(model):
+                 version = '5.4.1'
+             if (model_key == ('hotchpotch/bekko-embedding-v1-a8m', 'c721113d59a1d91b447450324f51c4b3332c924a')
+                     and fingerprint == ('880c688bdae2b68c5d46d8b0440461ca8a576a89619cc00c0b39ad007bdd7dcc',
+@@ -1273,7 +1280,8 @@
+                     ('5.7.0', 'AQ-MedAI/Diver-Retriever-4B', 'ff7f8bc8d1827734dcf2bbfab99f065be618069a'),
+                     ('5.7.0', 'cointegrated/LaBSE-en-ru', 'cf0714e606d4af551e14ad69a7929cd6b0da7f7e')}:
+                 floating_dtypes = {p.dtype for p in model.parameters() if p.is_floating_point()}
+-                ordinary_tensors = floating_dtypes in ({torch.float32}, {torch.float16})
++                ordinary_tensors = (floating_dtypes in ({torch.float32}, {torch.float16}) or
++                                    (model_key[0] == 'cointegrated/LaBSE-en-ru' and _reviewed_storage(model)))
+             # 5.1.0 is admitted only for the pinned FP32 encoders checked above.
+             ordinary_tensors = ordinary_tensors or version in ('5.1.0', '5.3.0', '5.4.1')
+             ordinary_tensors = ordinary_tensors or bert_fp32_position_buffer(model, version)
+@@ -1281,14 +1289,14 @@
+                 model, version, signatures, batch_to_device, ordinary_tensors=ordinary_tensors)
+             if ((version, adapter.info.model_name, adapter.info.revision) ==
+                     ('5.7.0', 'cointegrated/LaBSE-en-ru', 'cf0714e606d4af551e14ad69a7929cd6b0da7f7e')
+-                    and {p.dtype for p in model.parameters() if p.is_floating_point()} == {torch.float16}):
++                    and _reviewed_storage(model)):
+                 wrapper.model = LaBSEProjectionStages(model).eval()
+                 boundary['tensor_projection'] = 'model.2.linear then model.2.activation_function'
+             return wrapper, prepare, boundary
+ 
+         minicpm_padding = ((adapter.info.model_name, adapter.info.revision) ==
+                 ('openbmb/MiniCPM-Embedding', 'dc0f82b4466b254dddc25787bf7b1cbc28f755b0')
+-                and {p.dtype for p in model.parameters() if p.is_floating_point()} == {torch.float32})
++                and _reviewed_storage(model))
+         public_model = minicpm_prepared_padding_model(model) if minicpm_padding else model
+ 
+         def prepare(sentences):

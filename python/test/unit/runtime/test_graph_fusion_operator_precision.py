@@ -21,6 +21,37 @@ def capture(model, args):
 
 
 class PrecisionBoundaryTests(unittest.TestCase):
+    def test_embedding_bag_preserves_native_reduction_and_live_offsets(self):
+        for dtype in (torch.float16, torch.bfloat16):
+            for index_type in (torch.int32, torch.int64):
+                for mode in ('sum', 'mean', 'max'):
+                    class Bags(torch.nn.Module):
+                        def forward(self, x, w, o):
+                            return F.embedding_bag(input=x, weight=w, offsets=o, padding_idx=0,
+                                                   mode=mode, include_last_offset=True)
+                    x = torch.tensor([0, 3, 1, 5, 4, 3], dtype=index_type)
+                    w = torch.randn(7, 9, dtype=dtype)
+                    o = torch.tensor([0, 3, 3, 6], dtype=index_type)
+                    gm = capture(Bags(), (x, w, o))
+                    rows = preserve_native_compute(gm)
+                    self.assertEqual(rows[0]['action'], 'native_compute_boundary')
+                    for offsets in (o, o.new_tensor([0, 1, 4, 6])):
+                        torch.testing.assert_close(gm(x, w, offsets), Bags()(x, w, offsets), atol=0, rtol=0)
+
+    def test_implicit_offsets_and_mutating_bag(self):
+        x = torch.tensor([[0, 3, 1], [5, 4, 3]])
+        for dtype in (torch.float16, torch.bfloat16):
+            w = torch.randn(7, 9, dtype=dtype)
+            for limit in (None, 0.5):
+                gm = capture(lambda x, w: F.embedding_bag(x, w, max_norm=limit), (x, w.clone()))
+                rec = preserve_native_compute(gm)
+                expected = 'native_compute_boundary' if limit is None else 'native_candidate_required'
+                self.assertEqual(rec[0]['action'], expected)
+                live = w.clone()
+                ref = w.clone()
+                torch.testing.assert_close(gm(x, live), F.embedding_bag(x, ref, max_norm=limit), atol=0, rtol=0)
+                self.assertTrue(torch.equal(live, ref))
+
     def test_native_low_linear_keeps_casts_and_both_public_outputs(self):
         class Model(torch.nn.Module):
             def forward(self, x, w, b):

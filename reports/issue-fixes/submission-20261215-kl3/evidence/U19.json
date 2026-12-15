@@ -1,0 +1,34 @@
+{
+  "id": "U19",
+  "validation": "419 万元素、16 次采样的中位耗时为原版 102.87 µs、候选 85.55 µs。同轮 eager 分别为 66.38、70.34 µs。最大绝对差为 0，激活回归 43/43。",
+  "scope": "P800 KL3 · 独立补丁，含 JIT 调用",
+  "note": "候选仍慢于 eager。两次取样分开运行，不能把耗时差全部归因于内核。",
+  "cause": "当前计时同时包含 JIT 调用和执行，尚未分离主要开销。",
+  "effect": "419 万个 FP32 输出正确，但端到端耗时高于同卡 eager。",
+  "fix": "仅在满足布局和宽度条件时采用双缓冲预取。其他输入沿用通用路径。",
+  "state": "可提交",
+  "source": [
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-72/Dense19-U19/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-72/Dense19-activation/receipt.json",
+    "work/2026-12-15/issue-pr-summary/official/runs/submit-kl3-a1/base/U19/receipt.json",
+    "work/2026-12-15/issue-pr-summary/official/runs/submit-kl3-a1/fixed/U19/receipt.json"
+  ],
+  "receipts": {
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-72/Dense19-U19/receipt.json": "e4da531b98724bcf25c0745c757d5177c4cc9c1f59d44b176c6a060ad7846890",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-72/Dense19-activation/receipt.json": "ee5355f84246974a77460daffd50c4951705bf4709453e0a4ab533de3a3017ca",
+    "work/2026-12-15/issue-pr-summary/official/runs/submit-kl3-a1/base/U19/receipt.json": "7c863d816c26f3cb6017c713110b33a6f8cae997906ac309c0e7785965925b02",
+    "work/2026-12-15/issue-pr-summary/official/runs/submit-kl3-a1/fixed/U19/receipt.json": "18c1970884d5623b724c4ef2620a34698100a331407476dd201c789a40725e5e"
+  },
+  "variants": {
+    "base": {
+      "tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "Dense19": {
+      "tree": "d49b4b500871adcf0a563f6cc6fc1374d87c5a62",
+      "lib": "c060fe224213897295ec1c522d1870d259377c015e4ffc62bfbee52c79098ac7",
+      "bitcode": "204f6b1c7f4e2fdf1c99f0b428c6cbc6a2c6cefd6b378508b348a52aec201b52"
+    }
+  }
+}

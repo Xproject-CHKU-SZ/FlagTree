@@ -1,0 +1,443 @@
+diff --git a/review-local/f06-all-models-20261119/check_native_pointwise_types.py b/review-local/f06-all-models-20261119/check_native_pointwise_types.py
+new file mode 100644
+--- /dev/null
++++ b/review-local/f06-all-models-20261119/check_native_pointwise_types.py
+@@ -0,0 +1,100 @@
++"""P800 private native ATen fallback. Exercise exact input signatures and reused compiled outputs."""
++def main():
++    import json
++    from contextlib import ExitStack
++    from itertools import product
++    from pathlib import Path
++
++    import torch
++    from torch._inductor.utils import run_and_get_code
++    from torch._subclasses.fake_tensor import FakeTensorMode
++    from triton.experimental.graph_fusion import _operator_precision as policy
++    import native_pointwise_layout as layout
++    from sdpa_layout_compat import reviewed_p800_attention_runtime
++
++    torch.set_num_threads(1)
++    torch.set_grad_enabled(False)
++    assert reviewed_p800_attention_runtime()
++    types = (torch.float16, torch.bfloat16, torch.float32)
++    assert layout.calibration_dtypes(torch, 'checkpoint', {str(t) for t in types}) == types
++    assert layout.calibration_dtypes(torch, 'float16', {}) == (torch.float16, torch.float32)
++    assert layout.calibration_dtypes(torch, 'float32', {}) == (torch.float32,)
++    device = torch.device('cuda', 0)
++    configs = [
++        (('M72', (10, 729, 1152), ((1, 729, 1152), (10, 729, 1152))), {}),
++        (('M79', (10, 8, 53, 256), ((1, 1, 53, 256),)), dict(num_attention_heads=8, num_key_value_heads=2, hidden_size=2048)),
++    ]
++    tests = []
++    libraries = []
++    proofs = []
++    for case, config in configs:
++        evidence, lib = layout.validate(torch, device, case, config, dtypes=types)
++        libraries.append(lib)
++        proofs.append(evidence)
++        native = layout.native_op(torch, case[0])[0]
++        for a, b in product(types, repeat=2):
++            tests.append((native, case[1], a, case[2][0], b))
++    for native, shape, scalar, validate in [
++        (torch.ops.aten.mul.Scalar, (1, 53, 256), 1., lambda: layout.validate_rotary_scalar_layout(
++            torch, device, (1, 53, 256), dtypes=types)),
++        (torch.ops.aten.div.Scalar, (32, 12, 40, 64), 8., lambda: layout.validate_distilbert_query_division(
++            torch, device, dtypes=types))
++    ]:
++        evidence, lib = validate()
++        libraries.append(lib)
++        proofs.append(evidence)
++        tests.extend((native, shape, a, scalar, None) for a in types)
++    data = dict(proof=proofs, calls=[])
++    path = Path('pointwise-types.json')
++    path.write_text(json.dumps(data))
++    rng = torch.Generator().manual_seed(923)
++    with ExitStack() as stack:
++        stack.enter_context(torch._dynamo.config.patch(recompile_limit=128))
++        for op, shape, dt, rhs, other in tests:
++            torch._dynamo.reset()
++            target = policy._native_schema(op)
++            policy._lower_direct(target, op)
++
++            def calc(left, right):
++                return target(left, right)
++
++            run = torch.compile(calc, fullgraph=True, dynamic=False, backend='inductor')
++            reversed_shape = (shape[0], shape[2], shape[1], *shape[3:])
++            row = dict(op=str(op), lhs=str(dt), rhs=str(other), shape=shape, samples=[])
++            data['calls'].append(row)
++            for step in (0, 1):
++                left = torch.randint(-13, 14, reversed_shape, generator=rng).to(dt).transpose(1, 2)
++                right = torch.randint(-7, 8, rhs, generator=rng).to(other) if other else rhs
++                x = left.cuda()
++                y = right.cuda() if other else rhs
++                expected = op(x, y)
++                with FakeTensorMode() as mode:
++                    a = mode.from_tensor(x)
++                    b = mode.from_tensor(y) if other else y
++                    fake = target(a, b)
++                    assert fake.dtype == expected.dtype and fake.stride() == expected.stride()
++                if not step:
++                    result, sources = run_and_get_code(run, x, y)
++                    calls = [s.strip() for source in sources for s in source.splitlines()
++                             if '= torch.ops.' + str(op) + '(' in s]
++                    row['native_calls'] = calls
++                    assert calls, (str(op), sources[0][-1550:])
++                else:
++                    result = run(x, y)
++                values = result.cpu()
++                assert result.stride() == expected.stride() and result.dtype == expected.dtype
++                ref = op(left.double(), right.double() if other else right)
++                assert torch.equal(values, expected.cpu()) and torch.equal(values.double(), ref)
++                assert torch.equal(values.float(), op(x.float(), y.float() if other else y).cpu())
++                row['samples'].append(dict(elements=values.numel(), result=str(values.dtype), stride=result.stride()))
++                path.write_text(json.dumps(data))
++            if op is torch.ops.aten.add.Tensor:
++                with FakeTensorMode() as mode:
++                    a, b = mode.from_tensor(x), mode.from_tensor(y)
++                    assert target(a, b, alpha=2).stride() == op(a, b, alpha=2).stride()
++    assert len(tests) == 24 and len(proofs) == 4
++    print('verified native', len(tests), 'two inputs', [len(p['cases']) for p in proofs])
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/review-local/f06-all-models-20261119/model_probe.py b/review-local/f06-all-models-20261119/model_probe.py
+--- a/review-local/f06-all-models-20261119/model_probe.py
++++ b/review-local/f06-all-models-20261119/model_probe.py
+@@ -1692,13 +1692,16 @@
+     supports_projection = custom_precision or 'projection' in precision_boundaries
+     supports_layout = custom_precision or 'layout' in precision_boundaries
+     from native_pointwise_layout import model_cases as model_layout_cases, validate as validate_pointwise_layout
++    from native_pointwise_layout import calibration_dtypes
++    layout_dtypes = calibration_dtypes(torch, a.dtype, state['actual_parameter_dtypes'])
+     layout_identity = (spec['model_name'], manifest['revision'])
+-    if (custom_precision and (layout_identity, a.dtype, torch.__version__) == (
++    if (custom_precision and (layout_identity, torch.__version__) == (
+             ('sentence-transformers/clip-ViT-B-32-multilingual-v1','58edf8cada9e398793dca955574a48cbb7f18be2'),
+-            'float16','2.9.0+cu129')):
++            '2.9.0+cu129')):
+         from native_pointwise_layout import validate_distilbert_query_division
+         phase('validate_native_distilbert_query_division')
+-        division_layout, division_library = validate_distilbert_query_division(torch,next(roots[0].parameters()).device)
++        division_layout, division_library = validate_distilbert_query_division(torch, next(roots[0].parameters()).device,
++                                                                                 dtypes=layout_dtypes)
+         state['compile_settings']['native_distilbert_query_division'] = division_layout
+         phase('discover_tensor_boundary')
+     versioned_rotary = {
+@@ -1706,7 +1709,7 @@
+         ('sdadas/stella-pl-retrieval','5f7ff9b7e9d413457ee88f9d9affa982f54b2fc0'): ('qwen2',12,2),
+     }.get(layout_identity) if state.get('official_workload',{}).get('version')=='v3-64' else None
+     layout_cases = () if versioned_rotary else model_layout_cases(layout_identity)
+-    if (layout_cases and a.dtype == 'float32' and supports_layout
++    if (layout_cases and supports_layout
+             and torch.__version__ == '2.9.0+cu129'):
+         layout_folder = ROOT/'models'/spec['model_name'].replace('/','__')
+         config_file = layout_folder / ('open_clip_config.json' if spec['model_name'] == 'apple/MobileCLIP-S2-OpenCLIP' else 'config.json')
+@@ -1723,7 +1726,8 @@
+             if layout_case[0] == 'M72' and layout_config.get('model_type') == 't5':
+                 entry = 't5_position_bias_add'
+             phase('validate_' + entry)
+-            proof, library = validate_pointwise_layout(torch, next(roots[0].parameters()).device, layout_case, layout_config)
++            proof, library = validate_pointwise_layout(torch, next(roots[0].parameters()).device, layout_case, layout_config,
++                                                       dtypes=layout_dtypes)
+             layout_libraries.append(library)
+             if entry == 'siglip_position_add':
+                 # Retain the original single-row fields for existing result readers.
+@@ -1743,7 +1747,7 @@
+             from native_pointwise_layout import validate_rotary_scalar_layout
+             phase('validate_native_scalar_mul')
+             proof, library = validate_rotary_scalar_layout(torch, next(roots[0].parameters()).device,
+-                                                          scalar_shapes[layout_identity])
++                                                          scalar_shapes[layout_identity], dtypes=layout_dtypes)
+             layout_libraries.append(library)
+             state['compile_settings']['native_scalar_mul'] = proof
+         phase('discover_tensor_boundary')
+@@ -1852,7 +1856,7 @@
+         state['tensor_boundary']=boundary
+         pargs,pkwargs=prepare_inputs(inputs)
+         if (versioned_rotary
+-                and a.dtype == 'float32' and supports_v64_fixes
++                and supports_v64_fixes
+                 and torch.__version__ == '2.9.0+cu129'):
+             config=json.loads((ROOT/'models'/spec['model_name'].replace('/','__')/'config.json').read_bytes())
+             shapes=[list(batch['input_ids'].shape) for batch in pargs[0]]
+@@ -1863,14 +1867,15 @@
+             lengths=list(dict.fromkeys(length for _,length in shapes))
+             layout_case=('M79',(32,heads,lengths[0],128),tuple((1,1,length,128) for length in lengths))
+             phase('validate_native_broadcast_mul')
+-            proof,official_rotary_library=validate_pointwise_layout(torch,next(roots[0].parameters()).device,layout_case,config)
++            proof,official_rotary_library=validate_pointwise_layout(torch,next(roots[0].parameters()).device,layout_case,config,dtypes=layout_dtypes)
+             proof.update(official_workload='v3-64',token_batch_shapes=shapes)
+             state['compile_settings']['native_broadcast_mul']=proof
+             if layout_identity == ('AQ-MedAI/Diver-Retriever-4B','ff7f8bc8d1827734dcf2bbfab99f065be618069a'):
+                 from native_pointwise_layout import validate_rotary_scalar_layouts
+                 phase('validate_native_scalar_mul')
+                 scalar_proof, official_scalar_library = validate_rotary_scalar_layouts(
+-                    torch, next(roots[0].parameters()).device, [(1, length, 128) for length in lengths])
++                    torch, next(roots[0].parameters()).device, [(1, length, 128) for length in lengths],
++                    dtypes=layout_dtypes)
+                 scalar_proof.update(official_workload='v3-64', token_batch_shapes=shapes)
+                 state['compile_settings']['native_scalar_mul'] = scalar_proof
+             phase('discover_tensor_boundary')
+diff --git a/review-local/f06-all-models-20261119/native_pointwise_layout.py b/review-local/f06-all-models-20261119/native_pointwise_layout.py
+--- a/review-local/f06-all-models-20261119/native_pointwise_layout.py
++++ b/review-local/f06-all-models-20261119/native_pointwise_layout.py
+@@ -335,21 +335,24 @@
+     verified_dtype = torch.float32 if dtype is None else dtype
+     scalar_rhs = native._schema.arguments[1].type.kind() == 'NumberType'
+ 
+-    def lookup(device, dtype, shape, stride, right_signature, kwargs):
+-        if device.type != device_type or dtype != verified_dtype or kwargs.get('alpha', 1) != 1:
++    def lookup(device, dtype, shape, stride, right_signature, kwargs, rhs_dtype=None):
++        if device.type != device_type or kwargs.get('alpha', 1) != 1:
+             return None
+         signature = (tuple(shape), tuple(stride), *right_signature)
+-        return next((r for r in rules if signature == r['signature']), None)
++        default = (verified_dtype, None if scalar_rhs else verified_dtype)
++        return next((r for r in rules if r.get('dtypes', default) == (dtype, rhs_dtype)
++                     and signature == r['signature']), None)
+ 
+     def predict(left, right, **kwargs):
+         result = native(left, right, **kwargs)
+         if scalar_rhs:
+             right_signature = (type(right), right)
+         else:
+-            if left.device != right.device or left.dtype != right.dtype:
++            if left.device != right.device:
+                 return result
+             right_signature = (tuple(right.shape), right.stride())
+-        rule = lookup(left.device, left.dtype, left.shape, left.stride(), right_signature, kwargs)
++        rule = lookup(left.device, left.dtype, left.shape, left.stride(), right_signature, kwargs,
++                      None if scalar_rhs else right.dtype)
+         if rule is None:
+             return result
+         return torch.empty_strided(result.shape, rule['actual'], device=result.device, dtype=result.dtype)
+@@ -376,12 +379,12 @@
+                 right_signature = (type(right), right)
+             else:
+                 native_right = fallback.inputs[1]
+-                if (native_right.get_device() != native_left.get_device()
+-                        or native_right.get_dtype() != native_left.get_dtype()):
++                if native_right.get_device() != native_left.get_device():
+                     return result
+                 right_signature = (tuple(native_right.get_size()), tuple(native_right.get_stride()))
+             rule = lookup(native_left.get_device(), native_left.get_dtype(), native_left.get_size(),
+-                          native_left.get_stride(), right_signature, kwargs)
++                          native_left.get_stride(), right_signature, kwargs,
++                          None if scalar_rhs else native_right.get_dtype())
+             if rule is None:
+                 return result
+             assert output.layout.offset == 0
+@@ -401,7 +404,29 @@
+     return library
+ 
+ 
+-def validate(torch, device, case, config):
++def calibration_dtypes(torch, requested, parameter_types):
++    # Calibrate the requested storage and FP32 accumulation separately.
++    # Checkpoint mode can have low precision parameters of both kinds.
++    if requested == 'checkpoint':
++        low = [dtype for dtype in (torch.float16, torch.bfloat16) if str(dtype) in parameter_types]
++    else:
++        low = [torch.float16] if requested == 'float16' else []
++    return tuple(low + [torch.float32])
++
++
++def _typed_inputs(torch, case, config, dtypes):
++    def convert(x, dtype):
++        if x.dtype == dtype:
++            return x
++        return torch.empty_strided(x.shape, x.stride(), dtype=dtype).copy_(x)
++
++    for left, right in calibration_inputs(torch, case, config):
++        for a in dtypes:
++            for b in dtypes:
++                yield convert(left, a), convert(right, b)
++
++
++def validate(torch, device, case, config, *, dtypes=None):
+     from torch._subclasses.fake_tensor import FakeTensorMode
+     from triton.experimental.graph_fusion._operator_precision import _native_schema
+ 
+@@ -412,7 +437,8 @@
+     assert str(target) == 'flagtree_p800.' + name + '.default'
+     proof = dict(handbook=issue, schema=str(native._schema), device=str(device), cases=[])
+     rules = []
+-    for cpu_left, cpu_right in calibration_inputs(torch, case, config):
++    dtypes = tuple(dtypes or (torch.float32,))
++    for cpu_left, cpu_right in _typed_inputs(torch, case, config, dtypes):
+         packed_strides = packed_rotary_strides(case, cpu_left.shape)
+         if packed_strides is not None or case in CHANNELS_LAST_LAYOUTS:
+             # Cross-device copying may change the stride of a size-one axis.
+@@ -425,14 +451,15 @@
+         assert left.stride() == cpu_left.stride() and right.stride() == cpu_right.stride()
+         actual = native(left, right)
+         reference = native(cpu_left, cpu_right)
+-        assert actual.shape == reference.shape and actual.dtype == reference.dtype == torch.float32
++        assert actual.shape == reference.shape and actual.dtype == reference.dtype == torch.result_type(cpu_left, cpu_right)
+         assert torch.equal(actual.cpu(), reference)
+         with FakeTensorMode() as mode:
+             x, y = mode.from_tensor(left), mode.from_tensor(right)
+             predicted = native(x, y).stride()
+         observed = actual.stride()
+         signature = (tuple(left.shape), left.stride(), tuple(right.shape), right.stride())
+-        row = dict(output_shape=list(actual.shape), left_shape=list(left.shape), left_stride=list(left.stride()), right_shape=list(right.shape),
++        row = dict(left_dtype=str(left.dtype), right_dtype=str(right.dtype), result_dtype=str(actual.dtype),
++                   output_shape=list(actual.shape), left_shape=list(left.shape), left_stride=list(left.stride()), right_shape=list(right.shape),
+                    right_stride=list(right.stride()), native_stride=list(observed), default_fake_stride=list(predicted),
+                    elements=math.prod(actual.shape), native_values_verified=True)
+         proof['cases'].append(row)
+@@ -441,92 +468,90 @@
+             if case in CHANNELS_LAST_LAYOUTS:
+                 expected = CHANNELS_LAST_LAYOUTS[case][1]
+             assert actual.is_contiguous() and same_layout(actual.shape, predicted, expected)
+-            rules.append(dict(signature=signature, actual=observed, predicted=predicted))
++            rules.append(dict(signature=signature, dtypes=(left.dtype, right.dtype), actual=observed, predicted=predicted))
+         del left, right, actual, reference, cpu_left, cpu_right
+     library = attach(torch, native, target, torch.device(device).type, rules, proof) if rules else None
++    by_name = {str(dt): dt for dt in dtypes}
+     for row in proof['cases']:
+         with FakeTensorMode():
+-            x = torch.empty_strided(row['left_shape'], row['left_stride'], device=device, dtype=torch.float32)
+-            y = torch.empty_strided(row['right_shape'], row['right_stride'], device=device, dtype=torch.float32)
+-            corrected = target(x, y).stride()
++            x = torch.empty_strided(row['left_shape'], row['left_stride'], device=device, dtype=by_name[row['left_dtype']])
++            y = torch.empty_strided(row['right_shape'], row['right_stride'], device=device, dtype=by_name[row['right_dtype']])
++            output = target(x, y)
++            assert str(output.dtype) == row['result_dtype']
++            corrected = output.stride()
+         assert same_layout(row['output_shape'], corrected, row['native_stride'])
+         row['corrected_fake_stride'] = list(corrected)
+     proof['applied'] = bool(rules)
+     return proof, library
+ 
+ 
+-def validate_rotary_scalar_layouts(torch, device, shapes):
++def _validate_scalars(torch, device, native, scalar, issue, shapes, dtypes):
+     from torch._subclasses.fake_tensor import FakeTensorMode
+     from triton.experimental.graph_fusion._operator_precision import _native_schema
+ 
+     assert torch.device(device).type == 'cuda' and shapes
+-    native = torch.ops.aten.mul.Scalar
+     target = _native_schema(native)
+-    assert str(target) == 'flagtree_p800.precision_native_3a09881659359a3852acb2fb.default'
+-    proof = dict(handbook='M79', schema=str(native._schema), device=str(device), cases=[])
++    expected = '3a09881659359a3852acb2fb' if issue == 'M79' else 'ab7aefb7f35a07591389c3ef'
++    assert str(target) == 'flagtree_p800.precision_native_' + expected + '.default'
++    proof = dict(handbook=issue, schema=str(native._schema), device=str(device), cases=[])
+     rules = []
+     for shape in shapes:
+-        assert len(shape) == 3 and shape[0] == 1
+-        # The rotary kernel produces a transposed [1, sequence, width] view.
+-        cpu = torch.arange(math.prod(shape), dtype=torch.float32).reshape(1, shape[2], shape[1]).transpose(1, 2)
+-        x = cpu.to(device)
+-        assert x.stride() == cpu.stride()
+-        actual = native(x, 1.0)
+-        assert actual.dtype == x.dtype and torch.equal(actual.cpu(), cpu)
+-        with FakeTensorMode() as mode:
+-            predicted = native(mode.from_tensor(x), 1.0).stride()
+-        observed = actual.stride()
+-        row = dict(left_shape=list(shape), left_stride=list(x.stride()), scalar=1.0, native_stride=list(observed),
+-                   default_fake_stride=list(predicted), elements=x.numel(), native_values_verified=True)
+-        proof['cases'].append(row)
+-        if not same_layout(shape, observed, predicted):
+-            assert actual.is_contiguous() and same_layout(shape, predicted, x.stride())
+-            rules.append(dict(signature=(tuple(shape), x.stride(), float, 1.0), actual=observed, predicted=predicted))
+-    # A single operator owns one fake implementation. Install all observed shapes together.
++        if issue == 'M79':
++            assert len(shape) == 3 and shape[0] == 1
++            # Keep values representable even for long FP16 sequences.
++            seq = torch.arange(math.prod(shape), dtype=torch.float32).remainder(256)
++            source = seq.reshape(1, shape[2], shape[1]).transpose(1, 2)
++        else:
++            source = torch.randint(-511, 512, (32, 40, 12, 64), generator=torch.Generator().manual_seed(1203),
++                                   dtype=torch.int16).transpose(1, 2)
++            assert tuple(source.shape) == shape and source.stride() == (30720, 64, 768, 1)
++        for dtype in dtypes:
++            cpu = source.to(dtype)
++            x = cpu.to(device)
++            assert x.stride() == cpu.stride() == source.stride()
++            actual = native(x, scalar)
++            assert actual.dtype == x.dtype and actual.shape == x.shape
++            assert torch.equal(actual.cpu(), native(cpu, scalar))
++            with FakeTensorMode() as mode:
++                predicted = tuple(native(mode.from_tensor(x), scalar).stride())
++            observed = tuple(actual.stride())
++            row = dict(left_shape=list(shape), left_stride=list(x.stride()), scalar=scalar,
++                       dtype=str(dtype).split('.')[-1], native_stride=list(observed),
++                       default_fake_stride=list(predicted), elements=x.numel(), native_values_verified=True)
++            proof['cases'].append(row)
++            if not same_layout(shape, observed, predicted):
++                assert actual.is_contiguous() and same_layout(shape, predicted, x.stride())
++                rules.append(dict(signature=(tuple(shape), x.stride(), float, scalar),
++                                  dtypes=(dtype, None), actual=observed, predicted=predicted))
+     library = attach(torch, native, target, torch.device(device).type, rules, proof) if rules else None
+     proof['applied'] = bool(rules)
+     for row in proof['cases']:
+         with FakeTensorMode():
+-            x = torch.empty_strided(row['left_shape'], row['left_stride'], dtype=torch.float32, device=device)
+-            corrected = target(x, 1.0).stride()
++            dtype = getattr(torch, row['dtype'])
++            x = torch.empty_strided(row['left_shape'], row['left_stride'], dtype=dtype, device=device)
++            out = target(x, scalar)
++            assert out.dtype == dtype
++            corrected = out.stride()
+         assert same_layout(row['left_shape'], corrected, row['native_stride'])
+         row['corrected_fake_stride'] = list(corrected)
+     return proof, library
+ 
+ 
+-def validate_rotary_scalar_layout(torch, device, shape):
+-    proof, library = validate_rotary_scalar_layouts(torch, device, (shape,))
+-    proof.update(proof.pop('cases')[0])
++def validate_rotary_scalar_layouts(torch, device, shapes, *, dtypes=None):
++    return _validate_scalars(torch, device, torch.ops.aten.mul.Scalar, 1.0, 'M79', shapes,
++                             dtypes or (torch.float32,))
++
++
++def validate_rotary_scalar_layout(torch, device, shape, *, dtypes=None):
++    proof, library = validate_rotary_scalar_layouts(torch, device, (shape,), dtypes=dtypes)
++    proof.update(proof['cases'][0])
+     return proof, library
+ 
+-def validate_distilbert_query_division(torch, device):
+-    """Calibrate the actual P800 output strides for the official FP16 CLIP query scaling."""
+-    from torch._subclasses.fake_tensor import FakeTensorMode
+-    from triton.experimental.graph_fusion._operator_precision import _native_schema
+-    shape = (32, 12, 40, 64)
+-    cpu = torch.randint(-511,512,(32,40,12,64),generator=torch.Generator().manual_seed(1203),
+-                        dtype=torch.int16).to(torch.float16).transpose(1,2)
+-    left = cpu.to(device)
+-    assert torch.device(device).type=='cuda' and tuple(left.shape)==shape and left.stride()==cpu.stride()==(30720,64,768,1)
+-    native=torch.ops.aten.div.Scalar
+-    opaque=_native_schema(native)
+-    assert str(opaque)=='flagtree_p800.precision_native_ab7aefb7f35a07591389c3ef.default'
+-    actual=native(left,8.0)
+-    assert actual.shape==left.shape and actual.dtype==torch.float16 and torch.equal(actual.cpu(),native(cpu,8.0))
+-    with FakeTensorMode() as mode:
+-        predicted=tuple(native(mode.from_tensor(left),8.0).stride())
+-    observed=tuple(actual.stride())
+-    proof=dict(handbook='M123',device=str(device),schema=str(native._schema),dtype='float16',scalar=8.0,shape=list(shape),
+-               input_stride=list(left.stride()),default_fake_stride=list(predicted),native_stride=list(observed),
+-               elements=actual.numel(),native_values_verified=True)
+-    library=None
+-    if not same_layout(shape,predicted,observed):
+-        assert actual.is_contiguous() and predicted==left.stride()
+-        rule=dict(signature=(shape,left.stride(),float,8.0),actual=observed,predicted=predicted)
+-        library=attach(torch,native,opaque,torch.device(device).type,[rule],proof,dtype=torch.float16)
+-    with FakeTensorMode():
+-        x=torch.empty_strided(shape,left.stride(),dtype=torch.float16,device=device)
+-        corrected=opaque(x,8.0)
+-        assert corrected.dtype==actual.dtype and corrected.stride()==observed
+-    proof.update(applied=library is not None,corrected_fake_stride=list(corrected.stride()))
+-    return proof,library
++
++def validate_distilbert_query_division(torch, device, *, dtypes=None):
++    """Preserve the observed native output for each storage type of query scaling."""
++    proof, library = _validate_scalars(torch, device, torch.ops.aten.div.Scalar, 8.0, 'M123',
++                                       [(32, 12, 40, 64)], dtypes or (torch.float16,))
++    first = proof['cases'][0]
++    proof.update(first, shape=first['left_shape'], input_stride=first['left_stride'])
++    return proof, library

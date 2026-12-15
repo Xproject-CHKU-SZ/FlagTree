@@ -1,0 +1,1101 @@
+diff --git a/python/test/unit/runtime/test_graph_fusion_inference_regions.py b/python/test/unit/runtime/test_graph_fusion_inference_regions.py
+new file mode 100644
+--- /dev/null
++++ b/python/test/unit/runtime/test_graph_fusion_inference_regions.py
+@@ -0,0 +1,172 @@
++"""Regression coverage for local search under inference_mode and unsupported cost probes."""
++import copy
++
++import pytest
++import torch
++from torch import fx
++
++from triton.experimental.graph_fusion._local_precision import LocalPrecisionSpace
++from triton.experimental.graph_fusion._model_inductor import _ParameterPack
++from triton.experimental.graph_fusion._model_pruning import ModelPruner, extract_regions
++
++TYPES = [torch.float32, torch.float16, torch.bfloat16]
++POLICIES = ("generated", "native_mul", "native")
++
++
++class Region(torch.nn.Module):
++    def __init__(self, effect):
++        super().__init__()
++        self.bias = torch.nn.Parameter(torch.arange(4).float() / 8, requires_grad=False)
++        self.effect = effect
++
++    def forward(self, x, *, index):
++        if self.effect == "noop":
++            x.add_(0)
++        elif self.effect == "write":
++            x.view_as(x).fill_(5)
++        elif self.effect == "out":
++            torch.add(x, 0, out=x)
++        elif self.effect == "integer":
++            index.zero_()
++        elif self.effect == "alias":
++            return x[:, 1:]
++        elif self.effect == "local":
++            x = x.clone()
++            x.add_(0)
++        return x + self.bias
++
++
++class Model(torch.nn.Module):
++    def __init__(self, effect):
++        super().__init__()
++        self.block = Region(effect)
++
++    def forward(self, x, index):
++        return self.block(x, index=index)
++
++
++def space_for(mode, dtype, effect, device="cpu", *, capture=False):
++    master = Model(effect).eval().to(device)
++    low = copy.deepcopy(master).to(dtype)
++    raw = torch.arange(12).float().reshape(4, 3).t().to(device)
++    index = torch.tensor([1, 2, 3], device=device)
++    record = {}
++
++    def original(t, mask):
++        return (t, mask), {}
++
++    def native(t, mask):
++        return (t.to(dtype), mask), {}
++
++    with torch.inference_mode():
++        if mode == "external":
++            raw, index = raw.clone(), index.clone()
++    graphs = None if capture else [fx.symbolic_trace(Model("local"))]
++    with torch.inference_mode(mode == "internal"), torch.no_grad():
++        try:
++            space = LocalPrecisionSpace(low, source_tensors=dict(master.named_parameters()),
++                                        prepare=native, source_prepare=original,
++                                        validation_inputs=[((raw, index), {})], record=record,
++                                        _captured_graphs=graphs)
++        finally:
++            assert not low.block._forward_hooks and not low.block._forward_pre_hooks
++        assert record["zero_promotion_bitwise_equal"] and record["input_mutation_and_output_alias_checked"]
++        for groups, expected in [((), low(raw.to(dtype), index)), (("block",), master(raw, index))]:
++            torch.testing.assert_close(space.build(groups)(raw, index), expected, atol=0, rtol=0)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("mode", ["internal", "external", "versioned"])
++def test_pure_region_with_temporary_write(dtype, mode):
++    space_for(mode, dtype, "local")
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++def test_public_inference_capture(dtype):
++    space_for("internal", dtype, "local", capture=True)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("mode", ["internal", "versioned"])
++@pytest.mark.parametrize("effect", ["noop", "write", "out", "integer", "alias"])
++def test_observable_effect_rejected(dtype, mode, effect):
++    reason = "floating input alias" if effect == "alias" else "mutates its input"
++    with pytest.raises(ValueError, match=reason):
++        space_for(mode, dtype, effect)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("weight_type", TYPES)
++@pytest.mark.parametrize("inference", [True, False])
++def test_pack_refresh(dtype, weight_type, inference, device="cpu"):
++    with torch.inference_mode(inference), torch.no_grad():
++        param = torch.nn.Parameter(torch.arange(8).to(weight_type).to(device), requires_grad=False)
++        pack = _ParameterPack(lambda x, p: x.float() + p, [1])
++        x = torch.arange(8).to(dtype).to(device)
++        for step in range(4):
++            if step == 2:
++                param.add_(2.)
++            if step == 3:
++                param = torch.nn.Parameter(param.clone() + 1., requires_grad=False)
++            value = x + step
++            torch.testing.assert_close(pack(value, param), value.float() + param.float(), atol=0, rtol=0)
++            if step == 0:
++                first = pack.entries[1]
++            if step == 1:
++                assert (first is pack.entries[1]) == (not inference)
++            if step >= 2:
++                assert first is not pack.entries[1]
++
++
++def cpu_region(dtype, transpose=False):
++    graph = fx.symbolic_trace(lambda x: (x * 8).to(torch.int64))
++
++    class Record(fx.Interpreter):
++        def run_node(self, node):
++            value = super().run_node(node)
++            node.meta["example_value"] = value
++            return value
++
++    x = (torch.arange(57 * 57).float().reshape(57, 57) / 8).to(dtype)
++    if transpose:
++        x = x.t()
++    ref = Record(graph).run(x)
++    assert torch.equal(ref, (x * 8).long())
++    return graph
++
++
++def pruner(resource):
++    def forbidden(*args):
++        raise AssertionError("unsupported region was measured")
++
++    obj = ModelPruner({}, policies=POLICIES, resource_policy=resource)
++    obj._measure = forbidden
++    return obj
++
++
++@pytest.mark.parametrize("dtype", TYPES + [torch.float64])
++@pytest.mark.parametrize("resource", ["auto", "cluster", "sdnn"])
++@pytest.mark.parametrize("transpose", [False, True])
++def test_cpu_region_keeps_policies(dtype, resource, transpose):
++    graph = cpu_region(dtype, transpose)
++    key = extract_regions(graph)[0][0]["signature"]
++    assert key == extract_regions(graph)[0][0]["signature"]
++    obj = pruner(resource)
++    assert obj.shortlist("native", [graph]) == list(POLICIES)
++    assert obj.record["families"][-1]["state"] == "unsupported_domain_kept"
++    assert not obj.record["calibration"] and not obj.cache
++
++
++@pytest.mark.parametrize("dtype", TYPES + [torch.float64])
++@pytest.mark.parametrize("transpose", [False, True])
++def test_symbolic_shape_or_stride_does_not_specialize(dtype, transpose):
++    from torch.fx.experimental.proxy_tensor import make_fx
++    args = torch.ones(3, 7, dtype=dtype)
++    if transpose:
++        args = args.t()
++    graph = make_fx(lambda a, b: a * b + a, tracing_mode="symbolic")(args, args.clone())
++    obj = pruner("auto")
++    assert obj.shortlist("dynamic", [graph]) == list(POLICIES)
++    family = obj.record["families"][-1]
++    assert family["state"] == "unsupported_domain_kept" and "symbolic" in family["reason"].lower()
++    assert not obj.record["calibration"] and not obj.cache
+diff --git a/python/test/unit/runtime/test_graph_fusion_launch_layout.py b/python/test/unit/runtime/test_graph_fusion_launch_layout.py
+new file mode 100644
+--- /dev/null
++++ b/python/test/unit/runtime/test_graph_fusion_launch_layout.py
+@@ -0,0 +1,128 @@
++"""Live KL3 arguments, allocation-only graph outputs, and calibration lifetimes."""
++from types import SimpleNamespace
++from unittest.mock import patch
++import weakref
++
++import pytest
++import torch
++
++from triton.experimental.graph_fusion._model_inductor import split_output_allocations
++from triton.experimental.graph_fusion._whole_model_selection import ModelRoute, select_whole_model
++
++TYPES = [torch.float32, torch.float16, torch.bfloat16]
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("sized", [True, False])
++@pytest.mark.parametrize("native", [True, False])
++@pytest.mark.parametrize("affine", [True, False])
++def test_live_layernorm_slots(dtype, sized, native, affine, device="cpu"):
++    from contextlib import nullcontext
++    from triton import runtime
++    from triton.backends.xpu import driver as xpu_driver
++    from triton.experimental.graph_fusion import _p800_bound_launch as binding
++    from triton.experimental.graph_fusion._p800_reduce import _bind_layernorm_launch
++
++    calls, streams, held = [], [71, 78], []
++    launcher = type("Launcher", (), {"__module__": xpu_driver.__name__, "supports_sized_pointers": True})()
++    launcher.launch = lambda *args: calls.append(args)
++    metadata = SimpleNamespace(is_sdnn=False, tensor_args=[0] if sized else [])
++    binary = SimpleNamespace(run=launcher, metadata=metadata, function=55, packed_metadata=())
++    current = torch.cuda.current_device() if device == "cuda" else None
++    active = SimpleNamespace(get_current_device=lambda: current, get_current_stream=lambda _: streams[len(calls)])
++
++    def allocate(shape, stride, dtype):
++        return torch.empty_strided(shape, stride, device=device, dtype=dtype)
++
++    def inputs():
++        return tuple(torch.empty(size, dtype=dtype, device=device)
++                     for size in ([(7, 32), (32,)] + [(32,)] * (2 if affine else 0)))
++
++    with torch.no_grad(), patch.object(runtime, "driver", SimpleNamespace(active=active)), patch.object(
++            torch._C._dynamo.guards, "_empty_strided_cuda", allocate), (
++            nullcontext() if native else patch.object(binding, "_pack_launch", return_value=None)):
++        run = _bind_layernorm_launch(binary, SimpleNamespace(pre_run_hooks=[]), 12, inputs(), affine)
++        for pos in range(2):
++            args = inputs()
++            out = run(args)
++            assert out is not None and out.shape == args[0].shape and out.dtype == dtype
++            tensors = (*args, out) if affine else (*args, args[1], args[1], out)
++            held.append(tensors)
++            assert calls[-1][3] == streams[pos]
++            assert calls[-1][9:] == tuple((t.data_ptr(), t.numel()) if sized else t.data_ptr() for t in tensors)
++    assert len(calls) == 2
++    assert all(a.data_ptr() != b.data_ptr() for a, b in zip(*held))
++
++
++def make_layout(dtype, allocation, container, device, read=False):
++    g = torch.fx.Graph()
++    x = g.placeholder("x")
++    y = g.call_method("contiguous", (x,))
++    args = ((5, 4), (1, 5)) if "strided" in str(allocation) else ((5, 4),)
++    buf = g.call_function(allocation, args, {"device": torch.device(device), "dtype": dtype})
++    items = [y, buf, x, buf]
++    if read:
++        items.append(g.call_method("clone", (buf,)))
++    g.output(container(items))
++    return torch.fx.GraphModule({}, g)
++
++
++FACTORIES = [torch.empty, torch.empty_strided, torch.ops.aten.empty.memory_format,
++             torch.ops.aten.empty_strided.default]
++
++
++@pytest.mark.parametrize("dtype", TYPES + [torch.int64, torch.bool])
++@pytest.mark.parametrize("allocation", FACTORIES)
++@pytest.mark.parametrize("container", [list, tuple])
++def test_unwritten_storage_materialized_once(dtype, allocation, container, device="cpu"):
++    gm = make_layout(dtype, allocation, container, device)
++    audit = []
++    x = torch.arange(20).reshape(4, 5).float().to(device).t()
++
++    def lower(graph, examples):
++        assert not any(n.target in FACTORIES for n in graph.graph.nodes)
++        assert len(graph(*examples)) == 2
++        audit.append({})
++        return graph
++
++    call = split_output_allocations(gm, (x,), lower, audit)
++    assert call is not None
++    assert audit[0]["output_allocations"] == {"output_slots": [[1, 3]], "validated_slots": [0, 2]}
++    saved = []
++    for data in (x, x + 1):
++        values = call(data)
++        assert type(values) is container
++        y, a, passed, b = values
++        assert a is b and passed is data and a.dtype == dtype and a.device == data.device
++        assert tuple(a.shape) == (5, 4) and a.stride() == ((1, 5) if "strided" in str(allocation) else (4, 1))
++        assert y.is_contiguous() and torch.equal(y.cpu(), data.cpu())
++        saved.append(a)
++    assert saved[0].data_ptr() != saved[1].data_ptr()
++
++
++@pytest.mark.parametrize("allocation", FACTORIES)
++def test_scratch_with_reader_is_not_removed(allocation):
++    gm = make_layout(torch.float32, allocation, tuple, "cpu", read=True)
++    assert split_output_allocations(gm, (), None, []) is None
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("reject", [False, True])
++def test_validation_releases_outputs_before_measurement(dtype, reject, device="cpu"):
++    refs = []
++    x = torch.ones(4, dtype=dtype, device=device)
++
++    def validate(name, output, args, kwargs):
++        refs.append(weakref.ref(output))
++        if reject and name == "last":
++            raise AssertionError("reject")
++
++    def measure(call):
++        assert len(refs) == 3 and all(ref() is None for ref in refs)
++        return [1., 1.]
++
++    record = {}
++    routes = {key: ModelRoute(lambda t: t.clone()) for key in ("first", "second", "last")}
++    select_whole_model(routes, validation_inputs=[((x,), {})], validate=validate, measure=measure,
++                       record=record, rounds=2)
++    assert len(record["rejected"]) == int(reject)
+diff --git a/python/test/unit/runtime/test_graph_fusion_local_templates.py b/python/test/unit/runtime/test_graph_fusion_local_templates.py
+--- a/python/test/unit/runtime/test_graph_fusion_local_templates.py
++++ b/python/test/unit/runtime/test_graph_fusion_local_templates.py
+@@ -374,12 +374,13 @@
+ 
+     src = _row_wrapper()
+     assert _plan(src, 'kernel')[-1] == []
++    assert _plan(src.replace('torch.float16', 'torch.bfloat16'), 'kernel')[4] == 'bfloat16'
+     for invalid in (src + src, src.replace('return (out,)', 'return (w,)'),
+                     src.replace('out, 3, 4', 'out, 1, 12'),
+                     src.replace('    assert_size_stride(t, (4,), (1,))', ''),
+                     src.replace('out,)', 'out, out)'),
+                     src.replace('4, 1), torch.float16', '1, 3), torch.float16'),
+-                    src.replace('torch.float16', 'torch.bfloat16')):
++                    src.replace('torch.float16', 'torch.float64')):
+         assert _plan(invalid, 'kernel') is None
+ 
+ 
+@@ -389,7 +390,7 @@
+     src = (_row_wrapper().replace('(3, 4), (4, 1)', '(10, 54, 384), (20736, 384, 1)')
+            .replace('(4,), (1,)', '(384,), (1,)').replace('out, 3, 4', 'out, 540, 384'))
+     for batch in (1, 2, 10):
+-        for dtype in ('float16', 'float32'):
++        for dtype in ('float16', 'bfloat16', 'float32'):
+             wrapper = (src.replace('float16', dtype).replace('10, 54', f'{batch}, 54')
+                        .replace('540, 384', f'{batch * 54}, 384'))
+             plan = _plan(wrapper, 'kernel')
+@@ -398,7 +399,7 @@
+     for invalid in (src.replace('540, 384', '10, 54, 384'), src.replace('540, 384', '54, 384'),
+                     src.replace('540, 384', '384, 540'), src.replace('540, 384', '270, 768'),
+                     src.replace('20736, 384, 1), torch', '20736, 1, 54), torch'),
+-                    src.replace('float16', 'bfloat16'), src.replace('return (out,)', 'return (a,)'),
++                    src.replace('float16', 'float64'), src.replace('return (out,)', 'return (a,)'),
+                     src.replace('return (out,)', 'return (out, out)'),
+                     src.replace('        stream =', extra + '        stream =').replace('out, 540', 'out, residual, 540')
+                        .replace('return (out,)', 'return (out, residual)')):
+@@ -412,6 +413,7 @@
+     src = (_row_wrapper().replace('        stream =', second + '\n        stream =')
+            .replace('out, 3, 4', 'out, residual, 3, 4').replace('(out,)', '(residual, out)'))
+     assert _plan(src, 'kernel')[-2] == (1, 0)
++    assert _plan(src.replace('float16', 'bfloat16'), 'kernel')[-2] == (1, 0)
+     assert _plan(src.replace('(residual, out)', '(out, residual)'), 'kernel')[-2] == (0, 1)
+     for invalid in (src + src, src.replace(second, ''), src.replace('residual =', 'out ='),
+                     src.replace('residual', 'a'), src.replace('out, residual, 3', 'residual, out, 3'),
+diff --git a/python/test/unit/runtime/test_graph_fusion_output_integrity.py b/python/test/unit/runtime/test_graph_fusion_output_integrity.py
+new file mode 100644
+--- /dev/null
++++ b/python/test/unit/runtime/test_graph_fusion_output_integrity.py
+@@ -0,0 +1,130 @@
++"""Public sparse coordinates, discrete leaves and fresh result storage."""
++from types import SimpleNamespace
++
++import pytest
++
++torch = pytest.importorskip("torch")
++from triton.experimental.graph_fusion import _resource_benchmark as bench
++from triton.experimental.graph_fusion._model_precision import compare_model_outputs
++
++FLOATING = [torch.float32, torch.float16, torch.bfloat16, torch.float64]
++TYPES = FLOATING + [torch.int64, torch.int32, torch.int16, torch.uint8, torch.bool]
++TOL = {"atol": .003, "rtol": .003}
++
++
++@pytest.mark.parametrize("dtype", [torch.int64, torch.int32, torch.int16, torch.uint8, torch.bool])
++@pytest.mark.parametrize("score", FLOATING)
++def test_exact_discrete_leaves(dtype, score):
++    value = 1 if dtype == torch.bool else 128 if dtype == torch.uint8 else 10000
++    indices = torch.tensor([value], dtype=dtype)
++    changed = torch.tensor([value - 1], dtype=dtype)
++    # A loose user-supplied tolerance can apply to scores only.
++    tol = dict(atol=1., rtol=.003) if dtype in (torch.uint8, torch.bool) else TOL
++    x = torch.ones(2, dtype=score)
++    bench.assert_close((x, indices.clone()), (x, indices), tol)
++    with pytest.raises(AssertionError):
++        bench.assert_close((x, changed), (x, indices), tol)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++def test_fresh_empty_has_no_storage_conflict(dtype):
++    x = torch.empty(3, 0, dtype=dtype)
++    gm = torch.fx.symbolic_trace(lambda x: x.clone())
++    assert bench.validate(gm, gm, (x,), TOL)["repeat"]
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("cross_leaf", [False, True])
++def test_fifth_call_overlap_with_first(dtype, cross_leaf):
++    x = torch.ones(5, dtype=dtype)
++    gm = torch.fx.symbolic_trace(lambda a: (a.clone(), a.clone()))
++    bank = torch.zeros(6, dtype=dtype)
++    count = 0
++
++    def candidate(t):
++        nonlocal count
++        count += 1
++        if count == 1:
++            return bank[:5].copy_(t), t.clone()
++        if count == 5:
++            if cross_leaf:
++                return t.clone(), bank[:5].copy_(t)
++            return bank[1:].copy_(t), t.clone()
++        return t.clone(), t.clone()
++
++    with pytest.raises(AssertionError, match="storage reused"):
++        bench.validate(candidate, gm, (x,), TOL)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++def test_disjoint_views_of_same_fresh_result(dtype):
++    x = torch.ones(6, dtype=dtype)
++
++    def pair(t):
++        y = t.clone()
++        return y[:3], y[3:]
++
++    gm = torch.fx.symbolic_trace(pair)
++    assert bench.validate(gm, gm, (x,), TOL)["repeat"]
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("alias", ["input", "buffer"])
++def test_replay_does_not_poison_offset_view(monkeypatch, dtype, alias):
++    x = torch.ones(7, dtype=dtype)
++    gm = torch.fx.symbolic_trace(lambda a: a[1:].clone())
++    gm.register_buffer("constant", x.clone())
++    out = (x if alias == "input" else gm.constant)[1:]
++    graph = SimpleNamespace(replay=lambda: None)
++    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
++    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
++    monkeypatch.setattr(bench, "_capture", lambda *args: (graph, out))
++    with pytest.raises(AssertionError, match="aliases input"):
++        bench.GraphMeasurement(gm, gm, (x,), TOL, calls=1)
++    assert torch.equal(x, torch.ones_like(x))
++    assert torch.equal(gm.constant, torch.ones_like(x))
++
++
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("gate", ["public", "eager", "uncast"])
++@pytest.mark.parametrize("what", ["order", "duplicate", "zero"])
++def test_sparse_coo_noncanonical_storage(dtype, gate, what):
++    coords = torch.tensor([[0, 0, 1, 2]])
++    entries = torch.tensor([1., 2., 3., 0.])
++    ref = torch.sparse_coo_tensor(coords, entries, (4,))
++    good = ref.to(dtype)
++    if what == "order":
++        coords, entries = coords.flip([1]), entries.flip([0])
++    elif what == "duplicate":
++        entries = torch.tensor([2., 1., 3., 0.])
++    else:
++        coords = torch.tensor([[0, 0, 1, 3]])
++    changed = torch.sparse_coo_tensor(coords, entries.to(dtype), (4,))
++    assert torch.equal(changed.float().to_dense(), ref.to_dense())
++    opts = {"eager_baseline": good} if gate == "eager" else {"uncast_reference": gate == "uncast"}
++    compare_model_outputs(good, ref, TOL, output_template=good, **opts)
++    with pytest.raises(AssertionError):
++        compare_model_outputs(changed, ref, TOL, output_template=good, **opts)
++
++
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("layout", [torch.sparse_csr, torch.sparse_csc, torch.sparse_bsr, torch.sparse_bsc])
++@pytest.mark.parametrize("eager", [False, True])
++def test_compressed_coordinates_even_with_zero_payload(dtype, layout, eager):
++    size = (2, 2)
++    block = layout in (torch.sparse_bsr, torch.sparse_bsc)
++    payload = torch.zeros((1, 1, 1) if block else (1,))
++
++    def make(position):
++        return torch.sparse_compressed_tensor(torch.tensor([0, 1, 1]), torch.tensor([position]),
++                                              payload, size, layout=layout)
++
++    ref = make(0)
++    good, changed = ref.to(dtype), make(1).to(dtype)
++    args = {"eager_baseline": good} if eager else {}
++    compare_model_outputs(good, ref, TOL, **args)
++    with pytest.raises(AssertionError):
++        compare_model_outputs(changed, ref, TOL, **args)
++    if eager:
++        with pytest.raises(AssertionError):
++            compare_model_outputs(good, ref, TOL, eager_baseline=changed)
+diff --git a/python/test/unit/runtime/test_graph_fusion_resource_entry.py b/python/test/unit/runtime/test_graph_fusion_resource_entry.py
+--- a/python/test/unit/runtime/test_graph_fusion_resource_entry.py
++++ b/python/test/unit/runtime/test_graph_fusion_resource_entry.py
+@@ -220,7 +220,7 @@
+                             output_count=count) is None
+ 
+ 
+-@pytest.mark.parametrize('dtype', [torch.float16, torch.float32])
++@pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16, torch.float32])
+ def test_p800_direct_single_3d_row_preserves_storage_stream_and_shared_winner(dtype):
+     from triton.experimental.graph_fusion import _p800_generated, _resource_codegen, _template_local_fusion
+ 
+diff --git a/python/test/unit/runtime/test_graph_fusion_validation_layout.py b/python/test/unit/runtime/test_graph_fusion_validation_layout.py
+new file mode 100644
+--- /dev/null
++++ b/python/test/unit/runtime/test_graph_fusion_validation_layout.py
+@@ -0,0 +1,135 @@
++"""Exercise layouts and raw tensor storage in resource candidate validation."""
++import pytest
++
++torch = pytest.importorskip("torch")
++from triton.experimental.graph_fusion import _resource_benchmark as bench
++
++TYPES = [torch.float32, torch.float16, torch.bfloat16, torch.float64]
++INTEGRAL = [torch.int64, torch.int32, torch.int16, torch.uint8, torch.bool]
++ZERO = {"atol": 0, "rtol": 0}
++
++
++@pytest.mark.parametrize("dtype", TYPES + INTEGRAL)
++def test_scalar_storage(dtype):
++    x = torch.tensor(1, dtype=dtype)
++    assert bench._tensor_bytes(x).numel() == x.element_size()
++    gm = torch.fx.symbolic_trace(lambda x: x.clone())
++    assert bench.validate(gm, gm, (x,), ZERO)["immutable"]
++
++
++@pytest.mark.parametrize("dtype", TYPES + INTEGRAL)
++@pytest.mark.parametrize("fail", [False, True])
++def test_broadcast_restore(dtype, fail):
++    a = torch.ones(2, dtype=dtype)
++    b = a[1:].expand(3, 4)
++    c = torch.ones(3, 4, dtype=dtype)
++    gm = torch.fx.symbolic_trace(lambda b, c: b.clone() + c)
++
++    def corrupt(b, c):
++        b[1, 1].zero_()
++        c.zero_()
++        raise ValueError("bad candidate")
++
++    if fail:
++        with pytest.raises(ValueError, match="bad candidate"):
++            bench.validate(corrupt, gm, (b, c), ZERO)
++    else:
++        assert bench.validate(gm, gm, (b, c), ZERO)["immutable"]
++    assert torch.equal(a, torch.ones_like(a))
++    assert torch.equal(c, torch.ones_like(c))
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("layout", ["transpose", "slice", "expand", "scalar"])
++def test_validation_changed_keeps_layout(dtype, layout):
++    x = torch.arange(24).to(dtype).reshape(4, 6)
++    y = dict(transpose=x.t(), slice=x[:, ::2], expand=x[:1].expand(4, 6), scalar=x[0, 0])[layout]
++    before = x.clone()
++    changed, = bench._changed((y,))
++    assert changed.dtype == dtype and changed.shape == y.shape
++    assert changed.stride() == y.stride()
++    assert not torch.equal(y, changed)
++    assert torch.equal(x, before)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++def test_stale_transposed_candidate_rejected(dtype):
++    value = torch.arange(24).to(dtype).reshape(4, 6).t()
++    gm = torch.fx.symbolic_trace(lambda x: x.clone())
++
++    def broken(x):
++        return value.clone() if torch.isfinite(x).all() else x.clone()
++
++    with pytest.raises(AssertionError):
++        bench.validate(broken, gm, (value,), ZERO)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("sign", [1., -1.])
++def test_isolated_infinity_rejected(dtype, sign):
++    x = torch.zeros(4, 7, dtype=dtype)
++    b = torch.zeros(7, dtype=dtype)
++    gm = torch.fx.symbolic_trace(lambda x, b: x + b)
++
++    def broken(x, b):
++        out = x + b
++        if not torch.isnan(b).any():
++            out = torch.where(b == sign * torch.inf, 0, out)
++        return out
++
++    with pytest.raises(AssertionError, match="special input 1"):
++        bench.validate(broken, gm, (x, b), ZERO)
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++def test_output_reuse_on_fifth_call(dtype):
++    x = torch.ones(4, 7, dtype=dtype)
++    gm = torch.fx.symbolic_trace(lambda a: a.clone())
++    bank = [x.clone() for _ in range(4)]
++    call = 0
++
++    def broken(x):
++        nonlocal call
++        y = bank[call % 4]
++        call += 1
++        return y.copy_(x)
++
++    with pytest.raises(AssertionError, match="storage reused"):
++        bench.validate(broken, gm, (x,), ZERO)
++
++
++@pytest.mark.parametrize("dtype", TYPES + INTEGRAL)
++@pytest.mark.parametrize("expanded", [True, False])
++@pytest.mark.parametrize("stale", [False, True])
++def test_measurement_replay_guards(monkeypatch, dtype, expanded, stale):
++    from types import SimpleNamespace
++    x = torch.ones(1 if expanded else 4, 6, dtype=dtype).expand(4, 6)
++    gm = torch.fx.symbolic_trace(lambda x: x.clone())
++    out = x.clone()
++    graph = SimpleNamespace(replay=lambda: None if stale else out.copy_(x))
++    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
++    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
++    monkeypatch.setattr(bench, "_capture", lambda *args: (graph, out))
++    if stale:
++        with pytest.raises(AssertionError):
++            bench.GraphMeasurement(gm, gm, (x,), ZERO, calls=1)
++    else:
++        assert bench.GraphMeasurement(gm, gm, (x,), ZERO, calls=1).fresh_data_passed
++    assert torch.equal(x, torch.ones_like(x))
++
++
++@pytest.mark.parametrize("dtype", TYPES)
++@pytest.mark.parametrize("bias", [torch.float32, torch.float16, torch.bfloat16])
++def test_mixed_layout_samples(dtype, bias):
++    x = torch.arange(24).reshape(6, 4).to(dtype).t()
++    b = torch.arange(6).to(bias).expand(4, 6)
++    gm = torch.fx.symbolic_trace(lambda x, b: x + b)
++    seen = []
++
++    def candidate(u, v):
++        seen.append((u.dtype, v.dtype, u.stride(), v.stride()))
++        return u + v
++
++    checks = bench.validate(candidate, gm, (x, b), ZERO)
++    assert all(checks.values())
++    assert set(seen) == {(x.dtype, b.dtype, x.stride(), b.stride())}
+diff --git a/python/triton/experimental/graph_fusion/_local_precision.py b/python/triton/experimental/graph_fusion/_local_precision.py
+--- a/python/triton/experimental/graph_fusion/_local_precision.py
++++ b/python/triton/experimental/graph_fusion/_local_precision.py
+@@ -5,6 +5,7 @@
+ compiled implementation still needs the external complete-output validator.
+ """
+ import copy
++from contextlib import ExitStack
+ import math
+ import operator
+ import time
+@@ -16,6 +17,45 @@
+ def _state(model):
+     return dict(list(model.named_parameters(remove_duplicate=False)) +
+                 list(model.named_buffers(remove_duplicate=False)))
++
++
++def _inference_snapshot(x):
++    from ._resource_benchmark import _tensor_bytes
++    metadata = (x.dtype, x.device, x.shape, x.stride(), x.storage_offset(), x.data_ptr())
++    return metadata, _tensor_bytes(x).clone()
++
++
++def _input_changed(tensor, state):
++    if isinstance(state, int):
++        return tensor._version != state
++    metadata, contents = _inference_snapshot(tensor)
++    return metadata != state[0] or not torch.equal(contents, state[1])
++
++
++def _watch_inference_writes(active):
++    # Inference tensors have no version counters. Comparing the final
++    # bytes alone misses writes that restore the old value, including
++    # through a view. Observe mutable dispatcher arguments during the
++    # cold example forward only, before capture or candidate execution.
++    from torch.utils._python_dispatch import TorchDispatchMode
++
++    class WatchWrites(TorchDispatchMode):
++        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
++            kwargs = kwargs or {}
++            if func._schema.is_mutable:
++                for index, argument in enumerate(func._schema.arguments):
++                    if argument.alias_info is None or not argument.alias_info.is_write:
++                        continue
++                    target = args[index] if index < len(args) else kwargs.get(argument.name)
++                    for value in tree_flatten(target)[0]:
++                        if not isinstance(value, torch.Tensor):
++                            continue
++                        for path, calls in active.items():
++                            if any(torch._C._is_alias_of(value, t) for call in calls for t, _ in call):
++                                raise ValueError('Precision-region mutates its input: '+path)
++            return func(*args, **kwargs)
++
++    return WatchWrites()
+ 
+ 
+ class _InputBoundary(torch.nn.Module):
+@@ -137,8 +177,14 @@
+                 if path in self.contracts and self.contracts[path] != contract:
+                     raise ValueError('Precision-region contract varies across calls: '+path)
+                 self.contracts[path] = contract
++                nonlocal watching
++                tensors = [v for v in values if isinstance(v, torch.Tensor)]
++                if not watching and any(torch.is_inference(v) for v in tensors):
++                    guards.enter_context(_watch_inference_writes(active_inputs))
++                    watching = True
+                 try:
+-                    versions = [(v, v._version) for v in values if isinstance(v, torch.Tensor)]
++                    versions = [(v, _inference_snapshot(v) if torch.is_inference(v) else v._version)
++                                for v in tensors]
+                 except RuntimeError as exc:
+                     raise ValueError('Cannot verify precision-region input mutation: '+path) from exc
+                 active_inputs.setdefault(path, []).append(versions)
+@@ -146,12 +192,11 @@
+         def check_effects(path):
+             def hook(module, args, kwargs, result):
+                 versions = active_inputs[path].pop()
+-                if any(v._version != version for v, version in versions):
++                if any(_input_changed(v, state) for v, state in versions):
+                     raise ValueError('Precision-region mutates its input: '+path)
+                 values, _ = tree_flatten(result)
+-                inputs = {v.untyped_storage().data_ptr() for v, _ in versions}
+                 if any(isinstance(v, torch.Tensor) and v.is_floating_point() and
+-                       v.untyped_storage().data_ptr() in inputs for v in values):
++                       any(torch._C._is_alias_of(v, x) for x, _ in versions) for v in values):
+                     raise ValueError('Precision-region returns a floating input alias: '+path)
+             return hook
+         try:
+@@ -162,8 +207,10 @@
+                 handles.append(model.get_submodule(path).register_forward_hook(check_effects(key), with_kwargs=True))
+             for args, kwargs in validation_inputs:
+                 prepared, keywords = prepare(*args, **kwargs)
+-                result = model(*prepared, **keywords)
+-                del result
++                watching = False
++                with ExitStack() as guards:
++                    result = model(*prepared, **keywords)
++                    del result
+         finally:
+             for handle in handles:
+                 handle.remove()
+diff --git a/python/triton/experimental/graph_fusion/_model_inductor.py b/python/triton/experimental/graph_fusion/_model_inductor.py
+--- a/python/triton/experimental/graph_fusion/_model_inductor.py
++++ b/python/triton/experimental/graph_fusion/_model_inductor.py
+@@ -398,9 +398,11 @@
+ 
+     nodes = list(graph_module.graph.nodes)
+     output = nodes[-1]
+-    if output.op != 'output' or type(output.args[0]) not in (tuple, list):
++    if output.op != 'output' or type(output.args[0]) not in (tuple, list, torch.fx.immutable_collections.immutable_list):
+         return None
+     outputs = output.args[0]
++    allocators = (torch.empty, torch.ops.aten.empty.memory_format)
++    strided = (torch.empty_strided, torch.ops.aten.empty_strided.default)
+     positions = {}
+     factories = {}
+     for node in nodes[:-1]:
+@@ -408,17 +410,28 @@
+             continue
+         if node.op == 'call_method' and node.target == 'contiguous' and len(node.args) == 1 and not node.kwargs:
+             continue
+-        if not (node.op == 'call_function' and node.target is torch.empty and set(node.users) == {output}
++        if not (node.op == 'call_function' and node.target in allocators + strided and set(node.users) == {output}
+                 and not node.all_input_nodes and 'out' not in node.kwargs):
+             return None
+         # Explicit constant dtype/device keep allocations independent of ambient defaults.
+         if not isinstance(node.kwargs.get('dtype'), torch.dtype) or node.kwargs.get('device') is None:
+             return None
+-        if len(node.args) != 1 or not isinstance(node.args[0], (tuple, list)):
++        # Keep the original allocator, stride, memory format and keyword form.
++        # An allocation is private only when it has no reader inside the graph.
++        is_strided = node.target in strided
++        size = node.args[0] if node.args else node.kwargs.get('size')
++        if node.target is torch.empty and type(size) is int:
++            size = node.args
++        elif len(node.args) > (2 if is_strided else 1):
+             return None
+-        if any(type(size) is not int or size < 0 for size in node.args[0]):
++        if not isinstance(size, (tuple, list)) or any(type(n) is not int or n < 0 for n in size):
+             return None
+-        factories[node] = (node.args, dict(node.kwargs))
++        if is_strided:
++            stride = node.args[1] if len(node.args) == 2 else node.kwargs.get('stride')
++            if (not isinstance(stride, (tuple, list)) or len(stride) != len(size)
++                    or any(type(n) is not int or n < 0 for n in stride)):
++                return None
++        factories[node] = (node.target, node.args, dict(node.kwargs))
+     if not factories or not all(isinstance(node, torch.fx.Node) for node in outputs):
+         return None
+     initialized = []
+@@ -438,7 +451,7 @@
+     data_graph.recompile()
+     audit_start = len(audit)
+     compiled = lower(data_graph, examples)
+-    original_type = type(outputs)
++    original_type = tuple if type(outputs) is tuple else list
+     arity = len(outputs)
+     layout = [(factories[node], slots) for node, slots in positions.items()]
+     if len(audit) > audit_start:
+@@ -452,8 +465,8 @@
+         result = [None] * arity
+         for index, value in zip(initialized, values):
+             result[index] = value
+-        for (argspec, kwargs), slots in layout:
+-            buffer = torch.empty(*argspec, **kwargs)
++        for (factory, argspec, kwargs), slots in layout:
++            buffer = factory(*argspec, **kwargs)
+             for index in slots:
+                 result[index] = buffer
+         return original_type(result)
+diff --git a/python/triton/experimental/graph_fusion/_model_precision.py b/python/triton/experimental/graph_fusion/_model_precision.py
+--- a/python/triton/experimental/graph_fusion/_model_precision.py
++++ b/python/triton/experimental/graph_fusion/_model_precision.py
+@@ -22,6 +22,13 @@
+     if value.layout in (torch.sparse_csc, torch.sparse_bsc):
+         return (value.ccol_indices(), value.row_indices()), value.values()
+     raise AssertionError(f'unsupported sparse output layout {value.layout}')
++
++
++def _matching_entries(tensor, indices):
++    other, values = _sparse_entries(tensor)
++    for a, b in zip(indices, other, strict=True):
++        torch.testing.assert_close(a.detach().cpu(), b.detach().cpu(), atol=0, rtol=0)
++    return values
+ 
+ 
+ def _check_uncast_reference(actual, reference, tolerance, row, *, rounded_exit=False):
+@@ -181,12 +188,25 @@
+                         raise AssertionError('public output dtype, shape, device or layout changed')
+                 row.update(shape=list(value.shape), actual_dtype=str(value.dtype),
+                            reference_dtype=str(want.dtype), elements=value.numel())
+-                if uncast_reference and value.layout != torch.strided:
+-                    indices, value = _sparse_entries(value)
+-                    reference_indices, want = _sparse_entries(want)
+-                    for a, b in zip(indices, reference_indices):
+-                        torch.testing.assert_close(a.cpu(), b.cpu(), atol=0, rtol=0)
+-                    row['stored_values'] = value.numel()
++                if value.layout != torch.strided:
++                    # Dense equality can hide moved explicit zeros, reordered
++                    # coordinates and cancelling differences in duplicate entries.
++                    indices, stored = _sparse_entries(value)
++                    expected_values = _matching_entries(want, indices)
++                    row['stored_values'] = stored.numel()
++                    if uncast_reference:
++                        value, want = stored, expected_values
++                    else:
++                        stored_baseline = None
++                        if baselines is not None:
++                            baseline = baselines[index]
++                            if not isinstance(baseline, torch.Tensor) or (
++                                    baseline.shape, baseline.dtype, baseline.layout, baseline.device) != (
++                                    value.shape, value.dtype, value.layout, value.device):
++                                raise AssertionError('eager baseline output contract differs')
++                            stored_baseline = _matching_entries(baseline, indices)
++                        # Keep the original aggregate comparison below as well.
++                        compare_model_outputs(stored, expected_values, tolerance, eager_baseline=stored_baseline)
+                 if uncast_reference and value.is_floating_point():
+                     if want.dtype != torch.float32:
+                         raise AssertionError('expected an unrounded eager FP32 reference')
+diff --git a/python/triton/experimental/graph_fusion/_model_pruning.py b/python/triton/experimental/graph_fusion/_model_pruning.py
+--- a/python/triton/experimental/graph_fusion/_model_pruning.py
++++ b/python/triton/experimental/graph_fusion/_model_pruning.py
+@@ -22,6 +22,8 @@
+     if value.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64,
+                            torch.bool, torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
+         raise ValueError('Unsupported calibration boundary dtype')
++    if any(isinstance(dim, torch.SymInt) for dim in (*value.shape, *value.stride())):
++        raise ValueError('Symbolic shapes or strides cannot define a static calibration domain')
+     return dict(shape=list(value.shape), stride=list(value.stride()), dtype=str(value.dtype),
+                 device=str(value.device), requires_grad=False)
+ 
+@@ -234,6 +236,13 @@
+             regions = []
+             for gm in graphs:
+                 rows, domain = extract_regions(gm)
++                # Timing uses the current CUDA-compatible P800 stream. Check all
++                # regions before spending calibration budget on any one of them.
++                for row in rows:
++                    identity = row['identity']
++                    devices = {s['device'] for s in identity['inputs'] + identity['outputs']}
++                    if len(devices) != 1 or torch.device(next(iter(devices))).type != 'cuda':
++                        raise ValueError('Cost probes need inputs and outputs on a single accelerator')
+                 regions.extend(rows)
+             if not regions:
+                 family['state'] = 'empty_domain_kept'; return list(self.policies)
+diff --git a/python/triton/experimental/graph_fusion/_p800_generated.py b/python/triton/experimental/graph_fusion/_p800_generated.py
+--- a/python/triton/experimental/graph_fusion/_p800_generated.py
++++ b/python/triton/experimental/graph_fusion/_p800_generated.py
+@@ -114,8 +114,8 @@
+     runtime_args = [arg for typ, arg in zip(signature, args[9:]) if typ != 'constexpr']
+     if any(not typ.startswith('*') and typ not in ('constexpr', 'i1', 'i32', 'i64') for typ in signature):
+         return None
+-    if output_count > 1 or (len(shape) == 3 and len(constants) == 2):
+-        expected = {torch.float16: '*fp16', torch.float32: '*fp32'}.get(dtype)
++    if output_count > 1 or (len(constants) == 2 and (len(shape) == 3 or dtype == torch.bfloat16)):
++        expected = {torch.float16: '*fp16', torch.bfloat16: '*bf16', torch.float32: '*fp32'}.get(dtype)
+         if not expected or [t for t in signature if t.startswith('*')] != [expected] * len(markers):
+             return None
+     seen = [arg for arg in runtime_args if type(arg) is not int]
+diff --git a/python/triton/experimental/graph_fusion/_p800_reduce.py b/python/triton/experimental/graph_fusion/_p800_reduce.py
+--- a/python/triton/experimental/graph_fusion/_p800_reduce.py
++++ b/python/triton/experimental/graph_fusion/_p800_reduce.py
+@@ -685,8 +685,10 @@
+         if (a | b | w | shift) & 15:
+             return None
+         out = empty(shape, stride, dtype)
+-        launch(programs, 1, 1, stream(device), function, metadata, None, None, None,
+-               (a, numel), (b, cols), (w, cols), (shift, cols), (out.data_ptr(), numel))
++        # Match the packet's ABI when the optional extension is unavailable.
++        pointers = (a, b, w, shift, out.data_ptr())
++        arguments = pointers if counts[0] is None else tuple(zip(pointers, counts))
++        launch(programs, 1, 1, stream(device), function, metadata, None, None, None, *arguments)
+         return out
+ 
+     return run
+diff --git a/python/triton/experimental/graph_fusion/_p800_region_launch.py b/python/triton/experimental/graph_fusion/_p800_region_launch.py
+--- a/python/triton/experimental/graph_fusion/_p800_region_launch.py
++++ b/python/triton/experimental/graph_fusion/_p800_region_launch.py
+@@ -40,7 +40,7 @@
+             return None
+         direct = len(shape) == 2 or (len(returns) == 1 and isinstance(returns[0], ast.Name))
+         if direct:
+-            if dtype not in ('float16', 'float32') or (len(shape) == 2 and stride != (shape[1], 1)):
++            if len(shape) == 2 and stride != (shape[1], 1):
+                 return None
+             returned = [v.id for v in returns]
+             if sorted(returned) != sorted(outputs):
+diff --git a/python/triton/experimental/graph_fusion/_resource_benchmark.py b/python/triton/experimental/graph_fusion/_resource_benchmark.py
+--- a/python/triton/experimental/graph_fusion/_resource_benchmark.py
++++ b/python/triton/experimental/graph_fusion/_resource_benchmark.py
+@@ -45,6 +45,10 @@
+                 _assert_final_round(x, y, tolerance)
+                 continue
+         x, y = x.detach().cpu(), y.detach().cpu()
++        if not x.is_floating_point() and not x.is_complex():
++            # Masks and indices have no floating-point error budget.
++            torch.testing.assert_close(x, y, atol=0, rtol=0)
++            continue
+         torch.testing.assert_close(x, y, equal_nan=True, **tolerance)
+         assert torch.equal(torch.isnan(x), torch.isnan(y)), 'NaN propagation changed'
+         assert torch.equal(torch.isinf(x), torch.isinf(y)), 'Inf propagation changed'
+@@ -90,7 +94,31 @@
+ 
+ def _tensor_bytes(x):
+     import torch
+-    return x.detach().cpu().contiguous().view(torch.uint8)
++    # Appending a unit-stride axis works for scalars and for singleton
++    # dimensions whose (otherwise irrelevant) last stride is not one.
++    return x.detach().cpu().contiguous().unsqueeze(-1).view(torch.uint8).reshape(-1)
++
++
++def _unbroadcast(x):
++    """A writable view of the distinct slices of an expanded argument."""
++    for axis, (size, stride) in enumerate(zip(x.shape, x.stride())):
++        if size > 1 and stride == 0:
++            x = x.narrow(axis, 0, 1)
++    return x
++
++
++def _sample(template, values):
++    """Recreate the candidate's strides after editing a dense CPU sample."""
++    import torch
++    if template.is_contiguous() and template.stride() == values.stride():
++        return values.to(template.device)
++    # Only populate the private sample. Reading a whole backing storage
++    # would include unrelated elements of sliced inputs.
++    shape, strides = template.shape, template.stride()
++    span = 1 + sum((n - 1) * s for n, s in zip(shape, strides)) if template.numel() else 0
++    storage = torch.zeros(span, dtype=template.dtype, device='cpu')
++    _unbroadcast(storage.as_strided(shape, strides)).copy_(values)
++    return storage.to(template.device).as_strided(shape, strides)
+ 
+ 
+ def _changed(inputs):
+@@ -102,11 +130,16 @@
+             continue
+         # Nonuniform perturbation: adding a uniform constant would not detect
+         # stale Softmax/LayerNorm output, owing to translation invariance.
+-        y = x.detach().cpu().clone()
++        y = _unbroadcast(x.detach()).cpu().clone(memory_format=torch.contiguous_format)
+         if y.is_floating_point():
+             y.reshape(-1)[::7] = y.reshape(-1)[::7] * 0.7 + 0.03125
+-        result.append(y.to(device=x.device))
++        result.append(_sample(x, y))
+     return tuple(result)
++
++
++def _live_storages(tensors):
++    """Different offsets can address the same storage. Empty outputs cannot overwrite anything."""
++    return {(t.device, t.untyped_storage().data_ptr()) for t in tensors if t.numel()}
+ 
+ 
+ def _validate(fn, reference, inputs, tolerance):
+@@ -124,8 +157,14 @@
+     compare(actual, expected, tolerance)
+     checks['ordinary'] = True
+     held = [actual] + [fn(*inputs) for _ in range(4)]
+-    for index in range(len(_leaves(actual)[0])):
+-        assert len({_leaves(y)[0][index].data_ptr() for y in held}) == len(held), 'output storage reused'
++    # Two leaves in one return value can be views of a single new result.
++    # No later invocation may recycle that result, even at another leaf.
++    previous = set()
++    for value in held:
++        current = _live_storages(_leaves(value)[0])
++        if not previous.isdisjoint(current):
++            raise AssertionError('output storage reused')
++        previous.update(current)
+     changed = _changed(inputs)
+     compare(fn(*changed), _cpu(reference(*changed)), tolerance)
+     checks['changed'] = True
+@@ -135,7 +174,7 @@
+     floating = [i for i, x in enumerate(inputs)
+                 if isinstance(x, torch.Tensor) and x.is_floating_point() and x.numel()]
+     for index in floating:
+-        original = inputs[index].detach().cpu().contiguous()
++        original = _unbroadcast(inputs[index].detach()).cpu().contiguous()
+         # Mixing NaN and infinities in one row can mask incorrect Inf handling
+         # in a reduction. Exercise each operand, including broadcast operands.
+         for label, marks in (('mixed', [math.nan, math.inf, -math.inf, 0., -0.]),
+@@ -144,7 +183,7 @@
+             values = marked.new_tensor(marks[:marked.numel()])
+             marked.view(-1)[:values.numel()] = values
+             special = list(inputs)
+-            special[index] = marked.to(inputs[index].device)
++            special[index] = _sample(inputs[index], marked)
+             want = _cpu(reference(*special))
+             try:
+                 compare(fn(*special), want, tolerance)
+@@ -171,13 +210,17 @@
+     import torch
+     tensors = [x for x in inputs if isinstance(x, torch.Tensor)]
+     tensors += list(reference.parameters()) + list(reference.buffers())
+-    originals = [x.detach().cpu().clone() for x in tensors]
++    # copy_ cannot target an expanded tensor, even if nothing changed.
++    # Preserve the original strides and restore each broadcast slice once.
++    tensors = [_unbroadcast(x.detach()) for x in tensors]
++    originals = [x.cpu().clone() for x in tensors]
+     try:
+         return _validate(fn, reference, inputs, tolerance)
+     finally:
+         with torch.no_grad():
+             for tensor, original in zip(tensors, originals):
+-                tensor.copy_(original)
++                if not torch.equal(_tensor_bytes(tensor), _tensor_bytes(original)):
++                    tensor.copy_(original)
+ 
+ 
+ def _capture(fn, inputs, calls):
+@@ -245,7 +288,7 @@
+         self.calls = calls
+         self.graph, self.output = _capture(fn, inputs, calls)
+         self.inputs, self.fn = inputs, fn
+-        originals = [x.detach().clone() if isinstance(x, torch.Tensor) else x for x in inputs]
++        originals = [_unbroadcast(x.detach()).clone() if isinstance(x, torch.Tensor) else x for x in inputs]
+         compare = getattr(reference, '_f06_assert_close', assert_close)
+         want = _cpu(reference(*inputs))
+         compare(self.output, want, tolerance)
+@@ -253,22 +296,34 @@
+             changed = _changed(inputs)
+             for x, y in zip(inputs, changed):
+                 if isinstance(x, torch.Tensor):
+-                    x.copy_(y)
++                    _unbroadcast(x).copy_(_unbroadcast(y))
+             # Poison output so an empty/stale captured graph cannot pass even
+             # for invariant expressions. Inputs/attributes may not alias output.
+             output_leaves, _ = _leaves(self.output)
+-            input_ptrs = {x.data_ptr() for x in inputs if isinstance(x, torch.Tensor)}
+-            input_ptrs.update(x.data_ptr() for x in list(reference.parameters()) + list(reference.buffers()))
+-            for y in output_leaves:
+-                assert y.data_ptr() not in input_ptrs, 'captured output aliases input'
+-                y.fill_(float('nan'))
++            protected = _live_storages(x for x in inputs if isinstance(x, torch.Tensor))
++            protected.update(_live_storages(reference.parameters()))
++            protected.update(_live_storages(reference.buffers()))
++            if not protected.isdisjoint(_live_storages(output_leaves)):
++                raise AssertionError('captured output aliases input or attribute')
++            changed_ref = _cpu(reference(*inputs))
++            expected, _ = _leaves(changed_ref)
++            assert len(output_leaves) == len(expected), 'output count changed'
++            for y, target in zip(output_leaves, expected):
++                # Use a sentinel different from the expected value even for
++                # masks, integer indices and rows that contain only NaNs.
++                if y.is_floating_point() or y.is_complex():
++                    poison = torch.full_like(target, float('nan'), dtype=y.dtype)
++                    poison.masked_fill_(torch.isnan(target), 0)
++                else:
++                    poison = torch.bitwise_not(target.to(y.dtype))
++                y.copy_(poison)
+             self.graph.replay()
+             torch.cuda.synchronize()
+-            compare(self.output, _cpu(reference(*inputs)), tolerance)
++            compare(self.output, changed_ref, tolerance)
+         finally:
+             for x, y in zip(inputs, originals):
+                 if isinstance(x, torch.Tensor):
+-                    x.copy_(y)
++                    _unbroadcast(x).copy_(_unbroadcast(y))
+         self.graph.replay()
+         torch.cuda.synchronize()
+         compare(self.output, want, tolerance)

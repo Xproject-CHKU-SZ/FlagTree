@@ -1,0 +1,14 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -4617,6 +4617,10 @@
+     Value zeroI32 = i32_val(0);
+     Value dstPtr = bitcast(dstBuf, ptr_ty(ctx, dstSpace));
+     auto shapesG2L = adaptor.getShapes();
++
++    // Drain earlier private LM writes before DMA reuses the same slots.
++    if (!toShared && op.getIsSync())
++      createMfenceOp(rewriter, loc, tleFenceMask(false));
+ 
+     // Plan the per-core DMA segments. When tritonxpu-tle-core-tiling stamped a
+     // ClusterLayout on this op ("xpu.tile_layout"), the partition is fully

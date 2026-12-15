@@ -1,0 +1,369 @@
+{
+  "id": "M31",
+  "title": "三维 Softmax 单元素索引形状冲突",
+  "original_title": "三维Softmax的单元素索引在XPU降层后形状不一致",
+  "date": "2026-12-14",
+  "group": "全清单测试与环境兼容",
+  "component": "固定XPU编译链路的索引降层兼容",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M31、M141 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M31",
+  "assessment": "新补",
+  "selected": "M31",
+  "issue": "drafts/M31/issue.md",
+  "pr_group": "M31",
+  "status": "固定Instructor FP16/FP32正式整模型通过；融合性能问题另存",
+  "fix": "在合法化时等价折叠单元素范围，按目标秩重建索引。",
+  "observation": "带行距、尾块、孔洞的三精度对照各 0/8 → 8/8。与 M141 共用回归。",
+  "files": [
+    "review-local/f06-all-models-20261119/singleton_range_compat.py",
+    "review-local/f06-all-models-20261119/loader_compat.py",
+    "review-local/f06-all-models-20261119/model_probe.py",
+    "work/2026-12-14/github-pr-review/fix/precision/control/variant-r2/changes.diff"
+  ],
+  "related": [
+    "U09"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "variant-n15 gm",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/gm/receipt.json"
+    },
+    {
+      "label": "variant-n15 fill",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/fill/receipt.json"
+    },
+    {
+      "label": "variant-n15 shared",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/shared/receipt.json"
+    },
+    {
+      "label": "variant-n15 singleton",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/singleton/receipt.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 72,
+  "unavailable": [],
+  "pr": "drafts/M31/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　退化维度的单元素范围在广播后保留了错误形状（Legalize.cpp）。\n\n**后果**　三维 bias、mask 和 Softmax 的索引相加出现类型冲突。\n\n**处理**　在合法化时等价折叠单元素范围，按目标秩重建索引。\n\n**验证**　带行距、尾块、孔洞的三精度对照各 0/8 → 8/8。与 M141 共用回归。\n\nM31、M141 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "P800个人Docker；固定Triton语义源码SHA2560764a221...，原生成内核与编译器来源、各脚本哈希见验证JSON。",
+  "original_evidence": "原instructor-base生成的120×45×45 bias+mask+Softmax在TritonXPULegalize产生1×1×1与1×64×1的arith.addi类型冲突；原AST及TTIR独立复现，常量替换后编译通过。P800五组输入均通过FP32参考，最大绝对误差0.000244141，23个尾部元素保持不变；8组显式掩码短索引检查通过，双方机器码保留。",
+  "latest_notes": [
+    "2026-12-14 跨精度复核，官方独立增量和布局反例，M31。从原生 c85deb785 清洁归档重建，libtriton.so 为 6d0c650dfcef，与历史原版逐位一致。单独加本次必要修订、25 项加修订、当前工作区加修订分别为 cad7065dd4bf、64023bf72fda、b4c640ad80f8。三组分别生成 54/54 份 KL3 二进制，另各 34 项 pytest 通过。带尾部、行距和空洞的单元素三维索引，FP32、FP16、BF16 各由原生官方 0/8 到 8/8。两种官方增量间有 4 份代码不同，仍需实卡比较。以上均未替代新设备数值或原整模验收。",
+    "2026-12-14 跨精度复核，KL3 累计修订同卡复验，M31。官方 c85deb785 加累计修订 P20 与工作区 N15，P800 KL3 同卡隔离缓存。FP32、FP16、BF16 的三维单维退化、尾块和孔洞各 8 项，两版各 24/24 通过。另两套独立组合也各 24/24。"
+  ],
+  "source_refs": [
+    {
+      "label": "首次错误及官方源码对照",
+      "path": "review-local/f06-all-models-20261119/instructor-compile-type-handbook-review.json"
+    },
+    {
+      "label": "修改前手册查询",
+      "path": "review-local/f06-all-models-20261119/instructor-singleton-implementation-handbook-review.json"
+    },
+    {
+      "label": "原TTIR独立复现",
+      "path": "review-local/f06-all-models-20261119/instructor-independent-compile-validation.json"
+    },
+    {
+      "label": "原AST复现及常量替换编译验证",
+      "path": "review-local/f06-all-models-20261119/instructor-singleton-ast-validation.json"
+    },
+    {
+      "label": "P800原核完整设备验证",
+      "path": "review-local/f06-all-models-20261119/instructor-singleton-device-validation.json"
+    },
+    {
+      "label": "短索引原路径异常的分离对照",
+      "path": "review-local/f06-all-models-20261119/singleton-range-store-handbook-review.json"
+    },
+    {
+      "label": "独立CPU复现脚本",
+      "path": "review-local/f06-all-models-20261119/verify_singleton_range_compile.py"
+    },
+    {
+      "label": "P800复现和校验脚本",
+      "path": "review-local/f06-all-models-20261119/probe_singleton_range.py"
+    },
+    {
+      "label": "保持原计算的生成内核",
+      "path": "review-local/f06-all-models-20261119/instructor_singleton_kernel.py"
+    },
+    {
+      "label": "进程内等价改写",
+      "path": "review-local/f06-all-models-20261119/singleton_range_compat.py"
+    },
+    {
+      "label": "正式模型限定范围与已验证源码同一性",
+      "path": "review-local/f06-all-models-20261119/singleton-and-smallvector-deployment.json"
+    },
+    {
+      "label": "失败保留及单卡正式复测队列",
+      "path": "review-local/f06-all-models-20261119/singleton-and-smallvector-retest-queue.json"
+    },
+    {
+      "label": "正式模型复测及未解决边界",
+      "path": "review-local/f06-all-models-20261119/instructor-singleton-model-validation.json"
+    },
+    {
+      "label": "下一处归约错误的手册及官方源码核对",
+      "path": "review-local/f06-all-models-20261119/instructor-unroll-handbook-review.json"
+    },
+    {
+      "label": "实际旧报错自动检索新条目的验证",
+      "path": "review-local/f06-all-models-20261119/compiler-handbook-lookup-validation.json"
+    },
+    {
+      "label": "Instructor完整模型数值、路由、耗时及机器码验证",
+      "path": "review-local/f06-all-models-20261119/instructor-clamp-safe-stack-model-validation.json"
+    },
+    {
+      "label": "FP32扩展与正式模型验证",
+      "path": "review-local/f06-all-models-20261119/instructor-clip-bottleneck-validation.json"
+    },
+    {
+      "label": "扩展后的四项负范围控制",
+      "path": "review-local/f06-all-models-20261119/m31-fp32-scope-controls.json"
+    },
+    {
+      "label": "真实FP32失败内核编译前后对照",
+      "path": "review-local/f06-all-models-20261119/instructor-fp32-singleton-compile-validation.json"
+    },
+    {
+      "label": "Softmax逐pass定位与未通过的单核对照",
+      "path": "review-local/f06-all-models-20261119/softmax-ir-stages/stage-analysis.json"
+    },
+    {
+      "label": "原始FP32建图与机器码调度修复",
+      "path": "review-local/f06-all-models-20261119/fp32-source-schedule-repair-20261121.md"
+    },
+    {
+      "label": "最终同包四项完整精度与实际选路",
+      "path": "review-local/f06-all-models-20261119/fp32-source-schedule-validation.json"
+    },
+    {
+      "label": "实际执行机器码与中间产物",
+      "path": "review-local/f06-all-models-20261119/fp32-source-schedule-codegen.json"
+    },
+    {
+      "label": "相对修复前包的运行时源码差异",
+      "path": "review-local/f06-all-models-20261119/fp32-source-schedule-runtime.patch"
+    },
+    {
+      "label": "本轮错误与既有方案核对",
+      "path": "review-local/f06-all-models-20261119/source-schedule-extended-handbook-review.json"
+    },
+    {
+      "label": "本地源码 review-local/f06-all-models-20261119/singleton_range_compat.py",
+      "path": "review-local/f06-all-models-20261119/singleton_range_compat.py"
+    },
+    {
+      "label": "本地源码 review-local/f06-all-models-20261119/loader_compat.py",
+      "path": "review-local/f06-all-models-20261119/loader_compat.py"
+    },
+    {
+      "label": "本地源码 review-local/f06-all-models-20261119/model_probe.py",
+      "path": "review-local/f06-all-models-20261119/model_probe.py"
+    },
+    {
+      "label": "hkunlp/instructor-base float16 P800 归因与编译证据",
+      "path": "review-local/f06-all-models-20261119/results/9d81952fb4ff9b57c69c-float16-1795112279855410052/failure-diagnosis.json"
+    },
+    {
+      "label": "BioLORD FP16 的两个失败内核及单项变更后的设备对象",
+      "path": "review-local/f06-all-models-20261119/results/79f7957429a557477afc-float16-1795182687910096002/failure-diagnosis.json"
+    },
+    {
+      "label": "Instructor-large 四条失败候选与三个内核的编译对照",
+      "path": "review-local/f06-all-models-20261119/results/9007699313e93c3d31b2-float16-1795163935498755755/failure-diagnosis.json"
+    },
+    {
+      "label": "reuse4 原批次编译与 MPNet 退化定位",
+      "path": "reports/issue-fixes/P800-reuse4-编译失败与MPNet退化定位-20261210.md"
+    },
+    {
+      "label": "reuse5 通用编译覆盖与从头回归",
+      "path": "reports/issue-fixes/P800-reuse5-通用编译覆盖与从头回归-20261210.md"
+    },
+    {
+      "label": "原 TTIR 机器码与设备边界回归",
+      "path": "work/2026-12-10/reuse5-general-coverage/verification.json"
+    },
+    {
+      "label": "reuse5 从头14用例、首次退化与正式验收回执",
+      "path": "reports/issue-fixes/P800-reuse5-通用编译覆盖与从头回归-20261210.md"
+    },
+    {
+      "label": "20 项版复核",
+      "path": "work/2026-12-12/f06-limit-audit/restore/all_restore.json"
+    },
+    {
+      "label": "25 项版原用例",
+      "path": "work/2026-12-12/f06-limit-audit/issue25/plus_long.json"
+    },
+    {
+      "label": "日常运行包对照",
+      "path": "work/2026-12-12/f06-limit-audit/restore/daily_restore.json"
+    },
+    {
+      "label": "三维索引改动",
+      "path": "work/2026-12-12/f06-limit-audit/Legalize.cpp.reuse5.diff"
+    },
+    {
+      "label": "逐输入二进制及历史回执对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/checked-r2.json"
+    },
+    {
+      "label": "25 项组合的第二版更新区和消轴修复",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-r2/changes.diff"
+    },
+    {
+      "label": "原始单元素输入",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/rank2/results.json"
+    },
+    {
+      "label": "三精度 24 组单元素与掩码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/binary1/variant-r2/norm3d/receipt.json"
+    },
+    {
+      "label": "三精度 24 组双 Welford",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/binary1/variant-r2/double_norm/receipt.json"
+    },
+    {
+      "label": "历史 U09 完整网格与二进制",
+      "path": "work/2026-12-12/f06-limit-audit/contrast/all_compare.json"
+    },
+    {
+      "label": "自动重放与机器码捕获",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/compile_control.py"
+    },
+    {
+      "label": "官方干净归档与编译库",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/pristine.json"
+    },
+    {
+      "label": "54 份输入的三版本对照与差异",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-project.json"
+    },
+    {
+      "label": "官方独立 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-off2/changes.diff"
+    },
+    {
+      "label": "官方 Python 重试修复",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-o1/changes.diff"
+    },
+    {
+      "label": "25 项组合的 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-r4/changes.diff"
+    },
+    {
+      "label": "工作区 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-n4/changes.diff"
+    },
+    {
+      "label": "原生反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/ugr1/base/pytest.log.zst"
+    },
+    {
+      "label": "仅三维修正的残留反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/ugr1/variant-r3/pytest.log.zst"
+    },
+    {
+      "label": "布局与分支三精度回归",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_guarded_reductions.py"
+    },
+    {
+      "label": "variant-off2 的 34 项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/ugr2/variant-off2/receipt.json"
+    },
+    {
+      "label": "variant-r4 的 34 项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/ugr2/variant-r4/receipt.json"
+    },
+    {
+      "label": "variant-n4 的 34 项回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/ugr2/variant-n4/receipt.json"
+    },
+    {
+      "label": "同卡 20 组实测与版本",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card8.json"
+    },
+    {
+      "label": "345 项原套件",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/suite/receipt.json"
+    },
+    {
+      "label": "官方加修订行算子",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/row/rows.json"
+    },
+    {
+      "label": "独立单元素广播",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p12/row/rows.json"
+    },
+    {
+      "label": "工作区行算子",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/row/rows.json"
+    },
+    {
+      "label": "大块双归约反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/norm/engine-coverage-regression.json"
+    },
+    {
+      "label": "工作区双归约对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/norm/engine-coverage-regression.json"
+    },
+    {
+      "label": "累计补丁指纹",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p20.json"
+    },
+    {
+      "label": "variant-p20 gm",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/gm/receipt.json"
+    },
+    {
+      "label": "variant-p20 fill",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/fill/receipt.json"
+    },
+    {
+      "label": "variant-p20 shared",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/shared/receipt.json"
+    },
+    {
+      "label": "variant-p20 singleton",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/singleton/receipt.json"
+    },
+    {
+      "label": "variant-n15 gm",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/gm/receipt.json"
+    },
+    {
+      "label": "variant-n15 fill",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/fill/receipt.json"
+    },
+    {
+      "label": "variant-n15 shared",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/shared/receipt.json"
+    },
+    {
+      "label": "variant-n15 singleton",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/singleton/receipt.json"
+    },
+    {
+      "label": "本地源码 work/2026-12-14/github-pr-review/fix/precision/control/variant-r2/changes.diff",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-r2/changes.diff"
+    }
+  ]
+}

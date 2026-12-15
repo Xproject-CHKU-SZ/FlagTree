@@ -8,6 +8,7 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Pass/Pass.h"
 #include <map>
+#include <tuple>
 using namespace mlir;
 namespace {
 bool named(Operation *op, StringRef name) {
@@ -130,12 +131,196 @@ static void expandScalarRows(ModuleOp module) {
 // is still explicit. Never use a feedback, cached or initially seeded token
 // to prove a forward dependence. The graph is confined to one basic block;
 // each edge is either core order or a unique post followed by its wait.
+// KL3 SDNN DMA accepts 32-bit storage but has no i64 element encoding.
+// Change the storage unit of both endpoints together after scheduling, so
+// byte addresses, allocation sizes, event edges and logical arithmetic stay
+// intact. Little-core scalar arithmetic still consumes full 64-bit values.
+bool i64Storage(Type t) {
+  auto m = dyn_cast<BaseMemRefType>(t);
+  return m && m.getElementType().isInteger(64);
+}
+
+LogicalResult lowerWideStorage(ModuleOp module) {
+  SmallVector<Value> memrefs;
+  SmallVector<Operation *> affected;
+  bool needed = false;
+  module.walk([&](Operation *op) {
+    if (!named(op, "sdnn.dma"))
+      return;
+    for (auto v : op->getOperands())
+      needed |= i64Storage(v.getType());
+  });
+  if (!needed)
+    return success();
+  module.walk([&](Operation *op) {
+    for (Region &r : op->getRegions())
+      for (Block &block : r)
+        for (Value arg : block.getArguments())
+          if (i64Storage(arg.getType()))
+            memrefs.push_back(arg);
+    for (Value v : op->getResults())
+      if (i64Storage(v.getType()))
+        memrefs.push_back(v);
+    if (llvm::any_of(op->getOperandTypes(), i64Storage))
+      affected.push_back(op);
+  });
+  // A converting transfer or a reshaped view cannot simply double its
+  // logical length. Keep it out of the raw-word path.
+  for (Operation *op : affected) {
+    if (named(op, "sdnn.dma") &&
+        (op->getNumOperands() < 2 || !i64Storage(op->getOperand(0).getType()) ||
+         !i64Storage(op->getOperand(1).getType())))
+      return op->emitError(
+          "cannot reinterpret a converting i64 DMA as a bit copy");
+    if (isa<memref::AtomicRMWOp, memref::GenericAtomicRMWOp>(op))
+      return op->emitError("cannot split atomic i64 storage");
+  }
+
+  OpBuilder b(module.getContext());
+  bool overflow = false;
+  auto words = [&](int64_t n) {
+    if (ShapedType::isDynamic(n))
+      return n;
+    if (n > INT64_MAX / 2 || n <= INT64_MIN / 2) {
+      overflow = true;
+      return n;
+    }
+    return 2 * n;
+  };
+  for (Value v : memrefs) {
+    auto t = cast<BaseMemRefType>(v.getType());
+    if (auto u = dyn_cast<UnrankedMemRefType>(t)) {
+      if (!isa<BlockArgument>(v))
+        return emitError(v.getLoc(), "expected unranked i64 kernel argument");
+      v.setType(UnrankedMemRefType::get(b.getI32Type(), u.getMemorySpace()));
+      continue;
+    }
+    auto m = cast<MemRefType>(t);
+    SmallVector<int64_t> strides;
+    int64_t offset;
+    if (m.getRank() == 0 || failed(m.getStridesAndOffset(strides, offset)) ||
+        strides.back() != 1)
+      return emitError(
+          v.getLoc(),
+          "expected contiguous innermost dimension for KL3 i64 DMA");
+    auto layout = m.getLayout();
+    SmallVector<int64_t> shape(m.getShape());
+    shape.back() = words(shape.back());
+    if (!layout.isIdentity()) {
+      for (int64_t &stride : llvm::drop_end(strides))
+        stride = words(stride);
+      layout = StridedLayoutAttr::get(b.getContext(), words(offset), strides);
+    }
+    v.setType(
+        MemRefType::get(shape, b.getI32Type(), layout, m.getMemorySpace()));
+  }
+  module.walk([&](func::FuncOp f) {
+    if (!f.isExternal())
+      f.setType(
+          b.getFunctionType(f.front().getArgumentTypes(), f.getResultTypes()));
+  });
+  for (Operation *op : affected) {
+    b.setInsertionPoint(op);
+    Location loc = op->getLoc();
+    auto twice = [&](Value v) -> Value {
+      return arith::AddIOp::create(b, loc, v, v);
+    };
+    auto scale = [&](ArrayRef<int64_t> fixed, auto range,
+                     bool strides = false) {
+      SmallVector<int64_t> vals(fixed);
+      OperandRange original = range;
+      SmallVector<Value> vars(original);
+      unsigned i = 0;
+      for (auto [n, v] : llvm::enumerate(vals)) {
+        bool selected = (n + 1 == vals.size()) != strides;
+        if (ShapedType::isDynamic(v)) {
+          if (selected)
+            vars[i] = twice(vars[i]);
+          ++i;
+        } else if (selected)
+          v = words(v);
+      }
+      if (!vars.empty())
+        range.assign(vars);
+      return vals;
+    };
+    auto changeView = [&](auto view) {
+      view.setStaticOffsets(
+          scale(view.getStaticOffsets(), view.getOffsetsMutable()));
+      view.setStaticSizes(scale(view.getStaticSizes(), view.getSizesMutable()));
+    };
+    if (auto view = dyn_cast<memref::ReinterpretCastOp>(op)) {
+      changeView(view);
+      view.setStaticStrides(
+          scale(view.getStaticStrides(), view.getStridesMutable(), true));
+      continue;
+    }
+    if (auto view = dyn_cast<memref::SubViewOp>(op)) {
+      if (view.getSourceType().getRank() != view.getType().getRank())
+        return op->emitError("rank-reducing i64 DMA view");
+      changeView(view);
+      continue;
+    }
+    if (named(op, "sdnn.dma") || named(op, "sdnn.core_specialize") ||
+        isa<memref::DeallocOp>(op))
+      continue;
+    if (named(op, "linalg.fill")) {
+      auto c = op->getOperand(0).getDefiningOp<arith::ConstantOp>();
+      if (!c || !isa<IntegerAttr>(c.getValue()))
+        return op->emitError("expected a constant for i64 DMA padding");
+      auto bits = cast<IntegerAttr>(c.getValue()).getValue();
+      if (bits.getBitWidth() != 64 || bits.trunc(32) != bits.lshr(32).trunc(32))
+        return op->emitError(
+            "i64 DMA padding needs matching upper and lower words");
+      op->setOperand(0, arith::ConstantIntOp::create(
+                            b, loc, bits.trunc(32).getSExtValue(), 32));
+      for (Value arg : op->getRegion(0).front().getArguments())
+        arg.setType(b.getI32Type());
+      continue;
+    }
+    if (!isa<memref::LoadOp, memref::StoreOp>(op))
+      return op->emitError("unsupported KL3 i64 DMA use");
+    auto load = dyn_cast<memref::LoadOp>(op);
+    auto store = dyn_cast<memref::StoreOp>(op);
+    SmallVector<Value> indices(load ? load.getIndices() : store.getIndices());
+    Value idx = twice(indices.back());
+    Value next = arith::AddIOp::create(
+        b, loc, idx, arith::ConstantIndexOp::create(b, loc, 1));
+    Value shift = arith::ConstantIntOp::create(b, loc, 32, 64);
+    if (load) {
+      auto read = [&](Value i) -> Value {
+        indices.back() = i;
+        auto val = memref::LoadOp::create(b, loc, load.getMemRef(), indices);
+        return arith::ExtUIOp::create(b, loc, b.getI64Type(), val);
+      };
+      Value lo = read(idx),
+            hi = arith::ShLIOp::create(b, loc, read(next), shift);
+      load.getResult().replaceAllUsesWith(arith::OrIOp::create(b, loc, lo, hi));
+    } else {
+      auto write = [&](Value i, Value val) {
+        auto word = arith::TruncIOp::create(b, loc, b.getI32Type(), val);
+        indices.back() = i;
+        memref::StoreOp::create(b, loc, word, store.getMemRef(), indices);
+      };
+      auto v = store.getValue();
+      write(idx, v);
+      write(next, arith::ShRUIOp::create(b, loc, v, shift));
+    }
+    op->erase();
+  }
+  if (overflow)
+    return module.emitError("i64 DMA layout exceeds index range");
+  return verify(module);
+}
+
 struct SDNNEventOrder
     : PassWrapper<SDNNEventOrder, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SDNNEventOrder)
   StringRef getArgument() const final { return "tritonxpu-sdnn-event-order"; }
 
   void runOnOperation() final {
+    if (failed(lowerWideStorage(getOperation())))
+      return signalPassFailure();
     struct Pair {
       Operation *post = nullptr;
       Operation *wait = nullptr;
@@ -216,9 +401,27 @@ struct SDNNEventOrder
       int32_t id;
     };
     DenseMap<Operation *, SmallVector<Edge, 4>> successors;
-    std::map<std::pair<Block *, int64_t>, Operation *> last;
+    // EW fill and DMA can issue from one core, yet execute asynchronously.
+    // Keep order edges within a single engine. Core event instructions
+    // name the engine they synchronize. Do not bridge an unknown engine.
+    auto engine = [&](Operation *op) -> StringRef {
+      if (!tokens.contains(op))
+        return op->getName().getStringRef();
+      auto attr = op->getAttrOfType<StringAttr>("core_name");
+      if (attr) {
+        if (attr.getValue() == "ew")
+          return "sdnn.ew";
+        if (attr.getValue() == "ds")
+          return "sdnn.ds";
+      }
+      return {};
+    };
+    std::map<std::tuple<Block *, int64_t, StringRef>, Operation *> last;
     for (Operation *op : ops) {
-      auto &prev = last[{op->getBlock(), core.lookup(op)}];
+      StringRef kind = engine(op);
+      if (kind.empty())
+        continue;
+      auto &prev = last[{op->getBlock(), core.lookup(op), kind}];
       if (prev)
         successors[prev].push_back({op, -1});
       prev = op;

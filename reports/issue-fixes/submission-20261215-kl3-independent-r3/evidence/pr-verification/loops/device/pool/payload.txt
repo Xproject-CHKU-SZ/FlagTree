@@ -1,0 +1,45 @@
+import json,sys,os,hashlib,base64,zlib,resource
+from pathlib import Path
+resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+sys.path.insert(0,str(Path.cwd()))
+import torch,triton
+from triton._C import libtriton
+pins,data=json.loads(zlib.decompress(base64.b64decode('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')))
+root=Path(triton.__file__).parent.parent
+def sha(b):return hashlib.sha256(b).hexdigest()
+assert all(sha((root/k).read_bytes())==h for k,h in pins.items())
+assert sha(Path(libtriton.__file__).read_bytes())==pins['triton/_C/libtriton.so']
+def emit(result):
+    print('REPORT '+base64.b64encode(zlib.compress(json.dumps(result).encode())).decode(),flush=True)
+
+import traceback,datetime
+assert torch.cuda.device_count()==1
+torch.set_num_threads(1)
+target=triton.runtime.driver.active.get_current_target()
+assert target.arch==3 and target.warp_size==1
+def health():
+    a=torch.arange(64,device='cuda',dtype=torch.float32).reshape(8,8)
+    out=(a @ torch.eye(8,device='cuda')+1).cpu()
+    torch.cuda.synchronize()
+    assert torch.equal(out,torch.arange(64).reshape(8,8)+1)
+    return dict(ok=True,sum=float(out.sum()),time=datetime.datetime.now().astimezone().isoformat())
+rep=dict(lib=pins['triton/_C/libtriton.so'],torch=torch.__version__,platform=str(target),before=health(),tests=[])
+
+torch.manual_seed(61)
+torch.set_num_threads(1)
+
+import pytest
+for name,code in data.items():Path(name).write_text(code)
+class Collector:
+    def pytest_runtest_logreport(self,report):
+        if report.when=='call' or report.failed:
+            t=dict(name=report.nodeid,outcome=report.outcome)
+            if report.failed:t['error']=str(report.longrepr)[-650:]
+            rep['tests'].append(t)
+            if 'illegal memory' in t.get('error','').lower() or 'noc idle' in t.get('error','').lower():pytest.exit('runtime error')
+os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'
+rep['rc']=int(pytest.main(['--disable-warnings','--tb=short','-q','-p','no:cacheprovider'] + ['test_masked_pool.py'],plugins=[Collector()]))
+
+if Path('extra.json').is_file():rep['details']=json.loads(Path('extra.json').read_text())
+rep['after']=health()
+emit(rep)

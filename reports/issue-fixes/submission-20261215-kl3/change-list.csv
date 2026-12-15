@@ -1,0 +1,75 @@
+﻿编号,来源,上一版形式,本轮处置,本次核验,Issue 稿,PR 稿,补丁组,证据
+M175,补筛,Issue + PR,可提交,宽度 257，固定种子 463。切片 0/18 → 18/18，跨精度 12/24 → 24/24。错误计数 759 → 0。对同一批实际操作数，输出相对设备 eager FP32 和 CPU FP64 的超差均为 0。另测 18 组空核，原版通过 3 组，单加此修订后全部通过。,issues/M175-issue.md,prs/M175-pr.md,M175,evidence/M175.json
+D05,旧项,待复核,更新 Issue 与新 PR,4 个 8×8 用例的越界写入均从 192 项降至 0。窄块与扫描通过数为原版 3/28、只加 M175 仍为 3/28、修正搬运和前缀后为 16/28，补齐逐项读和周期掩码后为 28/28。循环展开修订使空核测试由 15/18 提高到 18/18，尾块归约保持 42/42。,updates/D05-issue.md,prs/D05-pr.md,D05,evidence/D05.json
+M124,旧项,待复核,可提交,离线检查 0/6 → 6/6。独立版及适配 #1643 的版本均通过行距测试 8/8 和 Jina 算子 6/6。实卡使用已核对的候选镜像和合成输入。,issues/M124-issue.md,prs/M124-pr.md,M124,evidence/M124.json
+M128,旧项,待复核,核对重叠,跨列、掩码归约与未知行距回归，独立补丁 221/221，D05 合并版 221/221。合并后扫描 28/28、归约 42/42。另测未知行距，原版 48/120，跨列修订 120/120。,review/M128-issue.md,review/M128-pr.md,M128,evidence/M128.json
+U06,旧项,仅 Issue,可提交,多行 LayerNorm 最大绝对误差为原版 11.8004，仅更新位码 11.8004，补齐行处理后 1.90735e-06。cluster 对照 1.90735e-06。适配 #1643 后为 1.90735e-06。,issues/U06-issue.md,prs/sdnn-pr.md,sdnn,evidence/U06.json
+U29c,旧项,仅 Issue,可提交,"原版缺少 math_rsqrt，改写成 1/sqrt 仍有 456,251 项超差。仅更新位码后原式超差 456,257 项。补齐行处理后，原式、改写式及 cluster 对照均为 0，原式最大绝对误差 2.38e-06。适配 #1643 后 3 组均无超差。",issues/U29c-issue.md,prs/sdnn-pr.md,sdnn,evidence/U29c.json
+U08a,旧项,仅 Issue,可提交,原版在 tt.addptr 报布局不一致。独立修订的原始 IR 通过 1/1，二维分母对照超差 0 项。,issues/U08a-issue.md,prs/U08a-pr.md,U08a,evidence/U08a.json
+U19,旧项,仅 Issue,可提交,419 万元素、16 次采样的中位耗时为原版 102.87 µs、候选 85.55 µs。同轮 eager 分别为 66.38、70.34 µs。最大绝对差为 0，激活回归 43/43。,issues/U19-issue.md,prs/U19-pr.md,U19,evidence/U19.json
+U20,旧项,Issue + PR,可提交,"相同的 524,288 个元素与 CPU FP64 比较，恒等仿射超差 191 → 0，随机仿射均为 0。恒等仿射最大绝对误差 3.45×10⁻⁴ → 1.24×10⁻⁶。",issues/U20-issue.md,prs/U20-pr.md,U20,evidence/U20.json
+F28,补筛,XDNN Issue + PR,厂商提案,"同一组输入，Torch 和 SDK 各通过 8/16，两条路径各有 576,865 个 y 值超差。原型通过 16/16 组固定输入和 24/24 组边界输入。137 行、每轮 32 次调用，取 21 轮中位数。",vendor/F28-issue.md,vendor/F28-pr.md,F28,evidence/F28.json
+U37,补筛,Issue + 共用 PR,可提交,同一网格反复传入正零和负零，原版 0/12，仅改常量 0/12，仅改缓存键 2/12，两者合用 12/12。,issues/U37-issue.md,prs/U37-pr.md,U37,evidence/U37.json
+M197,补筛,Issue + PR 草稿,仅编译通过,短行编译检查 18/21 → 21/21。独立版、含跨列搬运的组合版和累计构建 P72 的短行数值检查均为 0/9。,issues/M197-issue.md,review/M197-pr.md,M197,evidence/M197.json
+F21,旧项,原帖快照,更新已有,周期 7、17、32 的错值数分别从 12、2、0 降至 0。输入和尾部哨兵未改变。组合套件通过 231/231。,updates/F21-issue.md,updates/F21-pr.md,F21,evidence/F21.json
+F22,旧项,原帖快照,更新已有,组合版的广播回归 1/1 通过。复查同版本的原始和缩减 IR 回执，原版触发断言，改动后均通过分配和校验。,updates/F22-issue.md,updates/F22-pr.md,F22,evidence/F22.json
+F24,旧项,原帖快照,更新已有,写回 1/9 → 9/9。含共享计算共 59 项回归通过。,updates/F24-issue.md,updates/F24-pr.md,F24,evidence/F24.json
+N01,旧项,原帖快照,更新已有,5 项正确性检查均通过。图回放 31 次的融合核中位耗时 186.85 → 115.97 µs。改动后仍慢于同轮 eager 的 77.27 µs。另有 2 项回归通过。,updates/N01-issue.md,updates/N01-pr.md,N01,evidence/N01.json
+U07,旧项,原帖快照,更新已有,"原版 0/2，改动后 2/2。区间 [−3, 3] 内 65,536 项均在阈值内，最大绝对误差 1.967×10⁻⁵。组合套件通过 35/35。",updates/U07-issue.md,updates/U07-pr.md,U07,evidence/U07.json
+D03,旧项,Issue + PR,可提交,预热 8 次，缓存项从 5 个降到 1 个。回归 0/6 → 6/6。,issues/D03-issue.md,prs/D03-pr.md,D03,evidence/D03.json
+U24,旧项,Issue + PR,可提交,"589,848 个输入中的分类错误从 9,218 降至 0，有限值最大误差为 1 ULP。419 万元素 SiLU 交替测量 20 轮，中位耗时 15.576 → 0.795 ms。",issues/U24-issue.md,prs/U24-pr.md,U24,evidence/U24.json
+M139,旧项,Issue + PR,可提交,同进程交替测量 20 轮，标量 erf 中位耗时 317.28 → 275.53 µs。相对 CPU FP64 的最大绝对误差 3.03e-07 → 4.49e-07。,issues/M139-issue.md,prs/M139-pr.md,M139,evidence/M139.json
+U05,旧项,Issue + PR,可提交,普通与 TLE 的标量、向量用例 0/4 → 4/4。,issues/U05-issue.md,prs/U05-pr.md,U05,evidence/U05.json
+F17,旧项,PR 草稿,更新 Issue 与新 PR,"输入 [1, 3] 改动后得到 [2, 8]。块长 256、8192 的回归从 0/2 变为 2/2。",updates/F17-issue.md,prs/F17-pr.md,F17,evidence/F17.json
+U12,旧项,Issue + PR,可提交,两种入口均解析为 KL3，求和均为 561。,issues/U12-issue.md,prs/U12-pr.md,U12,evidence/U12.json
+U13,旧项,Issue + PR,可提交,原版编译失败。修订版 15 × 128 项均正确，区域外哨兵未改变。,issues/U13-issue.md,prs/U13-pr.md,U13,evidence/U13.json
+U14,旧项,Issue + PR,可提交,两种形状的读写通过数 2/8 → 8/8，含编译检查的整组通过 19/19。,issues/U14-issue.md,prs/U14-pr.md,U14,evidence/U14.json
+U27a,旧项,Issue + PR,可提交,配置通过数 5/6 → 6/6，每种配置的 64 个行和均正确。,issues/U27a-issue.md,prs/U27a-pr.md,U27a,evidence/U27a.json
+M09,旧项,Issue + PR,可提交,编译与发射 1/3 → 3/3，每个内核的 128 个输出均正确。,issues/M09-issue.md,prs/M09-pr.md,M09,evidence/M09.json
+U26e,旧项,Issue + PR,可提交,普通归约 6/48 → 48/48。含 TLE 和缓存检查共 144/144。,issues/U26e-issue.md,prs/U26e-pr.md,U26e,evidence/U26e.json
+U26b,旧项,Issue + PR,可提交,掩码读取 0/13 → 13/13，原例 8 种配置均无错行。,issues/U26b-issue.md,prs/U26b-pr.md,U26b,evidence/U26b.json
+U26c,旧项,Issue + PR,可提交,两种精度的错行各从 600 降至 0。回归 7/29 → 29/29。,issues/U26c-issue.md,prs/U26c-pr.md,U26c,evidence/U26c.json
+U09,旧项,PR 草稿,只提 PR,原版 3 份 TTIR 及其交换分支的 3 份对照均通过。独立测试补丁在原版运行库上通过 6/6。,,prs/U09-pr.md,U09,evidence/U09.json
+U16,旧项,PR 草稿,只提 PR,主机和设备共 19/42 → 42/42，其中 19 项检查设备读写。,,prs/U16-pr.md,U16,evidence/U16.json
+M129,补筛,Issue + 共用 PR,核对重叠,跨列、掩码归约与未知行距回归，独立补丁 221/221，D05 合并版 221/221。合并后扫描 28/28、归约 42/42。另测未知行距，原版 48/120，跨列修订 120/120。,review/M129-issue.md,review/M128-pr.md,M128,evidence/M129.json
+M156,补筛,Issue + 共用 PR,核对重叠,跨列、掩码归约与未知行距回归，独立补丁 221/221，D05 合并版 221/221。合并后扫描 28/28、归约 42/42。另测未知行距，原版 48/120，跨列修订 120/120。,review/M156-issue.md,review/M128-pr.md,M128,evidence/M156.json
+M168,补筛,Issue + PR 草稿,可提交,缓冲预算、重试与下限检查 1/8 → 8/8。,issues/M168-issue.md,prs/M168-pr.md,M168,evidence/M168.json
+M202,补筛,Issue + 共用 PR,可提交,舍入、位模式和写回检查 14/21 → 21/21。,issues/M202-issue.md,prs/M202-pr.md,M202,evidence/M202.json
+M203,补筛,Issue + 共用 PR,可提交,舍入、位模式和写回检查 14/21 → 21/21。,issues/M203-issue.md,prs/M202-pr.md,M202,evidence/M203.json
+M198,补筛,Issue + PR 草稿,可提交,缓存变换中等价与非等价读取 20/78 → 78/78。仅改缓存后带掩码的设备读写 0/12 → 0/12。与短行、扫描和跨列搬运改动合用后为 12/12。,issues/M198-issue.md,prs/M198-pr.md,M198,evidence/M198.json
+U33,补筛,Issue + 共用 PR,可提交,主机键值与钩子 0/44 → 44/44，含网格与实际发射的整组 71/98 → 98/98。,issues/U33-issue.md,prs/U33-pr.md,U33,evidence/U33.json
+U34,补筛,Issue + 共用 PR,可提交,主机键值与钩子 0/44 → 44/44，含网格与实际发射的整组 71/98 → 98/98。,issues/U34-issue.md,prs/U33-pr.md,U33,evidence/U34.json
+U35,补筛,Issue + 共用 PR,可提交,主机键值与钩子 0/44 → 44/44，含网格与实际发射的整组 71/98 → 98/98。,issues/U35-issue.md,prs/U33-pr.md,U33,evidence/U35.json
+U36,补筛,Issue + 共用 PR,可提交,主机键值与钩子 0/44 → 44/44，含网格与实际发射的整组 71/98 → 98/98。,issues/U36-issue.md,prs/U33-pr.md,U33,evidence/U36.json
+M68,补筛,Issue + PR 草稿,可提交,短行核编译和分工检查 5/25 → 25/25。,issues/M68-issue.md,prs/M68-pr.md,M68,evidence/M68.json
+M31,补筛,Issue + 共用 PR,可提交,三维单轴索引编译 0/12 → 12/12。,issues/M31-issue.md,prs/loops-pr.md,loops,evidence/M31.json
+M141,补筛,Issue + 共用 PR,可提交,三维单轴索引编译 0/12 → 12/12。,issues/M141-issue.md,prs/loops-pr.md,loops,evidence/M141.json
+M169,补筛,Issue + PR 草稿,可提交,将行号从二维压到一维时，官方原版 0/16，循环与索引补丁 16/16。保留一维来源的原版对照 16/16。,issues/M169-issue.md,prs/loops-pr.md,loops,evidence/M169.json
+M103,补筛,Issue + 共用 PR,可提交,带条件的归约与共享索引编译 0/12 → 12/12。,issues/M103-issue.md,prs/loops-pr.md,loops,evidence/M103.json
+M119,补筛,Issue + 共用 PR,可提交,带条件的归约与共享索引编译 0/12 → 12/12。,issues/M119-issue.md,prs/loops-pr.md,loops,evidence/M119.json
+M140,补筛,Issue + 共用 PR,可提交,带条件的归约与共享索引编译 0/12 → 12/12。,issues/M140-issue.md,prs/loops-pr.md,loops,evidence/M140.json
+M32,补筛,Issue + 共用 PR,可提交,同一组循环与保护区用例 3/6 → 6/6。,issues/M32-issue.md,prs/loops-pr.md,loops,evidence/M32.json
+M135,补筛,Issue + 共用 PR,可提交,同一组循环与保护区用例 5/15 → 15/15。,issues/M135-issue.md,prs/loops-pr.md,loops,evidence/M135.json
+M174,补筛,Issue + 共用 PR,可提交,数学重载离线编译 3/6 → 6/6。独立补丁的饱和、低精度 tanh 8/8，与目标链接修订合用的 raw 用例 3/3。,issues/M174-issue.md,prs/M174-pr.md,M174,evidence/M174.json
+M192,补筛,Issue + 共用 PR,可提交,数学重载离线编译 3/6 → 6/6。独立补丁的饱和、低精度 tanh 8/8，与目标链接修订合用的 raw 用例 3/3。,issues/M192-issue.md,prs/M174-pr.md,M174,evidence/M192.json
+M193,补筛,Issue + 共用 PR,可提交,数学重载离线编译 3/6 → 6/6。独立补丁的饱和、低精度 tanh 8/8，与目标链接修订合用的 raw 用例 3/3。,issues/M193-issue.md,prs/M174-pr.md,M174,evidence/M193.json
+M194,补筛,Issue + PR 草稿,可提交,TLE raw 三种精度的原版均未能链接。独立补丁后 3/3 可执行，数值检查 0/3。再叠加数学函数修订，数值通过 3/3。,issues/M194-issue.md,prs/M194-pr.md,M194,evidence/M194.json
+M189,补筛,Issue + PR 草稿,可提交,干净构建完成，Ninja 图中 obj.TritonXPUAnalysis 已显式依赖 TritonTableGen。,issues/M189-issue.md,prs/M189-pr.md,M189,evidence/M189.json
+M188,补筛,Issue + 共用 PR,可提交,已完成带 ABI 检查的 XPU 构建。含匹配依赖的累计构建 P72 整数搬运 84/84。,issues/M188-issue.md,prs/M188-pr.md,M188,evidence/M188.json
+U39,补筛,Issue + 共用 PR,可提交,设备取负位型 7/24 → 24/24。,issues/U39-issue.md,prs/words-pr.md,words,evidence/U39.json
+U44,补筛,Issue + 共用 PR,可提交,位重解释编译 0/6 → 6/6。,issues/U44-issue.md,prs/words-pr.md,words,evidence/U44.json
+M171,补筛,Issue + 共用 PR,可提交,位重解释编译 0/6 → 6/6。,issues/M171-issue.md,prs/words-pr.md,words,evidence/M171.json
+U38,补筛,Issue + PR 草稿,可提交,主机描述符的边界和单行复制测试 0/24 → 24/24。包含嵌套参数的整组为 40/40，累计构建 P72 为 40/40。,issues/U38-issue.md,prs/U38-pr.md,U38,evidence/U38.json
+U40,补筛,Issue + 共用 PR,可提交,填充与独立运算检查为原版 0/12，类型与舍入组合 3/12，补齐行布局后 3/12，再区分正负零的 JIT 缓存键后 12/12。,issues/U40-issue.md,prs/rounding-pr.md,rounding,evidence/U40.json
+U42,补筛,Issue + 共用 PR,可提交,填充与独立运算检查为原版 0/12，类型与舍入组合 3/12，补齐行布局后 3/12，再区分正负零的 JIT 缓存键后 12/12。,issues/U42-issue.md,prs/rounding-pr.md,rounding,evidence/U42.json
+M172,补筛,Issue + 共用 PR,可提交,掩码单样本统计检查为原版 0/54，类型与舍入组合 18/54，再补齐行布局和同步 54/54。再加 JIT 修订为 54/54。,issues/M172-issue.md,prs/rounding-pr.md,rounding,evidence/M172.json
+M180,补筛,Issue + 共用 PR,可提交,掩码单样本统计检查为原版 0/54，类型与舍入组合 18/54，再补齐行布局和同步 54/54。再加 JIT 修订为 54/54。,issues/M180-issue.md,prs/rounding-pr.md,rounding,evidence/M180.json
+M173,补筛,Issue + PR 草稿,可提交,原版整组编译进程中止，未计通过率。修订后反转谓词和二进制检查 45/45。,issues/M173-issue.md,prs/rounding-pr.md,rounding,evidence/M173.json
+M176,补筛,Issue + 共用 PR,可提交,行布局编译为原版 10/24、仅更新位码 22/24、独立行修订 22/24，与 #1643 合用 24/24。仿射行测试独立版 27/27、合用版 27/27。,issues/M176-issue.md,prs/sdnn-pr.md,sdnn,evidence/M176.json
+M179,补筛,Issue + 共用 PR,可提交,同核依赖检查 12/12，适配 #1643 后为 12/12。,issues/M179-issue.md,prs/sdnn-pr.md,sdnn,evidence/M179.json
+M190,补筛,Issue + 共用 PR,可提交,原版整数搬运进程提前退出，缺少完整回执。行修订的整数回归 84/84。匹配依赖的累计构建 P72 为 84/84。,issues/M190-issue.md,prs/sdnn-pr.md,sdnn,evidence/M190.json
+M158,补筛,仅 Issue,需复核,分块 32 和 128，8、13、16、18 行逐项核对两次求和及保护区。原版 8/8，P72 8/8。合成例未复现历史故障。,review/M158-issue.md,,,evidence/M158.json
+M159,补筛,仅 Issue,需复核,分块 32 和 128，112、119、151、164 行只生成设备二进制。原版 8/8，P72 8/8。合成例未复现历史故障。,review/M159-issue.md,,,evidence/M159.json
+F20,旧项,不新提,不新提,两版各有 3 份 IR 通过，另 1 份准确报告类型错误。,,,,evidence/F20.json
+M58,旧项,不新提,不新提,"两版设备程序均为 8,728 字节且内容相同。性能收益待测。",,,,evidence/M58.json
+N04,旧项,不新提,不新提,历史记录 4/4 均含链接器。本轮未重新打包。,,,,evidence/N04.json

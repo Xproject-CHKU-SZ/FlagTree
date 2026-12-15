@@ -1,0 +1,395 @@
+{
+  "id": "U33",
+  "title": "预热后关键字调用重复绑定",
+  "original_title": "显式关键字使已预热的 XPU JIT 回到通用调用路径",
+  "date": "2026-12-14",
+  "group": "FlagTree 源码",
+  "component": "FlagTree XPU JIT 与发射器",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "U33、U34、U35、U36 共用一份 PR 草稿。已按原版和 19 项组合分别整理增量。缓存键函数 24 组主机检查通过，完整 JIT、驱动和设备需在新组合上复验。",
+  "target": "U33",
+  "assessment": "新补",
+  "selected": "U33",
+  "issue": "drafts/U33/issue.md",
+  "pr_group": "U33",
+  "status": "本地默认开启通用发射优化，保留回退，热调用仍慢于 eager",
+  "fix": "只缓存调用入口，每轮重查流、钩子、设备缓存和全局变量。",
+  "observation": "官方对照 72/91，工作区 78/91，修改后各 91/91。热调用仍慢于 eager。",
+  "files": [
+    "third_party/xpu/python/triton/runtime/jit.py:JITFunction._bind_grid/JITFunction.run",
+    "third_party/xpu/python/triton/knobs.py:HookChain",
+    "third_party/xpu/python/triton/compiler/compiler.py:CompiledKernel.launch_metadata",
+    "third_party/xpu/backend/driver.py:XPULauncher.__call__",
+    "third_party/xpu/python/triton/runtime/jit.py:JITFunction._run",
+    "third_party/xpu/backend/driver.py:XPULauncher.launch_bound",
+    "third_party/xpu/python/triton/compiler/compiler.py:CompiledKernel.__getitem__",
+    "python/test/unit/runtime/test_xpu_jit_launch.py"
+  ],
+  "related": [
+    "U19",
+    "F41",
+    "F38",
+    "D03",
+    "N09",
+    "N10",
+    "U34",
+    "U35",
+    "U36",
+    "U38",
+    "U37",
+    "U39",
+    "U40",
+    "U41",
+    "U42"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "U33",
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "机器码核对",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/isa.json"
+    },
+    {
+      "label": "JIT 主机回归、回执和耗时",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-runtime.json"
+    },
+    {
+      "label": "工作区冷热键及配对主机微测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/bench6.json"
+    },
+    {
+      "label": "官方增量冷热键及配对主机微测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/bench8.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 76,
+  "unavailable": [],
+  "pr": "drafts/U33/pr.md",
+  "compatible_files": [
+    "compat/U33-group-plain.patch",
+    "compat/U33-group-after_19.patch"
+  ],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　显式关键字绕开固定网格的快速入口（jit.py）。\n\n**后果**　相同内核每次调用重复解析参数。\n\n**处理**　只缓存调用入口，每轮重查流、钩子、设备缓存和全局变量。\n\n**验证**　官方对照 72/91，工作区 78/91，修改后各 91/91。热调用仍慢于 eager。\n\nU33、U34、U35、U36 共用一份 PR 草稿。已按原版和 19 项组合分别整理增量。缓存键函数 24 组主机检查通过，完整 JIT、驱动和设备需在新组合上复验。",
+  "baseline": "P800 KL3，官方 c85deb785 原生与同版加 U19，工作区 feaf3f969 加原有改动的 loc5。运行时增量 v4，哈希以 installed.json 和逐次回执为准。",
+  "original_evidence": "官方原版 72/91，工作区原版 78/91，修复后均 91/91。另有 8 条新接口检查，两版关闭加速各 99/99。含 U19 的两套运行时各 142/142。每入口 393 对、两侧同一宿主发射库和设备码。FP32 sigmoid 原例，官方加 U19、工作区同步耗时配对中位数分别省 1.619、1.810 µs，仍慢于 eager 3.050、2.430 µs。单用官方版设备码时省 1.651 µs。",
+  "latest_notes": [
+    "2026-12-12，U38 至 U42 默认修正后复核。官方加 U19、工作区加 U19 的 FP32 Sigmoid 各 4,194,304 元素，每项 393 对。相对原发射入口每次同步调用累计节省 1.639 / 1.781 µs，仍比新分配输出的 eager 多用 3.040 / 2.759 µs。热调用 12 次特化 24 次，重编译 0 次。不能将累计收益单算到本轮。官方 184 项、官方加 U19 的专项 116 项、工作区 227 项全部通过，范围有重叠。",
+    "2026-12-14 跨精度复核，JIT 选核与编译选项，U33。原生官方 c85deb785 的 44 项新主机回归均未通过。官方组合 P6 加历史 U33-default 为 P7，工作区为 n5，两版各 28/44。再补 U36 的编译选项后，P8、n6 各 44/44。复用了历史 U33-default 补丁，工作区仅增补 U36 的选项区分。代理与主机桩 8/8，可调用网格按解析后的值复用编译结果。P8 与 n6 的 80 组数学输入各自和本轮修订前相同二进制，未运行设备计时。只验证主机选核、签名与控制流，FP32、FP16、BF16、Int32 均为签名，实际硬件写回待测。"
+  ],
+  "source_refs": [
+    {
+      "label": "JIT 调用层实测与定位",
+      "path": "reports/issue-fixes/review-20261212/U19-JIT.html"
+    },
+    {
+      "label": "JIT 单发对照图",
+      "path": "reports/issue-fixes/review-20261212/U19-JIT.svg"
+    },
+    {
+      "label": "匹配二进制与分项核验",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/jit-verified.json"
+    },
+    {
+      "label": "设备事件成对对照",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pairs2/data.json"
+    },
+    {
+      "label": "主机对照",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pairs1/data.json"
+    },
+    {
+      "label": "本地源码对照",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19pairsL/data.json"
+    },
+    {
+      "label": "参数和元数据诊断",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19parts2/data.json"
+    },
+    {
+      "label": "调用计数和插入等待对照",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19path2b/data.json"
+    },
+    {
+      "label": "超时及运行回执",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19path1b/receipt.json"
+    },
+    {
+      "label": "发射与缓存覆盖图",
+      "path": "reports/issue-fixes/review-20261212/U19-coverage.svg"
+    },
+    {
+      "label": "历史提交与旧补丁复核",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/coverage-history.json"
+    },
+    {
+      "label": "计数与配对差值核验",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/coverage-verified.json"
+    },
+    {
+      "label": "原生官方固定与回调网格",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19coverNat/data.json"
+    },
+    {
+      "label": "官方加 U19 卡 4",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19coverSig/data.json"
+    },
+    {
+      "label": "官方加 U19 卡 6",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19coverAlt/data.json"
+    },
+    {
+      "label": "工作区网格与发射分支",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19coverLoc2/data.json"
+    },
+    {
+      "label": "卡 4 同口径配对",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19cpSig/data.json"
+    },
+    {
+      "label": "卡 6 同口径配对",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19cpAlt/data.json"
+    },
+    {
+      "label": "卡 4 官方补丁显式接入",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19cgSig/data.json"
+    },
+    {
+      "label": "卡 6 官方补丁显式接入",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19cgAlt/data.json"
+    },
+    {
+      "label": "工作区 C 发射包",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19cgLoc/data.json"
+    },
+    {
+      "label": "首次本地探针复查",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/runs/u19coverLoc/receipt.json"
+    },
+    {
+      "label": "历史回放脚本",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/coverage_history.py"
+    },
+    {
+      "label": "核验脚本",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/coverage_audit.py"
+    },
+    {
+      "label": "运行时实测汇总",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/verified.json"
+    },
+    {
+      "label": "官方 c85deb785 发射补丁与测试",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-default.patch"
+    },
+    {
+      "label": "本地发射增量",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-workspace.patch"
+    },
+    {
+      "label": "u33b4p 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33b4p/data.json"
+    },
+    {
+      "label": "u33b4s 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33b4s/data.json"
+    },
+    {
+      "label": "u33b4m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33b4m/data.json"
+    },
+    {
+      "label": "u33d4a 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33d4a/data.json"
+    },
+    {
+      "label": "u33d4m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33d4m/data.json"
+    },
+    {
+      "label": "u33r4s 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r4s/data.json"
+    },
+    {
+      "label": "u33r4m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r4m/data.json"
+    },
+    {
+      "label": "u33r4off 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r4off/data.json"
+    },
+    {
+      "label": "u33r4mo 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r4mo/data.json"
+    },
+    {
+      "label": "运行时文件指纹",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/installed.json"
+    },
+    {
+      "label": "审核重算",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/audit.py"
+    },
+    {
+      "label": "官方完整增量与测试",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-U37-default.patch"
+    },
+    {
+      "label": "本地完整增量与测试",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-U37-workspace.patch"
+    },
+    {
+      "label": "负零独立补丁",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U37-default.patch"
+    },
+    {
+      "label": "负零改动指纹",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/signed-installed.json"
+    },
+    {
+      "label": "u33b5p 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33b5p/data.json"
+    },
+    {
+      "label": "u33b5s 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33b5s/data.json"
+    },
+    {
+      "label": "u33b5m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33b5m/data.json"
+    },
+    {
+      "label": "u33d5s 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33d5s/data.json"
+    },
+    {
+      "label": "u33d5m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33d5m/data.json"
+    },
+    {
+      "label": "u33r5n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r5n/data.json"
+    },
+    {
+      "label": "u33r5s 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r5s/data.json"
+    },
+    {
+      "label": "u33r5m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r5m/data.json"
+    },
+    {
+      "label": "u33r5so 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r5so/data.json"
+    },
+    {
+      "label": "u33r5mo 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r5mo/data.json"
+    },
+    {
+      "label": "JIT 默认优化与覆盖边界",
+      "path": "reports/issue-fixes/review-20261212/U33-default.html"
+    },
+    {
+      "label": "U38 至 U42 审核",
+      "path": "reports/issue-fixes/review-20261212/U38-U42.html"
+    },
+    {
+      "label": "原生复核汇总",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/verified.json"
+    },
+    {
+      "label": "含 U19 的官方累计补丁",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U19-U42-default.patch"
+    },
+    {
+      "label": "不含 U19 的官方累计补丁",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U33-U42-default.patch"
+    },
+    {
+      "label": "工作区增量",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U38-U42-workspace.patch"
+    },
+    {
+      "label": "版本清单",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/installed.json"
+    },
+    {
+      "label": "官方回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19g/data.json"
+    },
+    {
+      "label": "官方加 U19 回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19h/data.json"
+    },
+    {
+      "label": "工作区回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19f/data.json"
+    },
+    {
+      "label": "官方配对计时",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bench19h/data.json"
+    },
+    {
+      "label": "工作区配对计时",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bench19f/data.json"
+    },
+    {
+      "label": "机器码核对",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/isa.json"
+    },
+    {
+      "label": "JIT 主机回归、回执和耗时",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-runtime.json"
+    },
+    {
+      "label": "U33 之后的官方选项增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/jit-options.patch"
+    },
+    {
+      "label": "工作区独立键修复",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-jit-options.patch"
+    },
+    {
+      "label": "四种签名的 44 项回归",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_jit_identity.py"
+    },
+    {
+      "label": "工作区冷热键及配对主机微测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/bench6.json"
+    },
+    {
+      "label": "官方增量冷热键及配对主机微测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/bench8.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/triton/runtime/jit.py",
+      "path": "third_party/xpu/python/triton/runtime/jit.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/triton/knobs.py",
+      "path": "third_party/xpu/python/triton/knobs.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/triton/compiler/compiler.py",
+      "path": "third_party/xpu/python/triton/compiler/compiler.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/backend/driver.py",
+      "path": "third_party/xpu/backend/driver.py"
+    },
+    {
+      "label": "本地源码 python/test/unit/runtime/test_xpu_jit_launch.py",
+      "path": "python/test/unit/runtime/test_xpu_jit_launch.py"
+    }
+  ]
+}

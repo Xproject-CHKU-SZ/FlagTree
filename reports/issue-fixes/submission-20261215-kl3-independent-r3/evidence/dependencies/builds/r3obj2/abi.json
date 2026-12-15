@@ -1,0 +1,31 @@
+{
+  "tree": "92e9ddd8d5e4ab20542a0b8bb37b0760b3e01b0c",
+  "id": "r3obj2",
+  "object": "34711cd1ab8a98c9d82d89baaf7f57adeee0c57d9a5992ff2a42b83ff7499b4c",
+  "tests": {
+    "M188-add": "new file and fresh timestamp",
+    "M188-unchanged": "unchanged inode and timestamp",
+    "M188-replace": "older source contains different bytes",
+    "M188-real": {
+      "rc": 0,
+      "expected": "configure OK",
+      "actual": ""
+    },
+    "M188-byvalue": {
+      "rc": 0,
+      "expected": "configure OK",
+      "actual": ""
+    },
+    "M188-stale": {
+      "rc": 1,
+      "expected": "Stale SDNN",
+      "actual": "CMake Error at CMakeLists.txt:14 (message):\n  Stale SDNN createDeviceCall ABI in\n  /home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/tmpjltkenjz/TritonSDNNToLLVM.cpp.o.\n  Reinstall the xpu-sdnn-objects version pinned in\n  python/setup_tools/utils/xpu.py.\n\n\n"
+    },
+    "M188-invalid": {
+      "rc": 1,
+      "expected": "Cannot read SDNN object",
+      "actual": "/home/f/Documents/FlagTree/work/2026-11-05/build/conda/bin/x86_64-conda-linux-gnu-nm: /home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/tmpjltkenjz/TritonSDNNToLLVM.cpp.o: file format not recognized\nCMake Error at CMakeLists.txt:11 (message):\n  Cannot read SDNN object\n  /home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/tmpjltkenjz/Tri"
+    }
+  },
+  "script": "from common import *\nkit=Path('work/2026-11-05/build/conda/bin').resolve()\nsnap=W/'submit-kl3/official'\nres={}\ndef ok(n,test,detail):\n    assert test,(n,detail)\n    res[n]=detail\n    print(n,str(detail)[:180])\ndef git(*args):return subprocess.check_output(['git','--git-dir='+str(W/'check.git'),*args])\nsnap=treepath('r3obj2')\ndef source(path):\n    data=(snap/'main'/path).read_bytes()\n    assert sha(data)==read(snap/'success.json')['changed'][path]\n    return data.decode()\na=source('python/setup_tools/utils/xpu.py')\nn,=[n for n in ast.parse(a).body if isinstance(n,ast.FunctionDef) and n.name=='_copy_sdnn_file']\nexec(compile(ast.Module(body=[n],type_ignores=[]),'_copy_sdnn_file','exec'))\nrel='third_party/xpu/lib/Conversion/TritonSDNNToLLVM'\ncode=source(rel+'/CMakeLists.txt').split('add_xpu_sdnn_object(')[0]\nwith tempfile.TemporaryDirectory(dir=D) as tmp:\n    p=Path(tmp).resolve()\n    src,dst=p/'new',p/'obj'\n    write(src,'v1');os.utime(src,(1000,1000))\n    _copy_sdnn_file(src,dst);a=dst.stat()\n    ok('M188-add',dst.read_text()=='v1' and a.st_mtime>1000,'new file and fresh timestamp')\n    _copy_sdnn_file(src,dst)\n    ok('M188-unchanged',dst.stat().st_mtime_ns==a.st_mtime_ns and dst.stat().st_ino==a.st_ino,'unchanged inode and timestamp')\n    write(src,'v2');os.utime(src,(999,999));_copy_sdnn_file(src,dst)\n    ok('M188-replace',dst.read_text()=='v2' and dst.stat().st_ino!=a.st_ino and dst.stat().st_mtime>1000,'older source contains different bytes')\n    c=p/'CMakeLists.txt'\n    write(c,'cmake_minimum_required(VERSION 3.20)\\nproject(abi NONE)\\n'+code)\n    o=p/'TritonSDNNToLLVM.cpp.o'\n    def check(t,expect):\n        cmd=[kit/'cmake','-S',p,'-B',p/'build','-G','Ninja','-DCMAKE_MAKE_PROGRAM='+str(kit/'ninja'),'-DCMAKE_NM='+str(kit/'x86_64-conda-linux-gnu-nm')]\n        r=subprocess.run(cmd,capture_output=True,text=True,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1'))\n        ok('M188-'+t,(r.returncode==0 if not expect else r.returncode!=0 and expect in r.stderr),dict(rc=r.returncode,expected=expect or 'configure OK',actual=r.stderr[:380]))\n    shutil.copyfile(snap/'main'/rel/o.name,o)\n    check('real',None)\n    for typ,attr in [('byvalue',''),('stale','&')]:\n        cpp='namespace mlir {struct ValueRange {};namespace LLVM { namespace XPU {void createDeviceCall(mlir::ValueRange'+attr+');}}} void run(mlir::ValueRange x){mlir::LLVM::XPU::createDeviceCall(x);}'\n        subprocess.run(['c++','-x','c++','-c','-','-o',o],input=cpp,text=True,check=True)\n        check(typ,'Stale SDNN' if attr else None)\n    write(o,'invalid')\n    check('invalid','Cannot read SDNN object')\n"
+}

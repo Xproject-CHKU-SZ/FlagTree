@@ -1,0 +1,477 @@
+{
+  "id": "U39",
+  "title": "逐元素取负丢失零符号",
+  "original_title": "不同分块下的浮点取负对零的符号处理不同",
+  "date": "2026-12-14",
+  "group": "FlagTree 源码",
+  "component": "XPU 元素运算",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "U37、U39 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。 已开 #1652 包含部分 SDNN 取负逻辑，先核对尚缺的位型路径。",
+  "target": "U37",
+  "assessment": "新补",
+  "selected": "U39",
+  "issue": "drafts/U39/issue.md",
+  "pr_group": "U37",
+  "status": "直接取负的三种存储在两版、两后端位型测试通过，组合表达式另验",
+  "fix": "cluster 用负零减，SDNN 用乘负一，BF16 在 FP32 中运算后回转。",
+  "observation": "官方、工作区的 35 项对照均通过。结论限直接取负。",
+  "files": [
+    "third_party/xpu/python/triton/language/semantic.py:minus",
+    "python/triton/experimental/graph_fusion/_p800_tile_codegen.py",
+    "python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py",
+    "third_party/xpu/python/triton/language/semantic.py",
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp",
+    "python/test/unit/runtime/test_xpu_coverage.py"
+  ],
+  "related": [
+    "U37",
+    "U33",
+    "U19"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "相关路径，未并入原 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "系数位型及逐输入二进制核对",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-fill.json"
+    },
+    {
+      "label": "三精度掩码填充",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/fill2/variant-p6/receipt.json"
+    },
+    {
+      "label": "独立填充与计算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/mix1/variant-n5/receipt.json"
+    },
+    {
+      "label": "80 个输入的编译和查表哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/math1/variant-p6/receipt.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 101,
+  "unavailable": [],
+  "pr": "drafts/U37/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　用正零减输入，在标量与向量路径得到不同的零符号（semantic.py）。\n\n**后果**　改变分块可能改变浮点输出的符号位。\n\n**处理**　cluster 用负零减，SDNN 用乘负一，BF16 在 FP32 中运算后回转。\n\n**验证**　官方、工作区的 35 项对照均通过。结论限直接取负。\n\nU37、U39 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。 已开 #1652 包含部分 SDNN 取负逻辑，先核对尚缺的位型路径。",
+  "baseline": "2026-12-12，P800 KL3。官方 c85deb785 干净副本与叠加 U19 的副本，工作区 feaf3f969 加已有修改。最终版 Python v19、原生编译器 c5。仅工作区私有测试包另带旧 SDNN 两个接口适配。版本、补丁与 SHA-256 见 installed.json。",
+  "original_evidence": "原先官方 7/35、工作区 10/35，现各 35/35。另含 SDNN BF16 的 42 项通过。密集激活 43 项全过。两种后端各三种类型和三种块长，每组 65,536 个位型。SDNN FP32 块长 1024 时相对精确翻转仍有 262 个次正规数、2 个普通有限值和 245 个 NaN 位型不同，NaN 分类一致。",
+  "latest_notes": [
+    "2026-12-14 跨精度复核，P800 KL3 同卡位型和窗口，U39。FP32、FP16、BF16 × cluster、SDNN × 隐式负号、显式位运算、两种掩码块，每版 24 组共 4,194,148 个有效位模式。16 位全枚举、32 位每个高字配六种低字，输出均等于符号位异或值，含 NaN 载荷、正负零，原输入与哨兵无改写。组合算术内部的符号行为另核。",
+    "2026-12-14 跨精度复核，SDNN 独立填充与常量传递，U39。以 c85deb785 加五项修订 P 为起点，叠加分支、掩码及重编译修订的 P4 共 80 个输入的 xpubin 和查表哈希与 P 相同。再加 U40 和 U42 的 P6 仅 SDNN BF16 负零常量的二进制改变。含 28 项周期激活和混合偏置、12 项逐点取负、24 项 exp/exp2 与窗口、16 项零符号。离线回归，不代替设备算术及性能验收。"
+  ],
+  "source_refs": [
+    {
+      "label": "运行时实测汇总",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/verified.json"
+    },
+    {
+      "label": "官方 c85deb785 发射补丁与测试",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-default.patch"
+    },
+    {
+      "label": "本地发射增量",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-workspace.patch"
+    },
+    {
+      "label": "u33n0n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33n0n/data.json"
+    },
+    {
+      "label": "u33n5n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33n5n/data.json"
+    },
+    {
+      "label": "u33n6n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33n6n/data.json"
+    },
+    {
+      "label": "u33w4n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33w4n/data.json"
+    },
+    {
+      "label": "u33w6n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33w6n/data.json"
+    },
+    {
+      "label": "u33w4m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33w4m/data.json"
+    },
+    {
+      "label": "u33w6m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33w6m/data.json"
+    },
+    {
+      "label": "256 汇编",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33n5n/neg256.s"
+    },
+    {
+      "label": "1024 汇编",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33n5n/neg1024.s"
+    },
+    {
+      "label": "实验版 LLVM",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33n6n/neg1024.ll"
+    },
+    {
+      "label": "v6 对原版语义层的实验差异，含 U37",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/v6/official.patch"
+    },
+    {
+      "label": "JIT 默认优化与覆盖边界",
+      "path": "reports/issue-fixes/review-20261212/U33-default.html"
+    },
+    {
+      "label": "25 项累计修复与运行库指纹",
+      "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+    },
+    {
+      "label": "LayerNorm 取负位差",
+      "path": "work/2026-12-12/f06-limit-audit/layernorm-reduction/README.md"
+    },
+    {
+      "label": "普通表达式实测",
+      "path": "work/2026-12-12/f06-limit-audit/layernorm-reduction/signcheck/daily_signs.json"
+    },
+    {
+      "label": "显式向量异或",
+      "path": "work/2026-12-12/f06-limit-audit/layernorm-reduction/lanes/daily_lanesign.json"
+    },
+    {
+      "label": "特殊值对比",
+      "path": "work/2026-12-12/f06-limit-audit/layernorm-reduction/release/plus_bits.json"
+    },
+    {
+      "label": "局部修补",
+      "path": "work/2026-12-12/f06-limit-audit/layernorm-reduction/residual.diff"
+    },
+    {
+      "label": "U38 至 U42 审核",
+      "path": "reports/issue-fixes/review-20261212/U38-U42.html"
+    },
+    {
+      "label": "原生复核汇总",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/verified.json"
+    },
+    {
+      "label": "含 U19 的官方累计补丁",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U19-U42-default.patch"
+    },
+    {
+      "label": "不含 U19 的官方累计补丁",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U33-U42-default.patch"
+    },
+    {
+      "label": "工作区增量",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U38-U42-workspace.patch"
+    },
+    {
+      "label": "版本清单",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/installed.json"
+    },
+    {
+      "label": "官方回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19g/data.json"
+    },
+    {
+      "label": "官方加 U19 回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19h/data.json"
+    },
+    {
+      "label": "工作区回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19f/data.json"
+    },
+    {
+      "label": "符号异或对照",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_xorn/data.json"
+    },
+    {
+      "label": "乘法对照",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_muln/data.json"
+    },
+    {
+      "label": "预编译耗时",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_perf5n/data.json"
+    },
+    {
+      "label": "密集激活中间回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_dens14m/data.json"
+    },
+    {
+      "label": "官方零符号",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/zero_matrix.json"
+    },
+    {
+      "label": "工作区零符号",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/zero_matrix.json"
+    },
+    {
+      "label": "原位型",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_bits5n/data.json"
+    },
+    {
+      "label": "官方极端位型",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/neg_check.json"
+    },
+    {
+      "label": "工作区极端位型",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/neg_check.json"
+    },
+    {
+      "label": "官方主干与当前改动复测",
+      "path": "reports/issue-fixes/review-20261214/retest/复测.html"
+    },
+    {
+      "label": "P800 单项、组合与工作区结果",
+      "path": "reports/issue-fixes/review-20261214/retest/结果.json"
+    },
+    {
+      "label": "12 月 14 日原始回执与对照输入",
+      "path": "reports/issue-fixes/review-20261214/retest/回执.zip"
+    },
+    {
+      "label": "U39 专项证据",
+      "path": "work/2026-12-14/github-pr-review/retest/stackplus.diff"
+    },
+    {
+      "label": "单项与组合的机器码、查表和 LLVM 校验",
+      "path": "work/2026-12-14/github-pr-review/fix/offline-checked.json"
+    },
+    {
+      "label": "全部 FP32 位型的主机算术校验",
+      "path": "work/2026-12-14/github-pr-review/fix/exhaust-4f78acdcc9cb.json"
+    },
+    {
+      "label": "提取的舍入算术",
+      "path": "work/2026-12-14/github-pr-review/fix/ir/fixedG/cast/arithmetic.ll"
+    },
+    {
+      "label": "取模单项编译回归",
+      "path": "work/2026-12-14/github-pr-review/fix/cpu/single/fixedS1F21/receipt.json"
+    },
+    {
+      "label": "各自和组合的候选树及指纹",
+      "path": "work/2026-12-14/github-pr-review/fix/bundle2/manifest.json"
+    },
+    {
+      "label": "取模测试文件回执",
+      "path": "work/2026-12-14/github-pr-review/fix/F21cpu-applied.json"
+    },
+    {
+      "label": "P800 初轮 8 份回执及逐项核对",
+      "path": "work/2026-12-14/github-pr-review/fix/checked-slot0a.json"
+    },
+    {
+      "label": "9 组区间和负零原始数值",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/slot0a/fixedD/window/windows.json"
+    },
+    {
+      "label": "实卡八组原反例",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/slot0a/fixedD/edges/edges.json"
+    },
+    {
+      "label": "保留 U43 修复前失败",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/slot0a/fixedD/cast/receipt.json"
+    },
+    {
+      "label": "一维取模实卡与编译回归",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/slot0a/fixedD/wrap/receipt.json"
+    },
+    {
+      "label": "向量掩码优化前图回放",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/slot0a/fixedD/N01/result.json"
+    },
+    {
+      "label": "最终两套库的设备回执核对",
+      "path": "work/2026-12-14/github-pr-review/fix/device-verified.json"
+    },
+    {
+      "label": "13 份逐项取证与原始位置",
+      "path": "work/2026-12-14/github-pr-review/fix/checked-slot0gh.json"
+    },
+    {
+      "label": "修订 PR、差分与复核结果",
+      "path": "reports/issue-fixes/review-20261214/fixes/README.md"
+    },
+    {
+      "label": "本轮落地文件指纹",
+      "path": "work/2026-12-14/github-pr-review/fix/final-applied.json"
+    },
+    {
+      "label": "按官方 main 制作的独立增量及 Git 树",
+      "path": "reports/issue-fixes/review-20261214/fixes/patches/manifest.json"
+    },
+    {
+      "label": "四套编译版本与设备码校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/offline-words.json"
+    },
+    {
+      "label": "官方修订差分",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/i1/mainline/changes.diff"
+    },
+    {
+      "label": "工作区修订差分",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/i1/local/changes.diff"
+    },
+    {
+      "label": "SDNN 类型冲突",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/extra-a/fixedG/exact_neg-bf16-1-_0-2/failure.txt"
+    },
+    {
+      "label": "cluster 类型冲突",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/extra-a/fixedG/exact_neg-bf16-0-_0-2/failure.txt"
+    },
+    {
+      "label": "原始位型与指数用例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/extra.py"
+    },
+    {
+      "label": "25 项组合的指数窗口",
+      "path": "work/2026-12-12/f06-limit-audit/final/plus_sweep.json"
+    },
+    {
+      "label": "官方及工作区源码与产物清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/manifest.json"
+    },
+    {
+      "label": "官方基线完整补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-complete.patch"
+    },
+    {
+      "label": "最终官方 TLE 变换校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/k4/mainline/host-check.json"
+    },
+    {
+      "label": "最终工作区 TLE 变换校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/k3/local/host-check.json"
+    },
+    {
+      "label": "七个构建及二进制校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/offline-final.json"
+    },
+    {
+      "label": "导出查表数据的 CPU 插值回放",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/lut-replay.json"
+    },
+    {
+      "label": "官方原 TTIR 最新二进制",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/replay-final/fixedP/mixed-output.json"
+    },
+    {
+      "label": "工作区原 TTIR 最新二进制",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/replay-final/fixedN/mixed-output.json"
+    },
+    {
+      "label": "官方负号正反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/k3/mainline/host2.json"
+    },
+    {
+      "label": "工作区负号正反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/k3/local/host2.json"
+    },
+    {
+      "label": "双库九份首批回执的独立检查",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/checked1.json"
+    },
+    {
+      "label": "原始操作数哈希及零符号、极小值分解",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/u14-bits1.json"
+    },
+    {
+      "label": "BF16 尾值差异重建",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/u14_compare.py"
+    },
+    {
+      "label": "双库原始凭据复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/validate_card.py"
+    },
+    {
+      "label": "fixedP legacy 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedP/legacy/legacy.json"
+    },
+    {
+      "label": "fixedP bits 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedP/bits/extra.json"
+    },
+    {
+      "label": "fixedP powers 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedP/powers/extra.json"
+    },
+    {
+      "label": "fixedP powerhalf 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedP/powerhalf/extra.json"
+    },
+    {
+      "label": "fixedN legacy 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/legacy/legacy.json"
+    },
+    {
+      "label": "fixedN bits 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/bits/extra.json"
+    },
+    {
+      "label": "fixedN powers 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/powers/extra.json"
+    },
+    {
+      "label": "fixedN powerhalf 实卡原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/runs/combined0/fixedN/powerhalf/extra.json"
+    },
+    {
+      "label": "系数位型及逐输入二进制核对",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-fill.json"
+    },
+    {
+      "label": "填充和独立计算回归",
+      "path": "third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py"
+    },
+    {
+      "label": "官方五项 P 至 P6 的 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-p6/changes.diff"
+    },
+    {
+      "label": "工作区 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-n5/changes.diff"
+    },
+    {
+      "label": "三精度掩码填充",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/fill2/variant-p6/receipt.json"
+    },
+    {
+      "label": "独立填充与计算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/mix1/variant-n5/receipt.json"
+    },
+    {
+      "label": "80 个输入的编译和查表哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/math1/variant-p6/receipt.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/triton/language/semantic.py",
+      "path": "third_party/xpu/python/triton/language/semantic.py"
+    },
+    {
+      "label": "本地源码 python/triton/experimental/graph_fusion/_p800_tile_codegen.py",
+      "path": "python/triton/experimental/graph_fusion/_p800_tile_codegen.py"
+    },
+    {
+      "label": "本地源码 python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py",
+      "path": "python/test/unit/runtime/test_graph_fusion_subgraph_frontend.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp"
+    },
+    {
+      "label": "本地源码 python/test/unit/runtime/test_xpu_coverage.py",
+      "path": "python/test/unit/runtime/test_xpu_coverage.py"
+    }
+  ]
+}

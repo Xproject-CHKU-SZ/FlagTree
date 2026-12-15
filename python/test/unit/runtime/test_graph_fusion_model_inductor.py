@@ -29,6 +29,195 @@ def trace(model, args):
 
 
 class WholeGraphTests(unittest.TestCase):
+    def test_fp16_residual_accumulator_holds_range_and_casts(self):
+        from triton.experimental.graph_fusion._model_inductor import _fp16_residual_candidate
+
+        def norm(x):
+            t = x.float()
+            return (t * torch.rsqrt(t.pow(2).mean(-1, keepdim=True) + 1e-6)).type_as(x)
+
+        class Carry(torch.nn.Module):
+            def forward(self, x, y, z):
+                a = x + y
+                b = a + z
+                return norm(a), norm(b)
+
+        for dtype in (torch.float16, torch.float32, torch.bfloat16):
+            x = torch.tensor([[62000, -62000], [20, 9]], dtype=dtype)
+            y = torch.tensor([[58000, -58000], [12, 21]], dtype=dtype)
+            z = torch.tensor([[-58000, 58000], [12, 5]], dtype=dtype)
+            gm = trace(Carry(), (x, y, z))
+            old = gm.code
+            changes = _fp16_residual_candidate(gm)
+            if dtype != torch.float16:
+                self.assertEqual(changes, [])
+                self.assertEqual(old, gm.code)
+                continue
+            self.assertEqual(len(changes), 2)
+            self.assertEqual(_fp16_residual_candidate(gm), [])
+            self.assertTrue(torch.isnan(Carry()(x, y, z)[0]).any())
+            for output, expected in zip(gm(x, y, z), Carry()(x.float(), y.float(), z.float())):
+                self.assertEqual(output.dtype, dtype)
+                self.assertTrue(torch.isfinite(output).all())
+                self.assertTrue(torch.equal(output, expected.half()))
+
+    def test_fp16_residual_preserves_observers_and_rejects_broadcast(self):
+        from triton.experimental.graph_fusion._model_inductor import _fp16_residual_candidate
+
+        class Uses(torch.nn.Module):
+            def __init__(self, kind):
+                super().__init__()
+                self.kind = kind
+
+            def forward(self, x, y):
+                a = x + y
+                t = a.float()
+                result = t.square()
+                if self.kind == 'public':
+                    return result, a
+                if self.kind == 'alias':
+                    return result, t
+                if self.kind == 'round':
+                    return result, a.half()
+                if self.kind == 'mutation':
+                    x.copy_(a)
+                return result
+
+        x = torch.ones((5, 2), dtype=torch.float16)
+        for kind in ('public', 'alias', 'round', 'broadcast', 'mutation'):
+            gm = trace(Uses(kind), (x.clone(), x[:1] if kind == 'broadcast' else x))
+            before = gm.code
+            self.assertEqual(_fp16_residual_candidate(gm), [])
+            self.assertEqual(gm.code, before)
+
+
+    def test_compact_mask_and_bias_keep_integer_cast_and_original_order(self):
+        from triton.experimental.graph_fusion._p800_model_schedule import prepare_attention_copies
+        from triton.experimental.graph_fusion._explicit_rounding import protect_explicit_rounding
+
+        def attention(x, m, bias):
+            a = m.to(x.dtype)
+            # Keep a public view of the source as an alias check.
+            return torch.softmax(x + bias + (1. - a) * -13., -1), bias
+
+        for dtype in (torch.float16, torch.float32, torch.bfloat16):
+            args = (torch.randn(3, 4, 79, 79, dtype=dtype), torch.randint(-3, 5, (3, 1, 1, 79)),
+                    torch.randn(79, 79, 4, dtype=dtype).permute(2, 0, 1))
+            gm = trace(attention, args)
+            protect_explicit_rounding(gm)
+            copies = prepare_attention_copies(gm)
+            self.assertEqual({r['kind'] for r in copies}, {'attention_mask_cast', 'attention_bias_copy'})
+            self.assertEqual(prepare_attention_copies(gm), [])
+            result, view = gm(*args)
+            torch.testing.assert_close(result, attention(*args)[0], atol=0, rtol=0)
+            self.assertIs(view, args[2])
+
+    def test_mask_materialization_does_not_change_shared_storage_or_small_graphs(self):
+        from triton.experimental.graph_fusion._p800_model_schedule import prepare_attention_copies
+
+        for extent, dim in ((16, -1), (96, 1)):
+            args = (torch.randn(2, 4, extent, extent), torch.ones(2, 1, 1, extent, dtype=torch.int64))
+            gm = trace(lambda a, b: torch.softmax(a + b.float(), dim), args)
+            self.assertEqual(prepare_attention_copies(gm), [])
+
+    def test_attention_key_copy_only_when_head_split_forces_materialization(self):
+        from triton.experimental.graph_fusion._p800_model_schedule import prepare_attention_keys
+
+        def score(q, key):
+            right = key.permute(0, 2, 3, 1)
+            return q @ right, torch.matmul(q, right), right
+
+        for dtype in (torch.float32, torch.float16, torch.bfloat16):
+            q = torch.randn(2, 12, 13, 64).to(dtype)
+            k = torch.randn(2, 79, 12, 64).to(dtype)
+            gm = trace(score, (q, k))
+            self.assertEqual(len(prepare_attention_keys(gm)), 1)
+            self.assertFalse(prepare_attention_keys(gm))
+            result = gm(q, k)
+            for dst, ref in zip(result, score(q, k)):
+                torch.testing.assert_close(dst, ref, atol=0, rtol=0)
+            self.assertTrue(torch._C._is_alias_of(result[2], k))
+            ready = k.transpose(1, 2).contiguous().transpose(1, 2)
+            self.assertFalse(prepare_attention_keys(trace(score, (q, ready))))
+
+    def test_xmlir_rmsnorm_functionalizes_private_outputs(self):
+        from triton.experimental.graph_fusion._operator_precision import protect_p800_rms
+        packet = getattr(torch.ops.custom_ops, 'rms_layer_norm', None)
+        if packet is None or not torch._C._dispatch_has_kernel_for_dispatch_key('custom_ops::rms_layer_norm', 'CPU'):
+            self.skipTest('requires XMLIR RMSNorm on CPU')
+        from torch._dynamo.backends.common import aot_autograd
+        from functorch.compile import make_boxed_func
+
+        def f(x, w):
+            y = x.new_empty(x.shape)
+            s = x.new_empty(x.shape[:-1] + (1,), dtype=torch.float32)
+            a, b = packet(x, 1e-6, True, w, y=y, rstd=s)
+            return y, s, a, b
+
+        def compiler(gm, args):
+            self.assertEqual(protect_p800_rms(gm), 1)
+            self.assertEqual(protect_p800_rms(gm), 0)
+            return aot_autograd(fw_compiler=lambda m, _: make_boxed_func(m.forward))(gm, args)
+
+        with torch.no_grad():
+            compiled = torch.compile(f, fullgraph=True, backend=compiler)
+            for dt in (torch.float16, torch.bfloat16, torch.float32):
+                args = (torch.randn(2, 5, 128, dtype=dt).transpose(0, 1), torch.randn(128, dtype=dt))
+                got = compiled(*args)
+                self.assertIs(got[0], got[2])
+                self.assertIs(got[1], got[3])
+                for out, ref in zip(got, f(*args)):
+                    torch.testing.assert_close(out, ref, rtol=0, atol=0, check_stride=True)
+
+    def test_xmlir_rmsnorm_preserves_external_mutations(self):
+        from triton.experimental.graph_fusion._operator_precision import protect_p800_rms
+        packet = getattr(torch.ops.custom_ops, 'rms_layer_norm', None)
+        if packet is None:
+            self.skipTest('requires XMLIR operator registration')
+
+        def f(x, y, s):
+            packet(x, 1e-6, False, None, y=y, rstd=s)
+            return y
+        gm = fx.symbolic_trace(f)
+        self.assertEqual(protect_p800_rms(gm), 0)
+        self.assertIn('rms_layer_norm', gm.code)
+
+    def test_p800_direct_cat_layout_and_padding_scope(self):
+        from triton.experimental.graph_fusion._operator_precision import protect_p800_direct
+        from unittest.mock import patch
+        import torch._inductor.compile_fx as compiler
+        from triton.experimental.graph_fusion._model_inductor import compile_native_inductor
+
+        def layout(x, w):
+            return torch.concat(tensors=(x.t(), x.t()), dim=-1) @ w
+
+        for dt in (torch.float16, torch.bfloat16, torch.float32):
+            args = (torch.randn(5, 3, dtype=dt), torch.randn(10, 7, dtype=dt))
+            gm = trace(layout, args)
+            original = gm.code
+            config = {'max_autotune': False}
+            with patch.object(compiler, 'compile_fx', side_effect=lambda mod, _, **opts: (mod, opts)):
+                got, opts = compile_native_inductor(gm, args, on_p800=True, direct_launch=True, config_patches=config)
+                stock, stock_opts = compile_native_inductor(gm, args, on_p800=True, config_patches=config)
+            self.assertIn('precision_native_', got.code)
+            self.assertEqual(opts['config_patches'], dict(config, shape_padding=False))
+            self.assertEqual(config, {'max_autotune': False})
+            self.assertNotIn('precision_native_', stock.code)
+            self.assertEqual(stock_opts['config_patches'], config)
+            self.assertEqual(gm.code, original)
+            self.assertEqual(protect_p800_direct(got, {'shape_padding': True}), {'shape_padding': True})
+            torch.testing.assert_close(got(*args), gm(*args), rtol=0, atol=0)
+
+    def test_p800_direct_cat_does_not_rewrite_out_or_contiguous(self):
+        from triton.experimental.graph_fusion._operator_precision import protect_p800_direct
+        x = torch.randn(2, 3)
+        for fn, args in [(lambda a: torch.cat([a, a]), (x,)),
+                         (lambda a, b: torch.cat([a.t(), a.t()], out=b), (x, torch.empty(6, 2)))]:
+            gm = trace(fn, args)
+            before = gm.code
+            self.assertIsNone(protect_p800_direct(gm, None))
+            self.assertEqual(gm.code, before)
+
     def test_p800_broadcast_tiles_regenerate_the_mask_for_the_largest_config(self):
         from types import SimpleNamespace as NS
         from torch._inductor.codegen.triton import TritonScheduling
@@ -800,6 +989,15 @@ def generated(in_ptr0,out_ptr0,xnumel,XBLOCK):
             self.assertIs(tuner._precompile_config(),binary)
             self.assertEqual(seen,[dict(resource_kind='sdnn',buffer_size_limit=512)])
             self.assertIs(triton.compile,compile)
+
+    def test_pointwise_buffers_include_all_live_reads(self):
+        from triton.experimental.graph_fusion._p800_model_schedule import _sdnn_pointwise_block
+        for dtype, n, expect in (('*fp32', 3, 131072), ('*fp32', 4, 65536), ('*bf16', 4, 65536),
+                                 ('*fp16', 4, 131072), ('*fp16', 7, 65536), ('*fp32', 8, 32768)):
+            signature = {f'p{i}': dtype for i in range(n + 1)}
+            self.assertEqual(_sdnn_pointwise_block(signature, {}), expect)
+            self.assertEqual(_sdnn_pointwise_block({'p': dtype}, {'num_load': n}), expect)
+        self.assertEqual(_sdnn_pointwise_block({'p': '*fp16', 'q': '*fp32'}, {'num_load': 4}), 65536)
 
     def test_legacy_kl3_resource_still_requires_binary_evidence(self):
         from types import SimpleNamespace

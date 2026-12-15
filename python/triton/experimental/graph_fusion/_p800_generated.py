@@ -114,8 +114,8 @@ def _packet_for_launcher(launcher, binary, layouts, shape, stride, constants, em
     runtime_args = [arg for typ, arg in zip(signature, args[9:]) if typ != 'constexpr']
     if any(not typ.startswith('*') and typ not in ('constexpr', 'i1', 'i32', 'i64') for typ in signature):
         return None
-    if output_count > 1 or (len(shape) == 3 and len(constants) == 2):
-        expected = {torch.float16: '*fp16', torch.float32: '*fp32'}.get(dtype)
+    if output_count > 1 or (len(constants) == 2 and (len(shape) == 3 or dtype == torch.bfloat16)):
+        expected = {torch.float16: '*fp16', torch.bfloat16: '*bf16', torch.float32: '*fp32'}.get(dtype)
         if not expected or [t for t in signature if t.startswith('*')] != [expected] * len(markers):
             return None
     seen = [arg for arg in runtime_args if type(arg) is not int]

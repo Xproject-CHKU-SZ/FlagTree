@@ -1,0 +1,33 @@
+# [XPU] KL3 低精度数学函数缺少重载
+
+> 问题与修订分开处理。关联 PR 待复核。同树 tanh 8/8。raw 路径仅有组合通过记录，需补独立设备对照。 下文历史数据按原运行版本理解。 [独立回执](../evidence/pr-verification/M174/receipt.json)
+
+**错误定位**　`libdevice.py`　按输入类型分派时找不到 BF16 tanh 和低精度 erf 的入口。
+
+**影响**　同一表达式只有显式升精度后才能编译。
+
+**修复建议**　缺失的类型先调用 FP32 重载，在原算子处回转一次。
+
+**对照结果**　数学重载离线编译 3/6 → 6/6。独立补丁的饱和、低精度 tanh 8/8，与目标链接修订合用的 raw 用例 3/3。
+
+原 FP16 标量路径只做离线编译。向量 raw 的数值依赖同目标设备库。若已有 tanh 饱和修复，只能选适配增量。
+
+[FlagTree c4133920e](https://github.com/flagos-ai/FlagTree/commit/c4133920ea8851ec60f756f3c8b2a75425b7c778) · 2026-12-15 · P800 KL3 · 独立补丁
+
+<details>
+<summary>复现步骤</summary>
+
+解压 `M174-repro.zip`，在解压目录执行。各版本使用独立缓存。
+
+```bash
+export TRITON_CACHE_DIR="$(mktemp -d)"
+python3 -m pytest -q test_math_overloads.py
+# 仅在候选数学库构建上运行
+python3 -m pytest -q test_kl3_tanh_saturation.py
+# 另叠加按目标链接的修订
+python3 -m pytest -q test_raw_target_tanh.py
+```
+
+**验证依据**　[M174](../evidence/M174.json)　·　[分项记录](../results.csv)
+
+</details>

@@ -1,0 +1,712 @@
+diff --git a/python/test/unit/runtime/test_graph_fusion_model_inductor.py b/python/test/unit/runtime/test_graph_fusion_model_inductor.py
+--- a/python/test/unit/runtime/test_graph_fusion_model_inductor.py
++++ b/python/test/unit/runtime/test_graph_fusion_model_inductor.py
+@@ -29,6 +29,133 @@
+ 
+ 
+ class WholeGraphTests(unittest.TestCase):
++    def test_compact_mask_and_bias_keep_integer_cast_and_original_order(self):
++        from triton.experimental.graph_fusion._p800_model_schedule import prepare_attention_copies
++        from triton.experimental.graph_fusion._explicit_rounding import protect_explicit_rounding
++
++        def attention(x, m, bias):
++            a = m.to(x.dtype)
++            # Keep a public view of the source as an alias check.
++            return torch.softmax(x + bias + (1. - a) * -13., -1), bias
++
++        for dtype in (torch.float16, torch.float32, torch.bfloat16):
++            args = (torch.randn(3, 4, 79, 79, dtype=dtype), torch.randint(-3, 5, (3, 1, 1, 79)),
++                    torch.randn(79, 79, 4, dtype=dtype).permute(2, 0, 1))
++            gm = trace(attention, args)
++            protect_explicit_rounding(gm)
++            copies = prepare_attention_copies(gm)
++            self.assertEqual({r['kind'] for r in copies}, {'attention_mask_cast', 'attention_bias_copy'})
++            self.assertEqual(prepare_attention_copies(gm), [])
++            result, view = gm(*args)
++            torch.testing.assert_close(result, attention(*args)[0], atol=0, rtol=0)
++            self.assertIs(view, args[2])
++
++    def test_mask_materialization_does_not_change_shared_storage_or_small_graphs(self):
++        from triton.experimental.graph_fusion._p800_model_schedule import prepare_attention_copies
++
++        for extent, dim in ((16, -1), (96, 1)):
++            args = (torch.randn(2, 4, extent, extent), torch.ones(2, 1, 1, extent, dtype=torch.int64))
++            gm = trace(lambda a, b: torch.softmax(a + b.float(), dim), args)
++            self.assertEqual(prepare_attention_copies(gm), [])
++
++    def test_attention_key_copy_only_when_head_split_forces_materialization(self):
++        from triton.experimental.graph_fusion._p800_model_schedule import prepare_attention_keys
++
++        def score(q, key):
++            right = key.permute(0, 2, 3, 1)
++            return q @ right, torch.matmul(q, right), right
++
++        for dtype in (torch.float32, torch.float16, torch.bfloat16):
++            q = torch.randn(2, 12, 13, 64).to(dtype)
++            k = torch.randn(2, 79, 12, 64).to(dtype)
++            gm = trace(score, (q, k))
++            self.assertEqual(len(prepare_attention_keys(gm)), 1)
++            self.assertFalse(prepare_attention_keys(gm))
++            result = gm(q, k)
++            for dst, ref in zip(result, score(q, k)):
++                torch.testing.assert_close(dst, ref, atol=0, rtol=0)
++            self.assertTrue(torch._C._is_alias_of(result[2], k))
++            ready = k.transpose(1, 2).contiguous().transpose(1, 2)
++            self.assertFalse(prepare_attention_keys(trace(score, (q, ready))))
++
++    def test_xmlir_rmsnorm_functionalizes_private_outputs(self):
++        from triton.experimental.graph_fusion._operator_precision import protect_p800_rms
++        packet = getattr(torch.ops.custom_ops, 'rms_layer_norm', None)
++        if packet is None or not torch._C._dispatch_has_kernel_for_dispatch_key('custom_ops::rms_layer_norm', 'CPU'):
++            self.skipTest('requires XMLIR RMSNorm on CPU')
++        from torch._dynamo.backends.common import aot_autograd
++        from functorch.compile import make_boxed_func
++
++        def f(x, w):
++            y = x.new_empty(x.shape)
++            s = x.new_empty(x.shape[:-1] + (1,), dtype=torch.float32)
++            a, b = packet(x, 1e-6, True, w, y=y, rstd=s)
++            return y, s, a, b
++
++        def compiler(gm, args):
++            self.assertEqual(protect_p800_rms(gm), 1)
++            self.assertEqual(protect_p800_rms(gm), 0)
++            return aot_autograd(fw_compiler=lambda m, _: make_boxed_func(m.forward))(gm, args)
++
++        with torch.no_grad():
++            compiled = torch.compile(f, fullgraph=True, backend=compiler)
++            for dt in (torch.float16, torch.bfloat16, torch.float32):
++                args = (torch.randn(2, 5, 128, dtype=dt).transpose(0, 1), torch.randn(128, dtype=dt))
++                got = compiled(*args)
++                self.assertIs(got[0], got[2])
++                self.assertIs(got[1], got[3])
++                for out, ref in zip(got, f(*args)):
++                    torch.testing.assert_close(out, ref, rtol=0, atol=0, check_stride=True)
++
++    def test_xmlir_rmsnorm_preserves_external_mutations(self):
++        from triton.experimental.graph_fusion._operator_precision import protect_p800_rms
++        packet = getattr(torch.ops.custom_ops, 'rms_layer_norm', None)
++        if packet is None:
++            self.skipTest('requires XMLIR operator registration')
++
++        def f(x, y, s):
++            packet(x, 1e-6, False, None, y=y, rstd=s)
++            return y
++        gm = fx.symbolic_trace(f)
++        self.assertEqual(protect_p800_rms(gm), 0)
++        self.assertIn('rms_layer_norm', gm.code)
++
++    def test_p800_direct_cat_layout_and_padding_scope(self):
++        from triton.experimental.graph_fusion._operator_precision import protect_p800_direct
++        from unittest.mock import patch
++        import torch._inductor.compile_fx as compiler
++        from triton.experimental.graph_fusion._model_inductor import compile_native_inductor
++
++        def layout(x, w):
++            return torch.concat(tensors=(x.t(), x.t()), dim=-1) @ w
++
++        for dt in (torch.float16, torch.bfloat16, torch.float32):
++            args = (torch.randn(5, 3, dtype=dt), torch.randn(10, 7, dtype=dt))
++            gm = trace(layout, args)
++            original = gm.code
++            config = {'max_autotune': False}
++            with patch.object(compiler, 'compile_fx', side_effect=lambda mod, _, **opts: (mod, opts)):
++                got, opts = compile_native_inductor(gm, args, on_p800=True, direct_launch=True, config_patches=config)
++                stock, stock_opts = compile_native_inductor(gm, args, on_p800=True, config_patches=config)
++            self.assertIn('precision_native_', got.code)
++            self.assertEqual(opts['config_patches'], dict(config, shape_padding=False))
++            self.assertEqual(config, {'max_autotune': False})
++            self.assertNotIn('precision_native_', stock.code)
++            self.assertEqual(stock_opts['config_patches'], config)
++            self.assertEqual(gm.code, original)
++            self.assertEqual(protect_p800_direct(got, {'shape_padding': True}), {'shape_padding': True})
++            torch.testing.assert_close(got(*args), gm(*args), rtol=0, atol=0)
++
++    def test_p800_direct_cat_does_not_rewrite_out_or_contiguous(self):
++        from triton.experimental.graph_fusion._operator_precision import protect_p800_direct
++        x = torch.randn(2, 3)
++        for fn, args in [(lambda a: torch.cat([a, a]), (x,)),
++                         (lambda a, b: torch.cat([a.t(), a.t()], out=b), (x, torch.empty(6, 2)))]:
++            gm = trace(fn, args)
++            before = gm.code
++            self.assertIsNone(protect_p800_direct(gm, None))
++            self.assertEqual(gm.code, before)
++
+     def test_p800_broadcast_tiles_regenerate_the_mask_for_the_largest_config(self):
+         from types import SimpleNamespace as NS
+         from torch._inductor.codegen.triton import TritonScheduling
+@@ -801,6 +928,15 @@
+             self.assertEqual(seen,[dict(resource_kind='sdnn',buffer_size_limit=512)])
+             self.assertIs(triton.compile,compile)
+ 
++    def test_pointwise_buffers_include_all_live_reads(self):
++        from triton.experimental.graph_fusion._p800_model_schedule import _sdnn_pointwise_block
++        for dtype, n, expect in (('*fp32', 3, 131072), ('*fp32', 4, 65536), ('*bf16', 4, 65536),
++                                 ('*fp16', 4, 131072), ('*fp16', 7, 65536), ('*fp32', 8, 32768)):
++            signature = {f'p{i}': dtype for i in range(n + 1)}
++            self.assertEqual(_sdnn_pointwise_block(signature, {}), expect)
++            self.assertEqual(_sdnn_pointwise_block({'p': dtype}, {'num_load': n}), expect)
++        self.assertEqual(_sdnn_pointwise_block({'p': '*fp16', 'q': '*fp32'}, {'num_load': 4}), 65536)
++
+     def test_legacy_kl3_resource_still_requires_binary_evidence(self):
+         from types import SimpleNamespace
+         from unittest.mock import patch
+diff --git a/python/test/unit/runtime/test_graph_fusion_operator_precision.py b/python/test/unit/runtime/test_graph_fusion_operator_precision.py
+--- a/python/test/unit/runtime/test_graph_fusion_operator_precision.py
++++ b/python/test/unit/runtime/test_graph_fusion_operator_precision.py
+@@ -21,6 +21,37 @@
+ 
+ 
+ class PrecisionBoundaryTests(unittest.TestCase):
++    def test_embedding_bag_preserves_native_reduction_and_live_offsets(self):
++        for dtype in (torch.float16, torch.bfloat16):
++            for index_type in (torch.int32, torch.int64):
++                for mode in ('sum', 'mean', 'max'):
++                    class Bags(torch.nn.Module):
++                        def forward(self, x, w, o):
++                            return F.embedding_bag(input=x, weight=w, offsets=o, padding_idx=0,
++                                                   mode=mode, include_last_offset=True)
++                    x = torch.tensor([0, 3, 1, 5, 4, 3], dtype=index_type)
++                    w = torch.randn(7, 9, dtype=dtype)
++                    o = torch.tensor([0, 3, 3, 6], dtype=index_type)
++                    gm = capture(Bags(), (x, w, o))
++                    rows = preserve_native_compute(gm)
++                    self.assertEqual(rows[0]['action'], 'native_compute_boundary')
++                    for offsets in (o, o.new_tensor([0, 1, 4, 6])):
++                        torch.testing.assert_close(gm(x, w, offsets), Bags()(x, w, offsets), atol=0, rtol=0)
++
++    def test_implicit_offsets_and_mutating_bag(self):
++        x = torch.tensor([[0, 3, 1], [5, 4, 3]])
++        for dtype in (torch.float16, torch.bfloat16):
++            w = torch.randn(7, 9, dtype=dtype)
++            for limit in (None, 0.5):
++                gm = capture(lambda x, w: F.embedding_bag(x, w, max_norm=limit), (x, w.clone()))
++                rec = preserve_native_compute(gm)
++                expected = 'native_compute_boundary' if limit is None else 'native_candidate_required'
++                self.assertEqual(rec[0]['action'], expected)
++                live = w.clone()
++                ref = w.clone()
++                torch.testing.assert_close(gm(x, live), F.embedding_bag(x, ref, max_norm=limit), atol=0, rtol=0)
++                self.assertTrue(torch.equal(live, ref))
++
+     def test_native_low_linear_keeps_casts_and_both_public_outputs(self):
+         class Model(torch.nn.Module):
+             def forward(self, x, w, b):
+diff --git a/python/test/unit/runtime/test_p800_projection_precision.py b/python/test/unit/runtime/test_p800_projection_precision.py
+--- a/python/test/unit/runtime/test_p800_projection_precision.py
++++ b/python/test/unit/runtime/test_p800_projection_precision.py
+@@ -62,6 +62,26 @@
+                 linear.meta['nn_module_stack'] = {'owner': ('encoder', owner)}
+                 self.assertIsNone(precision._encoder_projection(linear))
+ 
++    def test_reviewed_encoder_respects_bias_dtype_and_device(self):
++        mode = FakeTensorMode()
++        for dtype in (torch.float32, torch.float16, torch.bfloat16):
++            for kind in ('siglip', 'siglip2'):
++                for op in (F.linear, torch.ops.aten.linear.default):
++                    graph = fx.Graph()
++                    args = []
++                    for name, shape in [('x', (2, 3, 17)), ('w', (19, 17)), ('b', (19,))]:
++                        node = graph.placeholder(name)
++                        value = torch.empty(shape, device='meta', dtype=dtype if name == 'b' else torch.float32)
++                        node.meta['val'] = FakeTensor(mode, value, torch.device('cuda:0'))
++                        args.append(node)
++                    dot = graph.call_function(op, (), dict(input=args[0], weight=args[1], bias=args[2]))
++                    owner = f'transformers.models.{kind}.modeling_{kind}.{kind.capitalize()}EncoderLayer'
++                    dot.meta['nn_module_stack'] = {'owner': ('encoder', owner)}
++                    allowed = dtype == torch.float32 or op is F.linear
++                    self.assertEqual(precision._encoder_projection(dot) is not None, allowed)
++                    args[1].meta['val'] = FakeTensor(mode, torch.empty((19, 17), device='meta'), torch.device('cuda:1'))
++                    self.assertIsNone(precision._encoder_projection(dot))
++
+     def test_private_pool_projections_preserve_both_outputs(self):
+         rng = torch.Generator().manual_seed(17)
+         def sample(*size):
+diff --git a/python/triton/experimental/graph_fusion/_model_inductor.py b/python/triton/experimental/graph_fusion/_model_inductor.py
+--- a/python/triton/experimental/graph_fusion/_model_inductor.py
++++ b/python/triton/experimental/graph_fusion/_model_inductor.py
+@@ -806,12 +806,22 @@
+     checked_embedding = False
+     if on_p800:
+         from ._p800_model_schedule import preserve_masked_mean_sums
++        from ._operator_precision import protect_p800_rms
++        protect_p800_rms(captured)
+         preserve_masked_mean_sums(captured)
++        if direct_launch:
++            from ._operator_precision import protect_p800_direct
++            config_patches = protect_p800_direct(captured, config_patches)
+         if fp16_lm_audit is not None:
+             # M58 is a distinct schedule of the same arithmetic graph. Never
+             # reuse the stock AOT wrapper for this temporary codegen policy.
+             from torch._functorch import config as aot_config
+-            from ._p800_model_schedule import p800_lm_schedule
++            from ._p800_model_schedule import (p800_lm_schedule, prepare_attention_copies, prepare_attention_keys,
++                                               preserve_block_transpose)
++            if _fp16_replay_safe(captured.graph):
++                prepare_attention_copies(captured)
++                prepare_attention_keys(captured)
++                preserve_block_transpose(captured, dtypes=(torch.float16, torch.bfloat16))
+             aot_scope = aot_config.patch(enable_autograd_cache=False, enable_remote_autograd_cache=False)
+             lm_scope = p800_lm_schedule(buffer_bytes=1024, split_addmm=False, fp16_pointwise_only=True,
+                                         buffer_audit=fp16_lm_audit)
+@@ -1629,6 +1639,12 @@
+         if on_p800:
+             from ._p800_wrapper_launch import whole_graph_compiler
+             compile_fx = whole_graph_compiler(compile_fx)
++            if any(n.op == 'call_function' and str(n.target) in (
++                    'custom_ops.rms_layer_norm', 'custom_ops.rms_layer_norm.default') for n in gm.graph.nodes):
++                from ._operator_precision import protect_p800_rms
++                bindings = {id(t): t for t in (*gm.parameters(), *gm.buffers())}
++                gm = copy.deepcopy(gm, bindings)
++                protect_p800_rms(gm)
+         direct = set(DEFAULT_P800_INDUCTOR_CANDIDATES)
+         fp32_inputs = [x for x in example_inputs if isinstance(x, torch.Tensor) and x.is_floating_point()]
+         default_direct = (on_p800 and requested is None and precision_policy == 'fp32_reference'
+diff --git a/python/triton/experimental/graph_fusion/_operator_precision.py b/python/triton/experimental/graph_fusion/_operator_precision.py
+--- a/python/triton/experimental/graph_fusion/_operator_precision.py
++++ b/python/triton/experimental/graph_fusion/_operator_precision.py
+@@ -35,6 +35,17 @@
+         _lower_direct(target, torch.ops.aten.relu.default)
+     elif op is _clamp:
+         _lower_direct(target, torch.ops.aten.clamp.default)
++    elif op is _embedding_bag:
++        @register_lowering(target, type_promotion_kind=None)
++        def lower(ids, weight, offsets, mode, last, padding, sample_weights):
++            if offsets is None:
++                # F.embedding_bag builds the implicit offsets for a 2D input.
++                return fallback_handler(target, add_to_fallback_set=False)(
++                    ids, weight, offsets, mode, last, padding, sample_weights)
++            native = torch.ops.aten.embedding_bag.padding_idx
++            return fallback_handler(native, add_to_fallback_set=False)(
++                weight, ids, offsets, False, {'sum': 0, 'mean': 1, 'max': 2}[mode],
++                False, sample_weights, last, padding)[0]
+     elif op is _matmul:
+         @register_lowering(target, type_promotion_kind=None)
+         def lower(x, y, kind):
+@@ -68,6 +79,116 @@
+ 
+ def _value(node):
+     return node.meta.get('example_value', node.meta.get('val')) if isinstance(node, fx.Node) else node
++
++
++# The XMLIR forward schema returns aliases of two private output buffers.
++# AOT can functionalize the writes, but cannot functionalize aliased returns.
++@torch.library.custom_op('flagtree_p800::rms_write', mutates_args=('y', 'rstd'))
++def _rms_write(x: torch.Tensor, eps: float, is_rstd: bool, scale: torch.Tensor | None,
++               y: torch.Tensor, rstd: torch.Tensor) -> None:
++    torch.ops.custom_ops.rms_layer_norm.default(x, eps, is_rstd, scale, y=y, rstd=rstd)
++
++
++@_rms_write.register_fake
++def _rms_write_fake(x, eps, is_rstd, scale, y, rstd):
++    return None
++
++
++def protect_p800_rms(gm):
++    """Keep the vendor writes and redirect returned aliases to their owners."""
++    packet = getattr(torch.ops.custom_ops, 'rms_layer_norm', None)
++    target = getattr(packet, 'default', None)
++    schema = ('custom_ops::rms_layer_norm(Tensor x, float eps, bool is_rstd=False, '
++              'Tensor? scale=None, *, Tensor(a!) y, Tensor(b!) rstd) -> (Tensor(a!), Tensor(b!))')
++    if target is None or str(target._schema) != schema:
++        return 0
++    count = 0
++    for node in list(gm.graph.nodes):
++        if node.op != 'call_function' or node.target not in (packet, target):
++            continue
++        keys = ('x', 'eps', 'is_rstd', 'scale')
++        if len(node.args) > len(keys) or set(node.kwargs).intersection(keys[:len(node.args)]):
++            continue
++        bound = dict(zip(keys, node.args), **node.kwargs)
++        if set(bound) - {*keys, 'y', 'rstd'} or not {'x', 'eps', 'y', 'rstd'} <= bound.keys():
++            continue
++        args = (bound['x'], bound['eps'], bound.get('is_rstd', False), bound.get('scale'))
++        outputs = (bound['y'], bound['rstd'])
++        # Restrict this rewrite to fresh storage. Never hide an input mutation
++        # or change the graph's public output/alias contract.
++        if (outputs[0] is outputs[1] or any(not isinstance(out, fx.Node) or out.op != 'call_method'
++                or out.target != 'new_empty' or any(user < node for user in out.users) for out in outputs)):
++            continue
++        users = list(node.users)
++        if any(user.op != 'call_function' or user.target is not operator.getitem
++               or len(user.args) != 2 or type(user.args[1]) is not int or user.args[1] not in (-2, -1, 0, 1)
++               for user in users):
++            continue
++        for user in users:
++            user.replace_all_uses_with(outputs[user.args[1]])
++            gm.graph.erase_node(user)
++        node.target = _rms_write._opoverload
++        node.args, node.kwargs = (*args, *outputs), {}
++        node.meta.pop('example_value', None)
++        node.meta.pop('val', None)
++        count += 1
++    if count:
++        gm.graph.lint()
++        gm.recompile()
++    return count
++
++
++def protect_p800_direct(gm, config_patches):
++    """Apply the P800 graph policies before the direct candidate returns."""
++    from torch._inductor.lowering import make_fallback
++    aten = torch.ops.aten
++    cat = (torch.cat, torch.concat, torch.concatenate, aten.cat, aten.cat.default,
++           aten.concat, aten.concat.default, aten.concatenate, aten.concatenate.default)
++    matrices = ('mm', 'bmm', 'addmm', 'baddbmm', 'matmul', 'linear')
++    entries = {torch.mm, torch.bmm, torch.addmm, torch.baddbmm, torch.matmul, operator.matmul, F.linear}
++    for name in matrices:
++        packet = getattr(aten, name)
++        entries.update((packet, packet.default))
++    changed = False
++    matrix = False
++    for node in gm.graph.nodes:
++        if node.op == 'call_method' and node.target in matrices:
++            matrix = True
++        if node.op != 'call_function':
++            continue
++        matrix |= node.target in entries or str(node.target) in (
++            '_dynamo_workaround.linear', '_dynamo_workaround.linear.default')
++        if node.target not in cat or len(node.args) > 2:
++            continue
++        kw = dict(node.kwargs)
++        if 'axis' in kw and 'dim' not in kw and node.target in (torch.cat, torch.concat, torch.concatenate):
++            kw['dim'] = kw.pop('axis')
++        if set(kw) - {'tensors', 'dim'} or set(kw).intersection(('tensors', 'dim')[:len(node.args)]):
++            continue
++        tensors = node.args[0] if node.args else kw.get('tensors')
++        dim = node.args[1] if len(node.args) == 2 else kw.get('dim', 0)
++        if not isinstance(tensors, (list, tuple)) or not tensors or type(dim) is not int:
++            continue
++        # A missing or symbolic stride is not evidence of contiguous storage.
++        values = [_value(x) for x in tensors]
++        if all(isinstance(x, torch.Tensor) and x.layout == torch.strided
++               and all(type(d) is int for d in (*x.shape, *x.stride())) and x.is_contiguous()
++               for x in values):
++            continue
++        opaque = _native_schema(aten.cat.default)
++        make_fallback(opaque, warn=False)
++        _lower_direct(opaque, aten.cat.default)
++        node.target, node.args, node.kwargs = opaque, (list(tensors), dim), {}
++        changed = True
++    if changed:
++        gm.graph.lint()
++        gm.recompile()
++    if matrix:
++        # M08: avoid a separate shape-padding graph capture in cold selection.
++        # Keep explicit caller choices and the independent whole-graph timer.
++        config_patches = dict(config_patches or {})
++        config_patches.setdefault('shape_padding', False)
++    return config_patches
+ 
+ 
+ def _tensors(tree):
+@@ -287,6 +408,56 @@
+ @_normalize.register_fake
+ def _normalize_fake(x, p, dim, eps):
+     return F.normalize(x, p=p, dim=dim, eps=eps)
++
++
++@torch.library.custom_op('flagtree_p800::precision_embedding_bag', mutates_args=())
++def _embedding_bag(ids: torch.Tensor, weight: torch.Tensor, offsets: torch.Tensor | None,
++                   mode: str, last: bool, padding: int | None, sample_weights: torch.Tensor | None) -> torch.Tensor:
++    return F.embedding_bag(ids, weight, offsets, mode=mode, include_last_offset=last,
++                           padding_idx=padding, per_sample_weights=sample_weights)
++
++
++@_embedding_bag.register_fake
++def _bag_fake(ids, weight, offsets, mode, last, padding, sample_weights):
++    return F.embedding_bag(ids, weight, offsets, mode=mode, include_last_offset=last,
++                           padding_idx=padding, per_sample_weights=sample_weights)
++
++
++def _bag_operands(node):
++    names = ('input', 'weight', 'offsets', 'max_norm', 'norm_type', 'scale_grad_by_freq',
++             'mode', 'sparse', 'per_sample_weights', 'include_last_offset', 'padding_idx')
++    if (len(node.args) > len(names) or set(node.kwargs) - set(names)
++            or set(names[:len(node.args)]) & node.kwargs.keys()):
++        return None
++    bound = dict(zip(names, node.args), **node.kwargs)
++    ids, weight, offsets = (bound.get(k) for k in names[:3])
++    x, w, o = map(_value, (ids, weight, offsets))
++    mode = bound.get('mode', 'mean')
++    last = bound.get('include_last_offset', False)
++    pad = bound.get('padding_idx')
++    sample = bound.get('per_sample_weights')
++    # max_norm mutates the weight. Sparse gradients, malformed indices,
++    # and mixed sample weights must retain the original functional call.
++    if (bound.get('max_norm') is not None or bound.get('sparse', False) is not False
++            or bound.get('scale_grad_by_freq', False) is not False
++            or type(mode) is not str or mode not in ('sum', 'mean', 'max')
++            or type(last) is not bool or (pad is not None and type(pad) is not int)
++            or not isinstance(x, torch.Tensor) or not isinstance(w, torch.Tensor)
++            or w.ndim != 2 or w.dtype not in LOW or x.dtype not in (torch.int32, torch.int64)
++            or x.device != w.device):
++        return None
++    if offsets is None:
++        if x.ndim != 2:
++            return None
++    elif (x.ndim != 1 or not isinstance(o, torch.Tensor) or o.ndim != 1
++          or o.dtype != x.dtype or o.device != w.device):
++        return None
++    if sample is not None:
++        v = _value(sample)
++        if (mode != 'sum' or not isinstance(v, torch.Tensor) or v.device != w.device
++                or v.dtype != w.dtype or v.shape != x.shape):
++            return None
++    return ids, weight, offsets, mode, last, pad, sample
+ 
+ 
+ def preserve_native_compute(gm):
+@@ -429,6 +600,10 @@
+                 op, args = _conv2d, (bound['input'], bound['weight'], bound.get('bias'),
+                     pair(bound.get('stride', 1)), pair(bound.get('padding', 0)),
+                     pair(bound.get('dilation', 1)), bound.get('groups', 1))
++        elif node.op == 'call_function' and node.target is F.embedding_bag:
++            bound = _bag_operands(node)
++            if bound is not None:
++                op, args = _embedding_bag, bound
+         elif node.op == 'call_function' and node.target is F.embedding:
+             names = ('input', 'weight', 'padding_idx', 'max_norm', 'norm_type', 'scale_grad_by_freq', 'sparse')
+             bound = dict(zip(names, node.args), **node.kwargs)
+diff --git a/python/triton/experimental/graph_fusion/_p800_model_schedule.py b/python/triton/experimental/graph_fusion/_p800_model_schedule.py
+--- a/python/triton/experimental/graph_fusion/_p800_model_schedule.py
++++ b/python/triton/experimental/graph_fusion/_p800_model_schedule.py
+@@ -166,6 +166,14 @@
+                     kwargs['options']['enable_fp_fusion'] = bool(fp_fusion)
+                 if resource_kind is not None:
+                     kwargs['options']['resource_kind'] = resource_kind
++                    # KL3's original backend accepts only the boolean switch.
++                    # Forward it for actual JIT sources. The emitted metadata
++                    # must still independently confirm the resource.
++                    if resource_kind == 'sdnn' and hasattr(source, 'signature'):
++                        from triton.backends.xpu.compiler import XPUOptions
++                        fields = XPUOptions.__dataclass_fields__
++                        if 'is_sdnn' in fields and 'resource_kind' not in fields:
++                            kwargs['options']['is_sdnn'] = True
+                 if sdnn_tensor_bytes is not None:
+                     kwargs['options']['xpu_sdnn_tensor_bytes'] = sdnn_tensor_bytes
+             result = original(source, *args, **kwargs)
+@@ -506,6 +514,23 @@
+     return apply
+ 
+ 
++def _sdnn_pointwise_block(signature, metadata):
++    """Bound simultaneously live input tiles under KL3's SDNN buffer budget."""
++    # The output can reuse an input buffer. BF16 arithmetic materializes
++    # FP32 temporaries. Count repeated reads even when a pointer is shared.
++    pointers = [t for t in signature.values() if isinstance(t, str) and t.startswith('*')]
++    stores = metadata.get('num_store', 1)
++    loads = metadata.get('num_load', 0)
++    if not isinstance(stores, int) or not isinstance(loads, int):
++        return 131072
++    live = max(1, loads, stores, len(pointers) - stores)
++    width = 2 if pointers and all(t == '*fp16' for t in pointers) else 4
++    block = 131072
++    while block > 1 and block * live * width > 1605632:
++        block //= 2
++    return block
++
++
+ def _p800_resource_config(kind, *args, **kwargs):
+     """Persist an EW/DMA candidate through Inductor's deferred compilation.
+ 
+@@ -515,7 +540,8 @@
+     from torch._inductor.runtime.triton_heuristics import fixed_config
+     buffer_bytes = 512 if kind == 'sdnn' else kwargs['triton_meta'].get('buffer_size_limit',512)
+     if kind == 'sdnn':
+-        kwargs['config'] = dict(kwargs['config'], XBLOCK=131072)
++        block = _sdnn_pointwise_block(kwargs['triton_meta'].get('signature', {}), kwargs.get('inductor_meta') or {})
++        kwargs['config'] = dict(kwargs['config'], XBLOCK=block)
+     kwargs['triton_meta'] = dict(kwargs['triton_meta'], buffer_size_limit=buffer_bytes)
+     decorate = fixed_config(*args, **kwargs)
+     def apply(fn):
+@@ -638,7 +664,139 @@
+     return records
+ 
+ 
+-def preserve_block_transpose(gm, nodes=None):
++def prepare_attention_keys(gm):
++    """Keep a dense transposed key local to a validated matrix candidate."""
++    import operator
++    from ._model_inductor import _value
++
++    copies = []
++    packed = {}
++    targets = (operator.matmul, torch.matmul, torch.bmm, torch.ops.aten.matmul.default,
++               torch.ops.aten.bmm.default)
++    for node in list(gm.graph.nodes):
++        if not ((node.op == 'call_function' and node.target in targets)
++                or (node.op == 'call_method' and node.target in ('matmul', 'bmm', '__matmul__'))):
++            continue
++        if len(node.args) != 2 or node.kwargs or node.args[0] is node.args[1]:
++            continue
++        q, k = map(_value, node.args)
++        if not all(isinstance(t, torch.Tensor) and t.layout == torch.strided
++                   and t.ndim in (3, 4) and all(type(d) is int and d > 0 for d in (*t.shape, *t.stride()))
++                   for t in (q, k)):
++            continue
++        if (q.dtype not in (torch.float16, torch.bfloat16, torch.float32) or k.dtype != q.dtype
++                or q.device != k.device or q.shape[:-2] != k.shape[:-2] or q.size(-1) != k.size(-2)
++                or q.stride(-1) != 1 or k.stride(-2) != 1 or k.stride(-1) <= k.size(-2)
++                or k.numel() < 65536 or k.is_contiguous()):
++            continue
++        # Do not replace an arbitrary strided operand. Require a permutation
++        # of a dense key, and a batch/head split which forces a copy when
++        # collapsing those axes. A normal two-dimensional transpose can be
++        # consumed directly by the matrix library.
++        from torch._prims_common import is_non_overlapping_and_dense
++        if (k.ndim != 4 or not is_non_overlapping_and_dense(k) or k.size(0) == 1 or k.size(1) == 1
++                or k.stride(0) == k.size(1) * k.stride(1)):
++            continue
++        source = node.args[1]
++        if source not in packed:
++            with gm.graph.inserting_before(node):
++                value = gm.graph.call_function(torch.ops.flagtree_p800.model_contiguous.default, (source,))
++            value.meta['example_value'] = k.new_empty(k.shape)
++            packed[source] = value
++            copies.append(dict(kind='attention_key_copy', node=source.name, elements=k.numel()))
++        node.args = (node.args[0], packed[source])
++    if copies:
++        gm.graph.lint()
++        gm.recompile()
++    return copies
++
++
++def prepare_attention_copies(gm):
++    """Pack existing mask casts and relative bias views before broadcast."""
++    import operator
++    from ._explicit_rounding import _cast
++    from ._model_inductor import _value
++    from ._p800_softmax_schema import softmax_args
++
++    # This helper only runs on private replay-safe schedule candidates.
++    copies = []
++    cache = {}
++    score_ops = (operator.add, operator.sub, operator.mul, operator.truediv,
++                 torch.add, torch.sub, torch.mul, torch.div, torch.ops.aten.add.Tensor,
++                 torch.ops.aten.sub.Tensor, torch.ops.aten.mul.Tensor, torch.ops.aten.div.Tensor)
++
++    def static(t):
++        return (isinstance(t, torch.Tensor) and t.layout == torch.strided
++                and all(type(d) is int and d > 0 for d in t.shape)
++                and all(type(d) is int for d in t.stride()))
++
++    def is_cast(n):
++        if n.meta.get('f06_storage_round') and n.args:
++            n = n.args[0]
++        if not isinstance(n, torch.fx.Node) or not _cast(n) or not n.args:
++            return False
++        src = _value(n.args[0])
++        dst = _value(n)
++        return (static(src) and static(dst) and src.device == dst.device and src.shape == dst.shape
++                and src.dtype in (torch.int64, torch.int32, torch.bool, torch.uint8)
++                and dst.dtype in (torch.float16, torch.float32, torch.bfloat16))
++
++    def materialize(n, parent, value, kind):
++        if n not in cache:
++            # Insert after the definition to dominate every score use. Other
++            # consumers retain the original value, strides and storage aliases.
++            with gm.graph.inserting_after(n):
++                packed = gm.graph.call_function(torch.ops.flagtree_p800.model_contiguous.default, (n,))
++            packed.meta['example_value'] = value.new_empty(value.shape)
++            cache[n] = packed
++            copies.append(dict(kind=kind, node=n.name, elements=value.numel()))
++        parent.replace_input_with(n, cache[n])
++
++    for node in list(gm.graph.nodes):
++        spec = softmax_args(node)
++        if spec is None:
++            continue
++        root, dim = spec
++        output = _value(root)
++        if (not static(output) or output.ndim < 3 or output.numel() < 65536
++                or output.dtype not in (torch.float16, torch.float32, torch.bfloat16)
++                or dim not in (-1, output.ndim - 1)):
++            continue
++        stack = [root]
++        seen = set()
++        while stack:
++            parent = stack.pop()
++            if parent in seen:
++                continue
++            seen.add(parent)
++            if not ((parent.op == 'call_function' and parent.target in score_ops and 'out' not in parent.kwargs)
++                    or (parent.op == 'call_method' and parent.target in ('add', 'sub', 'mul', 'div'))):
++                continue
++            for n in parent.all_input_nodes:
++                value = _value(n)
++                if (not static(value) or value.device != output.device or value.dtype != output.dtype
++                        or not value.ndim or value.ndim > output.ndim or n in cache.values()):
++                    continue
++                shape = (1,) * (output.ndim - value.ndim) + tuple(value.shape)
++                if any(d not in (1, target) for d, target in zip(shape, output.shape)):
++                    continue
++                compact = value.numel() < output.numel()
++                if compact and shape[-2:] == (1, output.shape[-1]) and is_cast(n):
++                    # Keep the original integer conversion itself. Never
++                    # assume a mask is binary or reorder its subtraction.
++                    materialize(n, parent, value, 'attention_mask_cast')
++                elif (compact and shape[-2:] == output.shape[-2:] and not value.is_contiguous()
++                      and all(stride > 0 for stride in value.stride()) and not value.requires_grad):
++                    materialize(n, parent, value, 'attention_bias_copy')
++                else:
++                    stack.append(n)
++    if copies:
++        gm.graph.lint()
++        gm.recompile()
++    return copies
++
++
++def preserve_block_transpose(gm, nodes=None, *, dtypes=(torch.float32,)):
+     from torch._prims_common import is_non_overlapping_and_dense
+     from ._model_inductor import _value
+     records = []
+@@ -652,7 +810,7 @@
+         if not explicit and not (reshape and node.args):
+             continue
+         value = _value(node.args[0])
+-        if (not isinstance(value, torch.Tensor) or value.dtype != torch.float32
++        if (not isinstance(value, torch.Tensor) or value.dtype not in dtypes
+                 or value.layout != torch.strided or value.ndim < 2 or value.is_contiguous()
+                 or not all(type(n) is int for n in value.shape)):
+             continue
+diff --git a/python/triton/experimental/graph_fusion/_p800_projection_precision.py b/python/triton/experimental/graph_fusion/_p800_projection_precision.py
+--- a/python/triton/experimental/graph_fusion/_p800_projection_precision.py
++++ b/python/triton/experimental/graph_fusion/_p800_projection_precision.py
+@@ -10,6 +10,7 @@
+ 
+ 
+ _SIGLIP_LAYER = 'transformers.models.siglip.modeling_siglip.SiglipEncoderLayer'
++_SIGLIP2_LAYER = 'transformers.models.siglip2.modeling_siglip2.Siglip2EncoderLayer'
+ _MODERN_ATTN = 'transformers.models.modernbert.modeling_modernbert.ModernBertAttention'
+ 
+ 
+@@ -58,22 +59,23 @@
+     if not all(isinstance(t, torch.Tensor) and t.device.type == 'cuda' and t.dtype == torch.float32
+                for t in (a, weight)) or a.ndim != 3 or weight.ndim != 2:
+         return None
+-    if any(type(s) is not int for s in weight.shape):
++    if (a.device != weight.device or type(a.shape[-1]) is not int or
++            any(type(s) is not int or s <= 0 for s in weight.shape) or a.shape[-1] != weight.shape[1]):
+         return None
+     if b is not None:
+         bias = _value(b)
+-        if not isinstance(bias, torch.Tensor) or bias.device != a.device:
++        if (not isinstance(bias, torch.Tensor) or bias.device != a.device or not bias.is_contiguous()
++                or bias.ndim != 1 or type(bias.shape[0]) is not int or bias.shape[0] != weight.shape[0]):
+             return None
+         if bias.dtype != torch.float32:
+             # The P800 functional Linear and its vendor lowering accept a
+             # narrow bias with FP32 operands. aten.linear does not.
+-            if (bias.dtype not in (torch.float16, torch.bfloat16) or not bias.is_contiguous()
+-                    or bias.ndim != 1 or type(bias.shape[0]) is not int or bias.shape[0] != weight.shape[0]
++            if (bias.dtype not in (torch.float16, torch.bfloat16)
+                     or not (node.target is F.linear or str(node.target) in (
+                         '_dynamo_workaround.linear', '_dynamo_workaround.linear.default'))):
+                 return None
+     n, k = weight.shape
+-    if b is not None and (n, k) in ((768, 768), (3072, 768), (768, 3072)) and from_transformer_module(node, _SIGLIP_LAYER):
++    if b is not None and from_transformer_module(node, _SIGLIP_LAYER, _SIGLIP2_LAYER):
+         return 'siglip_encoder', (x, w, b)
+     if b is None and (n, k) == (768, 768) and from_transformer_module(node, _MODERN_ATTN):
+         return 'modernbert_attention_output', (x, w, b)

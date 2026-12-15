@@ -1,0 +1,302 @@
+{
+  "id": "M175",
+  "validation": "实现和测试两片均在树内。初次缺 test_mixed，未收集用例。补齐附件后归约 42/42、空核 18/18。",
+  "scope": "官方基线与声明前置。离线探针 6/6。device 60/60",
+  "note": "原稿中的历史及组合数据仅供对照。",
+  "cause": "按首个元素决定整段是否执行，跳过了空核应参与的归约合并。",
+  "effect": "有效宽度 257 被计为 258，均值、方差和归一化输出随之偏移。",
+  "fix": "保留归约维度的逐元素掩码和空核零计数，继续保护无效行。",
+  "state": "可提交",
+  "source": [
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/base-moments/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/M175-alone-moments/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/Rscan-moments/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/D05-mask-control-moments/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-holes/ScanHoles-moments/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-neutral/base-neutral/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-neutral/M175-alone-neutral/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-neutral/ScanHoles-neutral/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-neutral/D05R128-neutral/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-splat/D05TypedConst-neutral/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-splatmerge/MergedTypedConst-neutral/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-region/D05Region-neutral/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-region/MergedRegion-neutral/receipt.json"
+  ],
+  "receipts": {
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/base-moments/receipt.json": "5bc07c9d7803e9428af83d1c51d6c00220f4647354e96a372231045af01230ea",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/M175-alone-moments/receipt.json": "5ea78e0a24d9b15deb149c206cbf4867e962ce3b32ff80dab788d0bb023c7be6",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/Rscan-moments/receipt.json": "9c66d6dffc7887a036b160c8bc36b48c1a27c998822d140f344cd458b1572edb",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/D05-mask-control-moments/receipt.json": "dad0296e1266eef2218f04e616a03f644eb89ae500dad644052e6ba7f2b92745",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-holes/ScanHoles-moments/receipt.json": "a88732950380342bd9d7d590f4113cc292a4da01c47dd9c92ce821aecac3b2f9",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-neutral/base-neutral/receipt.json": "ff920ce8743a2438620ae266455f344b56d715810862e4142b0b26c47b052034",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-neutral/M175-alone-neutral/receipt.json": "cbdea6f2613f6532ad1a9401e833287b3e123c5f72523d9464fc628c2fa26b8f",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-neutral/ScanHoles-neutral/receipt.json": "ca2a03ea6986cfb65b47acf4b1a13b9e2c2cb262a7be37baeab5697b6bb05fe1",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-neutral/D05R128-neutral/receipt.json": "1008beae6cfdbafc53eab28dcf946bef4d839fb271f685e4cd093bb9a03c0c4f",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-splat/D05TypedConst-neutral/receipt.json": "9bc629d04b8cc29ff784574120e0b2ac846f905fd852db5617eb493900dea3d3",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-splatmerge/MergedTypedConst-neutral/receipt.json": "4721ce03c7c4e83a940ab87554a8b515d6bce7ec10794e8c903e2fd2340c0f13",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-region/D05Region-neutral/receipt.json": "08b130be5db9b67aa5f37ee1f1be11755d88a61d71309b9dac791f1d443f5c18",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-region/MergedRegion-neutral/receipt.json": "e6d5a2be1a2261dba875dfc81c9fa1cafe071a6ce866cc60d6726879878cd98a"
+  },
+  "variants": {
+    "base": {
+      "tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "D05-mask-control": {
+      "tree": "571dc35b521fed83ec565ea8f20c7aff672b3ae7",
+      "lib": "b6490b13a14adc6f210ea709e15d4c6a887a19b5caa49934c53ab35189d622f2",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "M175-alone": {
+      "tree": "15651937c2961c7a625f1dbd46a2410bb86b0c0b",
+      "lib": "de9a25ee51275c833606a6d2054f409b54effb1574b1d572ca029486b304b22e",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "Rscan": {
+      "tree": "4bf209c3df4d57c6bd6ec0a009a10bb022b15d4a",
+      "lib": "bea1e0a80811a7440f0fa0264d0ec3d9b5303e649584df99342d8253640617a2",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "ScanHoles": {
+      "tree": "a1fd91c017b9fc2ab60d03c4273e27563d450c5e",
+      "lib": "9370a0c769f3018ecf1ef21d30a9fff6b7fbabe8be8387c99a00f43a8f66b93a",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "D05R128": {
+      "tree": "bf502bb8b232d0e4e2926b32cb0029fa14ceda02",
+      "lib": "7b1e93769003700257f63a7d9a3999d6c0892eebd771e60caec0b1cf867fd3ab",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "D05TypedConst": {
+      "tree": "d257fdf926c1206ee64a8535854a80fdfd4b571f",
+      "lib": "8128f9436fe5bab61b458aaaeb8591ba9df4f66b640855cad1de1aa353ca2c6f",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "MergedTypedConst": {
+      "tree": "7e85a8c09c13f2d5dbdbee3bae0df5552310c66d",
+      "lib": "d65a4ee88dabfaaa4acd1d55a48d65245d730682487820871c310b2657f83156",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "D05Region": {
+      "tree": "0a5a79456906ae4c3b44d199eef49c65f59d98ca",
+      "lib": "230223207ffba05073a021db4cea68315b64a313a72ade3a59ad6c2546608eb4",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "MergedRegion": {
+      "tree": "8ac1c2e6262cf1d9b4327dcc4b550a54f1476954",
+      "lib": "201842cbff4e1a4248a4cfe09173a3adae2b0c919c44c3312e150e728397aed8",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    }
+  },
+  "comparison": {
+    "base": {
+      "slice": 0,
+      "mix": 12,
+      "wrong_count": 759,
+      "unwritten": 0,
+      "inactive_count": 0,
+      "inactive_y": 0,
+      "nonfinite": 0,
+      "eager_bad": 167409,
+      "fp64_bad": 167409,
+      "expanded": 3,
+      "failures": [
+        "test_expanded.py::test_unmasked_narrow_global_tile[8]",
+        "test_expanded.py::test_unmasked_narrow_global_tile[16]",
+        "test_expanded.py::test_unmasked_narrow_global_tile[32]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[8-8-False-False-0]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[16-13-True-False-0]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[16-13-True-False-1]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[32-29-True-True-0]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[32-29-True-True-1]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[64-64-False-True-0]",
+        "test_expanded.py::test_column_prefix[False-True-8-1]",
+        "test_expanded.py::test_column_prefix[False-True-8-4]",
+        "test_expanded.py::test_column_prefix[False-True-16-8]",
+        "test_expanded.py::test_column_prefix[False-True-4-64]",
+        "test_expanded.py::test_column_prefix[False-False-8-1]",
+        "test_expanded.py::test_column_prefix[False-False-8-4]",
+        "test_expanded.py::test_column_prefix[False-False-16-8]",
+        "test_expanded.py::test_column_prefix[False-False-4-64]",
+        "test_expanded.py::test_column_prefix[True-True-8-1]",
+        "test_expanded.py::test_column_prefix[True-True-8-4]",
+        "test_expanded.py::test_column_prefix[True-True-16-8]",
+        "test_expanded.py::test_column_prefix[True-True-4-64]",
+        "test_expanded.py::test_column_prefix[True-False-8-1]",
+        "test_expanded.py::test_column_prefix[True-False-8-4]",
+        "test_expanded.py::test_column_prefix[True-False-16-8]",
+        "test_expanded.py::test_column_prefix[True-False-4-64]"
+      ],
+      "tile": {
+        "failed": 1
+      },
+      "neutral": "3/18"
+    },
+    "M175-alone": {
+      "slice": 18,
+      "mix": 24,
+      "wrong_count": 0,
+      "unwritten": 0,
+      "inactive_count": 0,
+      "inactive_y": 0,
+      "nonfinite": 0,
+      "eager_bad": 0,
+      "fp64_bad": 0,
+      "expanded": 3,
+      "failures": [
+        "test_expanded.py::test_unmasked_narrow_global_tile[8]",
+        "test_expanded.py::test_unmasked_narrow_global_tile[16]",
+        "test_expanded.py::test_unmasked_narrow_global_tile[32]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[8-8-False-False-0]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[16-13-True-False-0]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[16-13-True-False-1]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[32-29-True-True-0]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[32-29-True-True-1]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[64-64-False-True-0]",
+        "test_expanded.py::test_column_prefix[False-True-8-1]",
+        "test_expanded.py::test_column_prefix[False-True-8-4]",
+        "test_expanded.py::test_column_prefix[False-True-16-8]",
+        "test_expanded.py::test_column_prefix[False-True-4-64]",
+        "test_expanded.py::test_column_prefix[False-False-8-1]",
+        "test_expanded.py::test_column_prefix[False-False-8-4]",
+        "test_expanded.py::test_column_prefix[False-False-16-8]",
+        "test_expanded.py::test_column_prefix[False-False-4-64]",
+        "test_expanded.py::test_column_prefix[True-True-8-1]",
+        "test_expanded.py::test_column_prefix[True-True-8-4]",
+        "test_expanded.py::test_column_prefix[True-True-16-8]",
+        "test_expanded.py::test_column_prefix[True-True-4-64]",
+        "test_expanded.py::test_column_prefix[True-False-8-1]",
+        "test_expanded.py::test_column_prefix[True-False-8-4]",
+        "test_expanded.py::test_column_prefix[True-False-16-8]",
+        "test_expanded.py::test_column_prefix[True-False-4-64]"
+      ],
+      "neutral": "18/18"
+    },
+    "Rscan": {
+      "slice": 0,
+      "mix": 12,
+      "wrong_count": 759,
+      "unwritten": 0,
+      "inactive_count": 0,
+      "inactive_y": 0,
+      "nonfinite": 0,
+      "eager_bad": 167409,
+      "fp64_bad": 167409,
+      "expanded": 16,
+      "failures": [
+        "test_expanded.py::test_narrow_scan_lines_and_guards[16-13-True-False-0]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[16-13-True-False-1]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[32-29-True-True-0]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[32-29-True-True-1]",
+        "test_expanded.py::test_column_prefix[True-True-8-1]",
+        "test_expanded.py::test_column_prefix[True-True-8-4]",
+        "test_expanded.py::test_column_prefix[True-True-16-8]",
+        "test_expanded.py::test_column_prefix[True-True-4-64]",
+        "test_expanded.py::test_column_prefix[True-False-8-1]",
+        "test_expanded.py::test_column_prefix[True-False-8-4]",
+        "test_expanded.py::test_column_prefix[True-False-16-8]",
+        "test_expanded.py::test_column_prefix[True-False-4-64]"
+      ]
+    },
+    "D05-mask-control": {
+      "slice": 18,
+      "mix": 24,
+      "wrong_count": 0,
+      "unwritten": 0,
+      "inactive_count": 0,
+      "inactive_y": 0,
+      "nonfinite": 0,
+      "eager_bad": 0,
+      "fp64_bad": 0,
+      "expanded": 16,
+      "failures": [
+        "test_expanded.py::test_narrow_scan_lines_and_guards[16-13-True-False-0]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[16-13-True-False-1]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[32-29-True-True-0]",
+        "test_expanded.py::test_narrow_scan_lines_and_guards[32-29-True-True-1]",
+        "test_expanded.py::test_column_prefix[True-True-8-1]",
+        "test_expanded.py::test_column_prefix[True-True-8-4]",
+        "test_expanded.py::test_column_prefix[True-True-16-8]",
+        "test_expanded.py::test_column_prefix[True-True-4-64]",
+        "test_expanded.py::test_column_prefix[True-False-8-1]",
+        "test_expanded.py::test_column_prefix[True-False-8-4]",
+        "test_expanded.py::test_column_prefix[True-False-16-8]",
+        "test_expanded.py::test_column_prefix[True-False-4-64]"
+      ],
+      "tile": {
+        "passed": 1
+      }
+    },
+    "ScanHoles": {
+      "slice": 18,
+      "mix": 24,
+      "wrong_count": 0,
+      "unwritten": 0,
+      "inactive_count": 0,
+      "inactive_y": 0,
+      "nonfinite": 0,
+      "eager_bad": 0,
+      "fp64_bad": 0,
+      "expanded": 28,
+      "failures": [],
+      "tile": {
+        "passed": 1
+      },
+      "neutral": "15/18"
+    },
+    "D05Region": {
+      "slice": 18,
+      "mix": 24,
+      "wrong_count": 0,
+      "unwritten": 0,
+      "inactive_count": 0,
+      "inactive_y": 0,
+      "nonfinite": 0,
+      "eager_bad": 0,
+      "fp64_bad": 0,
+      "expanded": 28,
+      "failures": [],
+      "tile": {
+        "passed": 1
+      },
+      "neutral": "18/18"
+    },
+    "MergedRegion": {
+      "slice": 18,
+      "mix": 24,
+      "wrong_count": 0,
+      "unwritten": 0,
+      "inactive_count": 0,
+      "inactive_y": 0,
+      "nonfinite": 0,
+      "eager_bad": 0,
+      "fp64_bad": 0,
+      "expanded": 28,
+      "failures": [],
+      "tile": {
+        "passed": 1
+      },
+      "neutral": "18/18"
+    }
+  },
+  "patch_sha256": {
+    "M175.patch": "8dcc874f36b44307738d797431cf57751f43206190b6337a3d80a618ad5a21ad",
+    "M175-test.patch": "6cbee5d776e89110fa0b5199d69d8b804b8d233803868dd8bbaa66c5398cc2c5"
+  },
+  "original_title": "KL3 尾块条件跳过多结果归约，空核被误计为有效样本",
+  "local_reference": {
+    "label": "官方复测 M175 device-submit-a1/M175-alone-moments",
+    "path": "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/M175-alone-moments/receipt.json"
+  },
+  "pr_verification": {
+    "status": "通过",
+    "tree": "6c93b1bb78a086ccdba90206f1590df2d7d275e4",
+    "receipt": "evidence/pr-verification/M175/receipt.json",
+    "local": "离线探针 6/6",
+    "device": "device 60/60",
+    "scope": "实现和测试两片均在树内。初次缺 test_mixed，未收集用例。补齐附件后归约 42/42、空核 18/18。",
+    "prerequisites": ""
+  },
+  "historical_scope": "原 receipts、variants 及下列旧运行结果仅作历史对照。验收以 pr_verification 为准。"
+}

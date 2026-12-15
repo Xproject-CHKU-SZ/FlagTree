@@ -45,6 +45,10 @@ def assert_close(got, want, tolerance, *, output_dtype=None):
                 _assert_final_round(x, y, tolerance)
                 continue
         x, y = x.detach().cpu(), y.detach().cpu()
+        if not x.is_floating_point() and not x.is_complex():
+            # Masks and indices have no floating-point error budget.
+            torch.testing.assert_close(x, y, atol=0, rtol=0)
+            continue
         torch.testing.assert_close(x, y, equal_nan=True, **tolerance)
         assert torch.equal(torch.isnan(x), torch.isnan(y)), 'NaN propagation changed'
         assert torch.equal(torch.isinf(x), torch.isinf(y)), 'Inf propagation changed'
@@ -90,7 +94,31 @@ def _assert_final_round(output, reference, tolerance, *, report=None, check_mask
 
 def _tensor_bytes(x):
     import torch
-    return x.detach().cpu().contiguous().view(torch.uint8)
+    # Appending a unit-stride axis works for scalars and for singleton
+    # dimensions whose (otherwise irrelevant) last stride is not one.
+    return x.detach().cpu().contiguous().unsqueeze(-1).view(torch.uint8).reshape(-1)
+
+
+def _unbroadcast(x):
+    """A writable view of the distinct slices of an expanded argument."""
+    for axis, (size, stride) in enumerate(zip(x.shape, x.stride())):
+        if size > 1 and stride == 0:
+            x = x.narrow(axis, 0, 1)
+    return x
+
+
+def _sample(template, values):
+    """Recreate the candidate's strides after editing a dense CPU sample."""
+    import torch
+    if template.is_contiguous() and template.stride() == values.stride():
+        return values.to(template.device)
+    # Only populate the private sample. Reading a whole backing storage
+    # would include unrelated elements of sliced inputs.
+    shape, strides = template.shape, template.stride()
+    span = 1 + sum((n - 1) * s for n, s in zip(shape, strides)) if template.numel() else 0
+    storage = torch.zeros(span, dtype=template.dtype, device='cpu')
+    _unbroadcast(storage.as_strided(shape, strides)).copy_(values)
+    return storage.to(template.device).as_strided(shape, strides)
 
 
 def _changed(inputs):
@@ -102,11 +130,16 @@ def _changed(inputs):
             continue
         # Nonuniform perturbation: adding a uniform constant would not detect
         # stale Softmax/LayerNorm output, owing to translation invariance.
-        y = x.detach().cpu().clone()
+        y = _unbroadcast(x.detach()).cpu().clone(memory_format=torch.contiguous_format)
         if y.is_floating_point():
             y.reshape(-1)[::7] = y.reshape(-1)[::7] * 0.7 + 0.03125
-        result.append(y.to(device=x.device))
+        result.append(_sample(x, y))
     return tuple(result)
+
+
+def _live_storages(tensors):
+    """Different offsets can address the same storage. Empty outputs cannot overwrite anything."""
+    return {(t.device, t.untyped_storage().data_ptr()) for t in tensors if t.numel()}
 
 
 def _validate(fn, reference, inputs, tolerance):
@@ -124,8 +157,14 @@ def _validate(fn, reference, inputs, tolerance):
     compare(actual, expected, tolerance)
     checks['ordinary'] = True
     held = [actual] + [fn(*inputs) for _ in range(4)]
-    for index in range(len(_leaves(actual)[0])):
-        assert len({_leaves(y)[0][index].data_ptr() for y in held}) == len(held), 'output storage reused'
+    # Two leaves in one return value can be views of a single new result.
+    # No later invocation may recycle that result, even at another leaf.
+    previous = set()
+    for value in held:
+        current = _live_storages(_leaves(value)[0])
+        if not previous.isdisjoint(current):
+            raise AssertionError('output storage reused')
+        previous.update(current)
     changed = _changed(inputs)
     compare(fn(*changed), _cpu(reference(*changed)), tolerance)
     checks['changed'] = True
@@ -135,7 +174,7 @@ def _validate(fn, reference, inputs, tolerance):
     floating = [i for i, x in enumerate(inputs)
                 if isinstance(x, torch.Tensor) and x.is_floating_point() and x.numel()]
     for index in floating:
-        original = inputs[index].detach().cpu().contiguous()
+        original = _unbroadcast(inputs[index].detach()).cpu().contiguous()
         # Mixing NaN and infinities in one row can mask incorrect Inf handling
         # in a reduction. Exercise each operand, including broadcast operands.
         for label, marks in (('mixed', [math.nan, math.inf, -math.inf, 0., -0.]),
@@ -144,7 +183,7 @@ def _validate(fn, reference, inputs, tolerance):
             values = marked.new_tensor(marks[:marked.numel()])
             marked.view(-1)[:values.numel()] = values
             special = list(inputs)
-            special[index] = marked.to(inputs[index].device)
+            special[index] = _sample(inputs[index], marked)
             want = _cpu(reference(*special))
             try:
                 compare(fn(*special), want, tolerance)
@@ -171,13 +210,17 @@ def validate(fn, reference, inputs, tolerance):
     import torch
     tensors = [x for x in inputs if isinstance(x, torch.Tensor)]
     tensors += list(reference.parameters()) + list(reference.buffers())
-    originals = [x.detach().cpu().clone() for x in tensors]
+    # copy_ cannot target an expanded tensor, even if nothing changed.
+    # Preserve the original strides and restore each broadcast slice once.
+    tensors = [_unbroadcast(x.detach()) for x in tensors]
+    originals = [x.cpu().clone() for x in tensors]
     try:
         return _validate(fn, reference, inputs, tolerance)
     finally:
         with torch.no_grad():
             for tensor, original in zip(tensors, originals):
-                tensor.copy_(original)
+                if not torch.equal(_tensor_bytes(tensor), _tensor_bytes(original)):
+                    tensor.copy_(original)
 
 
 def _capture(fn, inputs, calls):
@@ -245,7 +288,7 @@ class GraphMeasurement:
         self.calls = calls
         self.graph, self.output = _capture(fn, inputs, calls)
         self.inputs, self.fn = inputs, fn
-        originals = [x.detach().clone() if isinstance(x, torch.Tensor) else x for x in inputs]
+        originals = [_unbroadcast(x.detach()).clone() if isinstance(x, torch.Tensor) else x for x in inputs]
         compare = getattr(reference, '_f06_assert_close', assert_close)
         want = _cpu(reference(*inputs))
         compare(self.output, want, tolerance)
@@ -253,22 +296,34 @@ class GraphMeasurement:
             changed = _changed(inputs)
             for x, y in zip(inputs, changed):
                 if isinstance(x, torch.Tensor):
-                    x.copy_(y)
+                    _unbroadcast(x).copy_(_unbroadcast(y))
             # Poison output so an empty/stale captured graph cannot pass even
             # for invariant expressions. Inputs/attributes may not alias output.
             output_leaves, _ = _leaves(self.output)
-            input_ptrs = {x.data_ptr() for x in inputs if isinstance(x, torch.Tensor)}
-            input_ptrs.update(x.data_ptr() for x in list(reference.parameters()) + list(reference.buffers()))
-            for y in output_leaves:
-                assert y.data_ptr() not in input_ptrs, 'captured output aliases input'
-                y.fill_(float('nan'))
+            protected = _live_storages(x for x in inputs if isinstance(x, torch.Tensor))
+            protected.update(_live_storages(reference.parameters()))
+            protected.update(_live_storages(reference.buffers()))
+            if not protected.isdisjoint(_live_storages(output_leaves)):
+                raise AssertionError('captured output aliases input or attribute')
+            changed_ref = _cpu(reference(*inputs))
+            expected, _ = _leaves(changed_ref)
+            assert len(output_leaves) == len(expected), 'output count changed'
+            for y, target in zip(output_leaves, expected):
+                # Use a sentinel different from the expected value even for
+                # masks, integer indices and rows that contain only NaNs.
+                if y.is_floating_point() or y.is_complex():
+                    poison = torch.full_like(target, float('nan'), dtype=y.dtype)
+                    poison.masked_fill_(torch.isnan(target), 0)
+                else:
+                    poison = torch.bitwise_not(target.to(y.dtype))
+                y.copy_(poison)
             self.graph.replay()
             torch.cuda.synchronize()
-            compare(self.output, _cpu(reference(*inputs)), tolerance)
+            compare(self.output, changed_ref, tolerance)
         finally:
             for x, y in zip(inputs, originals):
                 if isinstance(x, torch.Tensor):
-                    x.copy_(y)
+                    _unbroadcast(x).copy_(_unbroadcast(y))
         self.graph.replay()
         torch.cuda.synchronize()
         compare(self.output, want, tolerance)

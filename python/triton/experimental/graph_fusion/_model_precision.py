@@ -24,6 +24,13 @@ def _sparse_entries(value):
     raise AssertionError(f'unsupported sparse output layout {value.layout}')
 
 
+def _matching_entries(tensor, indices):
+    other, values = _sparse_entries(tensor)
+    for a, b in zip(indices, other, strict=True):
+        torch.testing.assert_close(a.detach().cpu(), b.detach().cpu(), atol=0, rtol=0)
+    return values
+
+
 def _check_uncast_reference(actual, reference, tolerance, row, *, rounded_exit=False):
     # CPU FP64 here only evaluates the inequality on the stored output values.
     x = actual.detach().to(device='cpu', dtype=torch.float64)
@@ -181,12 +188,25 @@ def _compare_output_leaves(actual, reference, tolerance, *, output_template, all
                         raise AssertionError('public output dtype, shape, device or layout changed')
                 row.update(shape=list(value.shape), actual_dtype=str(value.dtype),
                            reference_dtype=str(want.dtype), elements=value.numel())
-                if uncast_reference and value.layout != torch.strided:
-                    indices, value = _sparse_entries(value)
-                    reference_indices, want = _sparse_entries(want)
-                    for a, b in zip(indices, reference_indices):
-                        torch.testing.assert_close(a.cpu(), b.cpu(), atol=0, rtol=0)
-                    row['stored_values'] = value.numel()
+                if value.layout != torch.strided:
+                    # Dense equality can hide moved explicit zeros, reordered
+                    # coordinates and cancelling differences in duplicate entries.
+                    indices, stored = _sparse_entries(value)
+                    expected_values = _matching_entries(want, indices)
+                    row['stored_values'] = stored.numel()
+                    if uncast_reference:
+                        value, want = stored, expected_values
+                    else:
+                        stored_baseline = None
+                        if baselines is not None:
+                            baseline = baselines[index]
+                            if not isinstance(baseline, torch.Tensor) or (
+                                    baseline.shape, baseline.dtype, baseline.layout, baseline.device) != (
+                                    value.shape, value.dtype, value.layout, value.device):
+                                raise AssertionError('eager baseline output contract differs')
+                            stored_baseline = _matching_entries(baseline, indices)
+                        # Keep the original aggregate comparison below as well.
+                        compare_model_outputs(stored, expected_values, tolerance, eager_baseline=stored_baseline)
                 if uncast_reference and value.is_floating_point():
                     if want.dtype != torch.float32:
                         raise AssertionError('expected an unrounded eager FP32 reference')

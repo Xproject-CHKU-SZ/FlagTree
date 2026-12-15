@@ -1,0 +1,64 @@
+{
+  "id": "M124",
+  "validation": "离线检查 0/6 → 6/6。独立版及适配 #1643 的版本均通过行距测试 8/8 和 Jina 算子 6/6。实卡使用已核对的候选镜像和合成输入。",
+  "scope": "P800 KL3 · 两版独立编译，原故障镜像仅离线检查",
+  "note": "原版只运行编译检查。归档模型 IR 不随公开复现包分发。",
+  "cause": "标量写回把同一行的两列当作两行，带填充的指针还误用有效列数定位行首。",
+  "effect": "原版的 128 字节本地缓冲区有 16/32 次写入越界，带偏置时也可能读错行。",
+  "fix": "写回时按列窗口推进，输入行首按物理行宽定位。",
+  "state": "可提交",
+  "source": [
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release3/base-M124/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release3/R124-M124/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release3/R124-after-1643-M124/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/R124-extra/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/R124-jina/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/R124-after-1643-extra/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/R124-after-1643-jina/receipt.json"
+  ],
+  "receipts": {
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release3/base-M124/receipt.json": "d5e3f9778d6abbdd391140d342802b0b84ae46ed49824c9ac4c704a9a5a511d7",
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release3/R124-M124/receipt.json": "9a47835471544d8881a831f8d23ea79610f423604bb6bfd969d18fbcced3b727",
+    "work/2026-12-15/issue-pr-summary/verification/runs/host-release3/R124-after-1643-M124/receipt.json": "382e29dfb8393436736d62940311872c1fb3750dee24d6c02a993c39bfdf404f",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/R124-extra/receipt.json": "24a7a7c26bf2017ef3aeaf666c0d634079838f1cd07d9b2c5c9078cd8f4f5640",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/R124-jina/receipt.json": "29e28d5ec750d4ed105dffc523501de28748801d55f36b605315d906e67c26fb",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/R124-after-1643-extra/receipt.json": "8310afe3d83dd4c856120d1a0e84bf04804b8532792d08a6bb55d315caa71d72",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-a1/R124-after-1643-jina/receipt.json": "58df346ff0cfe64f5803b74bf2da41025e8040a183fac9995576d457ba2630ab"
+  },
+  "variants": {
+    "base": {
+      "tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "R124": {
+      "tree": "7c61977a3598075a23468a645b09f8b76c479c9b",
+      "lib": "9428d45a62d086fc35c2f1db0f49fcf61441e5f0e8b91e60a24d251dab72224b",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "R124-after-1643": {
+      "tree": "152c1d422070a0283494f98a55684a94a064f983",
+      "lib": "264d14088d5307334c0067d06da8bee5bf0ee9c3f4a13389b378ad79671e5e96",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    }
+  },
+  "patch_sha256": {
+    "M124.patch": "2b660b9de10c396aede495c7cd727be1e4e66c0e0094df49a9c9a83ff41adb66",
+    "M124-after-1643.patch": "61ba46947cb09bd19dbc50f302ab3bc3fe57b0fbdac07d97493ac16676ecc201",
+    "M124-on-19.patch": "901b6baabcb65fd16add299d39071bbc93c6cc932f0911c374295b27a394f49d"
+  },
+  "original_title": "Jina tiny 144×12 FP32 注意力 softmax 的 128 行分块在首次启动后触发 NoC 超时",
+  "local_reference": {
+    "label": "首轮单项 Jina 失败回执",
+    "path": "work/2026-12-15/issue-pr-summary/verification/runs/independent/M124-jina/receipt.json"
+  },
+  "pr_verification": {
+    "status": "通过",
+    "local": "suite3 离线编译或 IR 6/6",
+    "device": "extra 8/8，jina 6/6",
+    "scope": "行距 8/8 和 Jina 算子 6/6，Jina 的 9 份输入按 sources.zip 原始哈希核对。",
+    "receipt": "evidence/pr-verification/M124/receipt.json",
+    "tree": "7c61977a3598075a23468a645b09f8b76c479c9b"
+  },
+  "historical_scope": "原 receipts、variants 及下列旧运行结果仅作历史对照。验收以 pr_verification 为准。"
+}

@@ -1,0 +1,211 @@
+{
+  "id": "M176",
+  "title": "跨核同步事件编号超限",
+  "original_title": "KL3 的跨核同步事件分配到 64 时，分块仿射归一化错值",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "SDNN 多核流水与事件分配",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M176、M179 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M176",
+  "assessment": "新补",
+  "selected": "M176",
+  "issue": "drafts/M176/issue.md",
+  "pr_group": "M176",
+  "status": "局部修复已在工作区启用，超出可证明事件容量的图仍需复核",
+  "fix": "仅移除可证明冗余的前向等待，保留初始和反馈事件，约束实际事件编号。",
+  "observation": "已测 LLVM 编号不超过 63。尚未覆盖无法证明事件容量的图。",
+  "files": [
+    "third_party/xpu/triton_xpu.cc",
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp",
+    "third_party/xpu/backend/compiler.py",
+    "third_party/xpu/python/test/unit/language/test_xpu_masked_moments_and_rows.py"
+  ],
+  "related": [
+    "U06",
+    "U10",
+    "M172"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "各读法、同核同步及完整产物",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-order47.json"
+    },
+    {
+      "label": "填充值反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-43/variant-p35/readmode/readmode.json"
+    },
+    {
+      "label": "官方候选回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-p48/readmode/readmode.json"
+    },
+    {
+      "label": "工作区候选回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/readmode/readmode.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 35,
+  "unavailable": [],
+  "pr": "drafts/M176/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　分块仿射归一化的事件编号超出可用范围（SDNNRowContracts.cpp）。\n\n**后果**　事件达到 64 时可能写回错误的归一化结果。\n\n**处理**　仅移除可证明冗余的前向等待，保留初始和反馈事件，约束实际事件编号。\n\n**验证**　已测 LLVM 编号不超过 63。尚未覆盖无法证明事件容量的图。\n\nM176、M179 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "工作区 N17 使用相同算式，三类输入在 16 行双乘倒数共错 3/36，另测分块错 32/34。只有将尾部缓冲事件从 64 调到 65，汇编只变三条立即数指令即可全过。换 1 也通过，反向将空闲的 64 分给原本使用 63 的缓冲，新增 9 组错误。这里确认了编号与错值的因果关系，未推断芯片内部实现。",
+  "original_evidence": "第一版 N26 漏认退出时恢复的同步模式。N27 解决仿射，但 6 组低精度回写编译失败。N30 使原 30 组编译全部通过，FP16 和 BF16 旧例最大编号分别为 67 和 68，现均不高于 63。P31 与 N30 的 P800 仿射、宽度、掩码及行统计分别 36/36、34/34、45/45。",
+  "latest_notes": [
+    "2026-12-14 跨精度复核，行边界和同步事件复测，M176。官方 c85deb785 累计修订 P31 和工作区 N30，P800 KL3。工作区 N17 使用相同算式，三类输入在 16 行双乘倒数共错 3/36，另测分块错 32/34。只有将尾部缓冲事件从 64 调到 65，汇编只变三条立即数指令即可全过。换 1 也通过，反向将空闲的 64 分给原本使用 63 的缓冲，新增 9 组错误。这里确认了编号与错值的因果关系，未推断芯片内部实现。在 KL3 多缓冲完成后，按同一基本块内各核发射顺序和唯一的前向信号证明冗余等待。保留初始令牌、反馈和缓存事件。在 LLVM 端将剩余高位编号的通知和等待一起重排到空闲低位槽，保留运行时 0 和 1。第一版 N26 漏认退出时恢复的同步模式。N27 解决仿射，但 6 组低精度回写编译失败。N30 使原 30 组编译全部通过，FP16 和 BF16 旧例最大编号分别为 67 和 68，现均不高于 63。P31 与 N30 的 P800 仿射、宽度、掩码及行统计分别 36/36、34/34、45/45。",
+    "2026-12-15 跨精度复核，同核不同引擎的同步，M176。官方 c85deb785 累计修订 P47 与工作区 N47，P800 KL3。N46 首版按相邻算子名限制隐式顺序，6 个低精度回写又超出同步资源。N47 按基本块、发射核心和引擎分别跟踪前驱，将明确属于 EW 或 DS 的事件指令关联到对应引擎。独立同步测试两版各由 6/12 到 12/12，行算子恢复 30/30，LLVM 编号均不超过 63。原 158 项二进制各自完全不变。详见 M179。"
+  ],
+  "source_refs": [
+    {
+      "label": "累计修订版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p31.json"
+    },
+    {
+      "label": "原生官方累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p31.patch"
+    },
+    {
+      "label": "工作区设备修复增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-device.patch"
+    },
+    {
+      "label": "两版 221 项和 54 个原例及变体",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-hardware.json"
+    },
+    {
+      "label": "各 158 组编译、64 组地址对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-p31.json"
+    },
+    {
+      "label": "事件号单因素与反向对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-events.json"
+    },
+    {
+      "label": "修复前后 LLVM 与设备文件",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-event-order.json"
+    },
+    {
+      "label": "P27 反例和 N27 对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card20.json"
+    },
+    {
+      "label": "中间版本 P29a",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card21.json"
+    },
+    {
+      "label": "P31、N30 设备结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card22.json"
+    },
+    {
+      "label": "20/p27d/grid 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-20/variant-p27d/grid/grid.json"
+    },
+    {
+      "label": "21/p29a/stats 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-21/variant-p29a/stats/stats.json"
+    },
+    {
+      "label": "22/p31d/grid 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-p31d/grid/grid.json"
+    },
+    {
+      "label": "22/p31d/stats 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-p31d/stats/stats.json"
+    },
+    {
+      "label": "22/n30d/affine 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-n30d/affine/affine.json"
+    },
+    {
+      "label": "22/p31d/affine 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-p31d/affine/affine.json"
+    },
+    {
+      "label": "22/n30d/widths 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-n30d/widths/affine.json"
+    },
+    {
+      "label": "22/p31d/widths 原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-22/variant-p31d/widths/affine.json"
+    },
+    {
+      "label": "默认累计修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p47n47.json"
+    },
+    {
+      "label": "P31 增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-event47.patch"
+    },
+    {
+      "label": "N36 增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-event47.patch"
+    },
+    {
+      "label": "编译、二进制对照和实卡回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-default47.json"
+    },
+    {
+      "label": "各读法、同核同步及完整产物",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-order47.json"
+    },
+    {
+      "label": "跨引擎回归",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_sdnn_event_order.py"
+    },
+    {
+      "label": "填充值反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-43/variant-p35/readmode/readmode.json"
+    },
+    {
+      "label": "官方候选回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-p48/readmode/readmode.json"
+    },
+    {
+      "label": "工作区候选回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/readmode/readmode.json"
+    },
+    {
+      "label": "p35 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p35/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "p44 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p44/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "p48 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p48/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "n48 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-n48/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "本地源码 third_party/xpu/triton_xpu.cc",
+      "path": "third_party/xpu/triton_xpu.cc"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/backend/compiler.py",
+      "path": "third_party/xpu/backend/compiler.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_xpu_masked_moments_and_rows.py",
+      "path": "third_party/xpu/python/test/unit/language/test_xpu_masked_moments_and_rows.py"
+    }
+  ]
+}

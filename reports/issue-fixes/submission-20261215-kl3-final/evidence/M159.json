@@ -1,0 +1,62 @@
+{
+  "id": "M159",
+  "validation": "历史 c85deb785 运行库配 late 源码，短输入 4/4，长度 151、119、164、112 均报 cannot narrow hoisted operand。c4133920e 加 U12 后四个长输入的最终输出通过，未记录对应分块，无法证明原融合核已修复。 裸基线 8 个输入均先被 xpu86 目标错误阻断。加 U12 且对错误候选增加计时惩罚后，8 个输入的最终输出通过。",
+  "scope": "MiniLM · late 快照 · P800 FP32 · 20261119 原输入抽样",
+  "note": "U12 只校正编译目标。未给出完整任务得分或根修结论。合成短输入 8/8 是实卡对照，合成长输入 8/8 仅生成二进制，均未复现原问题。",
+  "cause": "历史运行库在展开阶段拒绝收窄被外提的操作数，报错要求 splat 常量。",
+  "effect": "历史运行库的四个长序列输入没有产生可用候选。",
+  "fix": "保留匹配形状的两次独立求和绕行。需提取同一份失败 IR，在两套运行库逐阶段比较。",
+  "state": "需复核",
+  "source": [
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-history-1215/verified.json",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-official-1215/verified.json",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-raw-1215/verified.json",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-raw-u12-1215/verified.json",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-u12b-1215/verified.json",
+    "work/2026-12-15/issue-pr-summary/verification/ReviewArch/tree.json",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-history-1215/localdriver_tiles.json",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-official-1215/official_tiles.json",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-raw-1215/official_tiles.json",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-raw-u12-1215/u12_tiles.json",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-u12b-1215/u12_tiles.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-controls/base-pool/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-controls/PublishP72-pool/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-sign/base-plainpool/receipt.json",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-sign/PublishP72-plainpool/receipt.json"
+  ],
+  "receipts": {
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-history-1215/verified.json": "b9294e62f7de800d303d17aeb5c9090358613dc5e63aebf285a08dc6420d5d31",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-official-1215/verified.json": "396a4bbc667d923b36374ff546201d78456b2844874c83a37ab258de629d0738",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-raw-1215/verified.json": "0b2e3938699e8ef260eff0d1870c43a60329944279f1c96ce5b13d6462630905",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-raw-u12-1215/verified.json": "1a6d0162fa78247630578a210d39d6c51d7d9ee2a66f9f8ac04bfb6318e82fda",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-u12b-1215/verified.json": "c21c56be068c7246b178aa38b21d79288811d46edb3d8864e6f66bff9a855317",
+    "work/2026-12-15/issue-pr-summary/verification/ReviewArch/tree.json": "53db19ae21a95df4af1b30c77254cc68ee52be59fe10a65bcae6764daf070ee6",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-history-1215/localdriver_tiles.json": "daffe96aeaa8b3a64134bb7e89169cb21178486d0373527501e7ba1c6d0c0eef",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-official-1215/official_tiles.json": "2ac2520dde548ae99adc466728d074cd3ec694c25cca674e1fea20cf1b648234",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-raw-1215/official_tiles.json": "2e5c9bef1623ca1a2930c896057945f753267834e15cde4a99a06566116f5b37",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-raw-u12-1215/u12_tiles.json": "7a9ddcc4c955c3ebe127a180f705efeacb3b79ec271c0c43b442c83d2a19eff6",
+    "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-u12b-1215/u12_tiles.json": "023e9edaa86e8384483d814e1711cd26b2253f7b4dc4f03edd8329ac19816db8",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-controls/base-pool/receipt.json": "060c5091beb3264df3590d8322bc95dae73470373ad435790c23bfe3ca61da69",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-controls/PublishP72-pool/receipt.json": "1a37c3e79f7987a372f7cd2968a18692fc90e7aa840455f84b52e987b2d29e00",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-sign/base-plainpool/receipt.json": "b9ee603ae32bbe1234886120d723eb587b1605c93a67953c1f8648922ec8aab8",
+    "work/2026-12-15/issue-pr-summary/verification/runs/device-submit-sign/PublishP72-plainpool/receipt.json": "25d49bd9d5dd2bb4b9edcefa5b1fb5f633718d6a23c9432499d55ef2a96a2699"
+  },
+  "variants": {
+    "base": {
+      "tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "PublishP72": {
+      "tree": "d4315b110b8a58484e401e8140eeb8617a016623",
+      "lib": "68c140a423d7220be7d04d8fbce6ed6dd91661fcde5aa809caf899cfb09a0647",
+      "bitcode": "f3018e90d906eb21cef841e80e7289cb4dbe828a30d75ad56c0dc3fce4dcc049"
+    }
+  },
+  "patch_sha256": {},
+  "original_title": "KL3 长序列掩码池化的双归约在 UnrollControl 阶段拒绝切片",
+  "local_reference": {
+    "label": "仅修短序列的对照",
+    "path": "review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/guarded/localdriver_guard32.json"
+  }
+}

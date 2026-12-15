@@ -1,0 +1,235 @@
+{
+  "id": "M156",
+  "title": "转置后保留 47 列时连续拷贝读错",
+  "original_title": "P800 在 47 列转置切片上生成连续拷贝时静默读错元素",
+  "date": "2026-12-15",
+  "group": "本地 F06 与集成",
+  "component": "KL3 Inductor 非连续输入复制及 F06 捕获",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M129、M156 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M129",
+  "assessment": "新补",
+  "selected": "M156",
+  "issue": "drafts/M156/issue.md",
+  "pr_group": "M129",
+  "status": "已定位到未知行距的跨行读取，官方基线补丁实测通过，本地已有保护",
+  "fix": "行距不明时按各元素实际地址读取，保留可证明的连续路径。",
+  "observation": "原 40 组中 24 组错误，修正后错误为 0。三种精度共 120 组通过。",
+  "files": [
+    "python/triton/experimental/graph_fusion/_model.py",
+    "python/test/unit/runtime/test_graph_fusion_model.py",
+    "third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py",
+    "work/2026-12-12/f06-limit-audit/device12/M156-official-with-test.diff",
+    "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
+  ],
+  "related": [
+    "M155",
+    "F21"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "全部失败标识",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-142/variant-p64/pitch/tests.json"
+    },
+    {
+      "label": "P65 同一编译器联合验收",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-joint65.json"
+    },
+    {
+      "label": "固定算子源码与设备对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-m128-65.json"
+    },
+    {
+      "label": "P65 与 N63 的版本指纹",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p65n63.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 40,
+  "unavailable": [],
+  "pr": "drafts/M129/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　行距未知且读取包跨行时仍假设地址连续（LoadStoreOpToLLVM.cpp）。\n\n**后果**　转置切片复制成功，但元素来自错误位置。\n\n**处理**　行距不明时按各元素实际地址读取，保留可证明的连续路径。\n\n**验证**　原 40 组中 24 组错误，修正后错误为 0。三种精度共 120 组通过。\n\nM129、M156 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "[2,13,4,64] 末轴保留 47 列，交换轴 1、2，比较普通 clone、显式连续 clone、取负与乘法，并单独编译取负。",
+  "original_evidence": "官方直接地址与查表用例从 24/40 组错到 0/40 组错，FP32、FP16、BF16 共 120 组通过。25 项修复叠加 M156 后，18 个独立 Inductor 图、42 个内核和 40 个寻址对照全部通过。仅撤销工作区 M129 的未知行距分支，12 个无掩码错误恢复。",
+  "latest_notes": [
+    "2026-12-15 跨精度复测，组合回退，M156。官方 P64 的 M128 谓词搬运修订通过掩码专项和原始 345 项、追加 199 项回归，但同卡原 M156 测试回退到 48/120。72 项失败与 P61 的集合不同。以索引读取 47/47 为例，期望 94、95、96，实际 94、424、754。P64 错把本地单步幅也写入全局搬运。隔离此历史候选，禁止作为累计交付版本。",
+    "2026-12-15 跨精度复测，全局与本地步幅分别处理，M156。P800 KL3，官方 6380a8882 加本地 P65，库 449e65f3496a。P64 在 47/47 等读取场景错误地把 GM 步幅设为 1，原有 120 项重新失败 72 项。P65 清除这个错误假设，保留本地连续读取。同脚本、同卡、同库联合通过原有行距 120 项和 M128 的 42 项。"
+  ],
+  "source_refs": [
+    {
+      "label": "25 项累计修复与运行库指纹",
+      "path": "work/2026-12-12/f06-limit-audit/runtime-plus.json"
+    },
+    {
+      "label": "剩余 19 项 P800 复验",
+      "path": "work/2026-12-12/f06-limit-audit/device19/README.md"
+    },
+    {
+      "label": "关闭 F06 的原生 Inductor 对照",
+      "path": "work/2026-12-12/f06-limit-audit/device19/verify/plus_indep.json"
+    },
+    {
+      "label": "直接强制连续的反例",
+      "path": "work/2026-12-12/f06-limit-audit/device19/offset1/plus_offsets.json"
+    },
+    {
+      "label": "受控后端复测",
+      "path": "work/2026-12-12/f06-limit-audit/device19/final/plus_offsets.json"
+    },
+    {
+      "label": "F06 实际后端",
+      "path": "work/2026-12-12/f06-limit-audit/device19/releasecheck/plus_realtail.json"
+    },
+    {
+      "label": "八种宽度的生成代码",
+      "path": "work/2026-12-12/f06-limit-audit/device19/verify/plus_widths.json"
+    },
+    {
+      "label": "独立复现脚本",
+      "path": "work/2026-12-12/f06-limit-audit/device19/indep.py"
+    },
+    {
+      "label": "本轮实现与回归补丁",
+      "path": "work/2026-12-12/f06-limit-audit/device19/release/changes.diff"
+    },
+    {
+      "label": "剩余 12 项 P800 复验",
+      "path": "work/2026-12-12/f06-limit-audit/device12/README.md"
+    },
+    {
+      "label": "独立编译器补丁与回归",
+      "path": "work/2026-12-12/f06-limit-audit/device12/M156-official-with-test.diff"
+    },
+    {
+      "label": "原始地址对照",
+      "path": "work/2026-12-12/f06-limit-audit/device12/micro/plus_trace156.json"
+    },
+    {
+      "label": "三段分析组合",
+      "path": "work/2026-12-12/f06-limit-audit/device12/isolate/plus_split156.json"
+    },
+    {
+      "label": "只改分析的反例",
+      "path": "work/2026-12-12/f06-limit-audit/device12/edge/fixed_verify156.json"
+    },
+    {
+      "label": "原版跨行与查表",
+      "path": "work/2026-12-12/f06-limit-audit/device12/standalone/stock_verify156.json"
+    },
+    {
+      "label": "只加 M156",
+      "path": "work/2026-12-12/f06-limit-audit/device12/standalone/sole_verify156.json"
+    },
+    {
+      "label": "三种精度 120 组",
+      "path": "work/2026-12-12/f06-limit-audit/device12/standalone/sole_pytestpitch.json"
+    },
+    {
+      "label": "目标修正后修复前",
+      "path": "work/2026-12-12/f06-limit-audit/device12/resolved/stock_u12only.json"
+    },
+    {
+      "label": "目标修正后修复后",
+      "path": "work/2026-12-12/f06-limit-audit/device12/resolved/sole_u12only.json"
+    },
+    {
+      "label": "25 项修复加 M156",
+      "path": "work/2026-12-12/f06-limit-audit/device12/fullstack/complete_indep.json"
+    },
+    {
+      "label": "本地原有保护",
+      "path": "work/2026-12-12/f06-limit-audit/device12/abi12/legacy_verify156.json"
+    },
+    {
+      "label": "分支实测及构建哈希",
+      "path": "work/2026-12-12/f06-limit-audit/device12/evidence.json"
+    },
+    {
+      "label": "工作区修复前图对照",
+      "path": "work/2026-12-12/f06-limit-audit/device12/abi12/legacy_indep.json"
+    },
+    {
+      "label": "官方原库指纹",
+      "path": "work/2026-12-12/f06-limit-audit/device12/runtime-stock.json"
+    },
+    {
+      "label": "官方只加 M156 指纹",
+      "path": "work/2026-12-12/f06-limit-audit/device12/runtime-sole.json"
+    },
+    {
+      "label": "读取修复前后与专项哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-pitch62.json"
+    },
+    {
+      "label": "P61 增补 M156 和三种精度回归",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-to-p63.patch"
+    },
+    {
+      "label": "官方 6380a8882 累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p63.patch"
+    },
+    {
+      "label": "编译器与隔离包清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p63n63.json"
+    },
+    {
+      "label": "已撤回的 P64 组合反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/rejected-p64.json"
+    },
+    {
+      "label": "全部失败标识",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-142/variant-p64/pitch/tests.json"
+    },
+    {
+      "label": "P65 同一编译器联合验收",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-joint65.json"
+    },
+    {
+      "label": "固定算子源码与设备对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-m128-65.json"
+    },
+    {
+      "label": "P63 到 P65 读取修订和回归",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-to-p65.patch"
+    },
+    {
+      "label": "官方源码累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p65.patch"
+    },
+    {
+      "label": "P65 与 N63 的版本指纹",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p65n63.json"
+    },
+    {
+      "label": "本地源码 python/triton/experimental/graph_fusion/_model.py",
+      "path": "python/triton/experimental/graph_fusion/_model.py"
+    },
+    {
+      "label": "本地源码 python/test/unit/runtime/test_graph_fusion_model.py",
+      "path": "python/test/unit/runtime/test_graph_fusion_model.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py",
+      "path": "third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py"
+    },
+    {
+      "label": "本地源码 work/2026-12-12/f06-limit-audit/device12/M156-official-with-test.diff",
+      "path": "work/2026-12-12/f06-limit-audit/device12/M156-official-with-test.diff"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+      "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
+    }
+  ]
+}

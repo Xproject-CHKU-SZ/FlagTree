@@ -22,6 +22,8 @@ def _spec(value):
     if value.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64,
                            torch.bool, torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
         raise ValueError('Unsupported calibration boundary dtype')
+    if any(isinstance(dim, torch.SymInt) for dim in (*value.shape, *value.stride())):
+        raise ValueError('Symbolic shapes or strides cannot define a static calibration domain')
     return dict(shape=list(value.shape), stride=list(value.stride()), dtype=str(value.dtype),
                 device=str(value.device), requires_grad=False)
 
@@ -234,6 +236,13 @@ class ModelPruner:
             regions = []
             for gm in graphs:
                 rows, domain = extract_regions(gm)
+                # Timing uses the current CUDA-compatible P800 stream. Check all
+                # regions before spending calibration budget on any one of them.
+                for row in rows:
+                    identity = row['identity']
+                    devices = {s['device'] for s in identity['inputs'] + identity['outputs']}
+                    if len(devices) != 1 or torch.device(next(iter(devices))).type != 'cuda':
+                        raise ValueError('Cost probes need inputs and outputs on a single accelerator')
                 regions.extend(rows)
             if not regions:
                 family['state'] = 'empty_domain_kept'; return list(self.policies)

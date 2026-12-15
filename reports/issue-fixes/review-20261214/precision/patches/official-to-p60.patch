@@ -1,0 +1,607 @@
+diff --git a/third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt b/third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt
+--- a/third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt
++++ b/third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt
+@@ -16,6 +16,7 @@
+   ../VectorizabilityAnalysis.cpp
+ 
+   DEPENDS
++  TritonTableGen
+   # Dialect.h includes the XPU attribute-interface declarations.
+   TritonXPUAttrDefsIncGen
+   TritonXPUTableGen
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
+@@ -226,7 +226,189 @@
+   }
+ }
+ 
++// Match the point-sample form of a masked Welford combine. In particular,
++// do not change reductions merging arbitrary moments or non-unit weights.
++namespace {
++bool isFloatConstant(Value value, double expected) {
++  auto op = value.getDefiningOp<arith::ConstantOp>();
++  if (!op)
++    return false;
++  if (auto fp = dyn_cast<FloatAttr>(op.getValue()))
++    return fp.getValueAsDouble() == expected;
++  auto dense = dyn_cast<DenseFPElementsAttr>(op.getValue());
++  return dense && dense.isSplat() &&
++         dense.getSplatValue<APFloat>().convertToDouble() == expected;
++}
++bool isPointCombine(ReduceOp reduce) {
++  if (reduce.getNumOperands() != 3 || reduce.getAxis() != 1)
++    return false;
++  auto ty = dyn_cast<RankedTensorType>(reduce.getOperand(0).getType());
++  if (!ty || ty.getRank() != 2 || !ty.hasStaticShape() ||
++      ty.getDimSize(0) < 1 || ty.getDimSize(1) < 2 ||
++      ty.getDimSize(1) > (1 << 24) || !ty.getElementType().isF32() ||
++      ty.getEncoding() || reduce.getOperand(1).getType() != ty ||
++      reduce.getOperand(2).getType() != ty ||
++      !isFloatConstant(reduce.getOperand(1), 0))
++    return false;
++  auto x = reduce.getOperand(0).getDefiningOp<arith::SelectOp>();
++  auto w = reduce.getOperand(2).getDefiningOp<arith::SelectOp>();
++  if (!x || !w || x.getCondition() != w.getCondition() ||
++      !isFloatConstant(x.getFalseValue(), 0) ||
++      !isFloatConstant(w.getTrueValue(), 1) ||
++      !isFloatConstant(w.getFalseValue(), 0))
++    return false;
++  Block &block = reduce.getCombineOp().front();
++  if (block.getNumArguments() != 6 || block.getOperations().size() != 13)
++    return false;
++  auto it = block.begin();
++  auto next = [&](StringRef name, Value a, Value b) -> Value {
++    Operation *op = &*it++;
++    if (op->getName().getStringRef() != name || !a || !b ||
++        op->getOperand(0) != a || op->getOperand(1) != b)
++      return {};
++    return op->getResult(0);
++  };
++  auto args = block.getArguments();
++  Value d = next(arith::SubFOp::getOperationName(), args[3], args[0]);
++  Value n = next(arith::AddFOp::getOperationName(), args[2], args[5]);
++  auto cmp = dyn_cast<arith::CmpFOp>(&*it++);
++  if (!d || !n || !cmp || cmp.getPredicate() != arith::CmpFPredicate::OEQ ||
++      cmp.getLhs() != n || !isFloatConstant(cmp.getRhs(), 0))
++    return false;
++  Value r = next(arith::DivFOp::getOperationName(), args[5], n);
++  auto select = dyn_cast<arith::SelectOp>(&*it++);
++  if (!select || select.getCondition() != cmp.getResult() ||
++      !isFloatConstant(select.getTrueValue(), 0) || select.getFalseValue() != r)
++    return false;
++  auto mul = [&](Value a, Value b) {
++    return next(arith::MulFOp::getOperationName(), a, b);
++  };
++  auto add = [&](Value a, Value b) {
++    return next(arith::AddFOp::getOperationName(), a, b);
++  };
++  Value ratio = select.getResult();
++  Value mean = add(args[0], mul(d, ratio));
++  Value m2 = add(args[1], args[4]);
++  Value delta = mul(mul(mul(d, d), args[2]), ratio);
++  m2 = add(m2, delta);
++  auto ret = dyn_cast<ReduceReturnOp>(&*it);
++  return ret && mean && m2 && ret->getNumOperands() == 3 &&
++         ret->getOperand(0) == mean && ret->getOperand(1) == m2 &&
++         ret->getOperand(2) == n;
++}
++} // namespace
++
++// A zero in a masked lane is observable when a consumer changes its
++// layout or reads it under another predicate. Prove the whole use chain
++// before forwarding the centered value produced by the reduction.
++static bool onlyStoredUnder(Value value, Value mask) {
++  if (!value.hasOneUse())
++    return false;
++  Operation *user = *value.getUsers().begin();
++  if (auto st = dyn_cast<StoreOp>(user))
++    return st.getValue() == value && st.getMask() == mask;
++  if (!isa<arith::MulFOp, arith::AddFOp, arith::SubFOp, arith::DivFOp,
++           arith::TruncFOp, arith::ExtFOp>(user))
++    return false;
++  return onlyStoredUnder(user->getResult(0), mask);
++}
++
++// SDNN only implements scalar reductions. Keep the mask at both reductions,
++// clamp only the empty divisor and return its true (zero) count to consumers.
++static void lowerRowMoments(ModuleOp module) {
++  SmallVector<ReduceOp> work;
++  module.walk([&](ReduceOp op) {
++    if (isPointCombine(op))
++      work.push_back(op);
++  });
++  for (ReduceOp op : work) {
++    OpBuilder b(op);
++    auto loc = op.getLoc();
++    auto sum = [&](Value x) -> Value {
++      auto reduce = ReduceOp::create(b, loc, ValueRange{x}, 1);
++      OpBuilder::InsertionGuard guard(b);
++      auto *block = b.createBlock(&reduce.getCombineOp(), {},
++                                  {b.getF32Type(), b.getF32Type()}, {loc, loc});
++      auto added = arith::AddFOp::create(b, loc, block->getArgument(0),
++                                         block->getArgument(1));
++      ReduceReturnOp::create(b, loc, ValueRange{added.getResult()});
++      return reduce->getResult(0);
++    };
++    auto row = [&](Value v) -> Value {
++      return ExpandDimsOp::create(b, loc, v, 1);
++    };
++    Value x = op.getOperand(0);
++    auto ty = cast<RankedTensorType>(x.getType());
++    // Scale by a power of two before the first sum. The naive unscaled
++    // mean overflows even on rows of identical finite high-exponent values.
++    double scale = 1;
++    for (int64_t n = 1; n < ty.getDimSize(1); n *= 2)
++      scale *= 0.5;
++    auto splat = [&](RankedTensorType t, double value) -> Value {
++      return arith::ConstantOp::create(
++          b, loc, DenseElementsAttr::get(t, b.getF32FloatAttr(value)));
++    };
++    Value total = sum(arith::MulFOp::create(b, loc, x, splat(ty, scale)));
++    // A mask used only by a column reduction can be selected in the
++    // transposed layout while its row/column limits are still logical.
++    // Keep it in the same elementwise path as the samples before reducing.
++    // All entries are zero or one. A power of two is exact through the
++    // entire sum (the bound above limits it to 2^24 unit samples).
++    Value weights =
++        arith::MulFOp::create(b, loc, op.getOperand(2), splat(ty, scale));
++    auto rowType = cast<RankedTensorType>(total.getType());
++    Value count =
++        arith::MulFOp::create(b, loc, sum(weights), splat(rowType, 1. / scale));
++    Value denom = arith::MaxNumFOp::create(b, loc, count, splat(rowType, 1));
++    Value scaled = arith::MulFOp::create(b, loc, denom, splat(rowType, scale));
++    Value initial = arith::DivFOp::create(b, loc, total, scaled);
++    auto values = x.getDefiningOp<arith::SelectOp>();
++    Value mask = values.getCondition();
++    auto broadcast = [&](Value v) -> Value {
++      return BroadcastOp::create(b, loc, ty, row(v));
++    };
++    auto sub = [&](Value tensor, Value offset) -> Value {
++      Value delta = arith::SubFOp::create(b, loc, tensor, broadcast(offset));
++      return arith::SelectOp::create(b, loc, mask, delta, op.getOperand(1));
++    };
++    Value shifted = sub(x, initial);
++    Value correction = arith::DivFOp::create(b, loc, sum(shifted), denom);
++    Value d = sub(shifted, correction);
++    Value m2 = sum(arith::MulFOp::create(b, loc, d, d));
++    // Reuse a compensated deviation only for the identical sample under
++    // the same mask. Unmasked consumers must retain their original lanes.
++    SmallVector<arith::SubFOp> users;
++    for (auto expand : op->getResult(0).getUsers())
++      if (isa<ExpandDimsOp>(expand))
++        for (auto bc : expand->getResult(0).getUsers())
++          if (isa<BroadcastOp>(bc) && bc->getResult(0).getType() == ty)
++            for (auto consumer : bc->getResult(0).getUsers())
++              if (auto s = dyn_cast<arith::SubFOp>(consumer))
++                if (s.getRhs() == bc->getResult(0) &&
++                    (s.getLhs() == x || s.getLhs() == values.getTrueValue()) &&
++                    cast<ExpandDimsOp>(expand).getAxis() == 1)
++                  users.push_back(s);
++    for (auto s : users) {
++      // Keep the output subtraction independent of the masked sum.
++      // SDNN may otherwise update that source in place before reducing.
++      Value source = s.getLhs();
++      if (source == x && onlyStoredUnder(s.getResult(), mask))
++        source = values.getTrueValue();
++      Value shifted =
++          arith::SubFOp::create(b, loc, source, broadcast(initial));
++      Value delta =
++          arith::SubFOp::create(b, loc, shifted, broadcast(correction));
++      s.getResult().replaceAllUsesWith(delta);
++      s.erase();
++    }
++    Value mean = arith::AddFOp::create(b, loc, initial, correction);
++    op->replaceAllUsesWith(ValueRange{mean, m2, count});
++    op.erase();
++  }
++}
++
+ void roundKL3SDNNToBF16(ModuleOp module) {
++  lowerRowMoments(module);
+   normalizeRowRsqrt(module);
+   canonicalizeRowGuards(module);
+   normalizeSharedBF16(module);
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp
+@@ -131,12 +131,196 @@
+ // is still explicit. Never use a feedback, cached or initially seeded token
+ // to prove a forward dependence. The graph is confined to one basic block;
+ // each edge is either core order or a unique post followed by its wait.
++// KL3 SDNN DMA accepts 32-bit storage but has no i64 element encoding.
++// Change the storage unit of both endpoints together after scheduling, so
++// byte addresses, allocation sizes, event edges and logical arithmetic stay
++// intact. Little-core scalar arithmetic still consumes full 64-bit values.
++bool i64Storage(Type t) {
++  auto m = dyn_cast<BaseMemRefType>(t);
++  return m && m.getElementType().isInteger(64);
++}
++
++LogicalResult lowerWideStorage(ModuleOp module) {
++  SmallVector<Value> memrefs;
++  SmallVector<Operation *> affected;
++  bool needed = false;
++  module.walk([&](Operation *op) {
++    if (!named(op, "sdnn.dma"))
++      return;
++    for (auto v : op->getOperands())
++      needed |= i64Storage(v.getType());
++  });
++  if (!needed)
++    return success();
++  module.walk([&](Operation *op) {
++    for (Region &r : op->getRegions())
++      for (Block &block : r)
++        for (Value arg : block.getArguments())
++          if (i64Storage(arg.getType()))
++            memrefs.push_back(arg);
++    for (Value v : op->getResults())
++      if (i64Storage(v.getType()))
++        memrefs.push_back(v);
++    if (llvm::any_of(op->getOperandTypes(), i64Storage))
++      affected.push_back(op);
++  });
++  // A converting transfer or a reshaped view cannot simply double its
++  // logical length. Keep it out of the raw-word path.
++  for (Operation *op : affected) {
++    if (named(op, "sdnn.dma") &&
++        (op->getNumOperands() < 2 || !i64Storage(op->getOperand(0).getType()) ||
++         !i64Storage(op->getOperand(1).getType())))
++      return op->emitError(
++          "cannot reinterpret a converting i64 DMA as a bit copy");
++    if (isa<memref::AtomicRMWOp, memref::GenericAtomicRMWOp>(op))
++      return op->emitError("cannot split atomic i64 storage");
++  }
++
++  OpBuilder b(module.getContext());
++  bool overflow = false;
++  auto words = [&](int64_t n) {
++    if (ShapedType::isDynamic(n))
++      return n;
++    if (n > INT64_MAX / 2 || n <= INT64_MIN / 2) {
++      overflow = true;
++      return n;
++    }
++    return 2 * n;
++  };
++  for (Value v : memrefs) {
++    auto t = cast<BaseMemRefType>(v.getType());
++    if (auto u = dyn_cast<UnrankedMemRefType>(t)) {
++      if (!isa<BlockArgument>(v))
++        return emitError(v.getLoc(), "expected unranked i64 kernel argument");
++      v.setType(UnrankedMemRefType::get(b.getI32Type(), u.getMemorySpace()));
++      continue;
++    }
++    auto m = cast<MemRefType>(t);
++    SmallVector<int64_t> strides;
++    int64_t offset;
++    if (m.getRank() == 0 || failed(m.getStridesAndOffset(strides, offset)) ||
++        strides.back() != 1)
++      return emitError(
++          v.getLoc(),
++          "expected contiguous innermost dimension for KL3 i64 DMA");
++    auto layout = m.getLayout();
++    SmallVector<int64_t> shape(m.getShape());
++    shape.back() = words(shape.back());
++    if (!layout.isIdentity()) {
++      for (int64_t &stride : llvm::drop_end(strides))
++        stride = words(stride);
++      layout = StridedLayoutAttr::get(b.getContext(), words(offset), strides);
++    }
++    v.setType(
++        MemRefType::get(shape, b.getI32Type(), layout, m.getMemorySpace()));
++  }
++  module.walk([&](func::FuncOp f) {
++    if (!f.isExternal())
++      f.setType(
++          b.getFunctionType(f.front().getArgumentTypes(), f.getResultTypes()));
++  });
++  for (Operation *op : affected) {
++    b.setInsertionPoint(op);
++    Location loc = op->getLoc();
++    auto twice = [&](Value v) -> Value {
++      return arith::AddIOp::create(b, loc, v, v);
++    };
++    auto scale = [&](ArrayRef<int64_t> fixed, auto range,
++                     bool strides = false) {
++      SmallVector<int64_t> vals(fixed);
++      OperandRange original = range;
++      SmallVector<Value> vars(original);
++      unsigned i = 0;
++      for (auto [n, v] : llvm::enumerate(vals)) {
++        bool selected = (n + 1 == vals.size()) != strides;
++        if (ShapedType::isDynamic(v)) {
++          if (selected)
++            vars[i] = twice(vars[i]);
++          ++i;
++        } else if (selected)
++          v = words(v);
++      }
++      if (!vars.empty())
++        range.assign(vars);
++      return vals;
++    };
++    auto changeView = [&](auto view) {
++      view.setStaticOffsets(
++          scale(view.getStaticOffsets(), view.getOffsetsMutable()));
++      view.setStaticSizes(scale(view.getStaticSizes(), view.getSizesMutable()));
++    };
++    if (auto view = dyn_cast<memref::ReinterpretCastOp>(op)) {
++      changeView(view);
++      view.setStaticStrides(
++          scale(view.getStaticStrides(), view.getStridesMutable(), true));
++      continue;
++    }
++    if (auto view = dyn_cast<memref::SubViewOp>(op)) {
++      if (view.getSourceType().getRank() != view.getType().getRank())
++        return op->emitError("rank-reducing i64 DMA view");
++      changeView(view);
++      continue;
++    }
++    if (named(op, "sdnn.dma") || named(op, "sdnn.core_specialize") ||
++        isa<memref::DeallocOp>(op))
++      continue;
++    if (named(op, "linalg.fill")) {
++      auto c = op->getOperand(0).getDefiningOp<arith::ConstantOp>();
++      if (!c || !isa<IntegerAttr>(c.getValue()))
++        return op->emitError("expected a constant for i64 DMA padding");
++      auto bits = cast<IntegerAttr>(c.getValue()).getValue();
++      if (bits.getBitWidth() != 64 || bits.trunc(32) != bits.lshr(32).trunc(32))
++        return op->emitError(
++            "i64 DMA padding needs matching upper and lower words");
++      op->setOperand(0, arith::ConstantIntOp::create(
++                            b, loc, bits.trunc(32).getSExtValue(), 32));
++      for (Value arg : op->getRegion(0).front().getArguments())
++        arg.setType(b.getI32Type());
++      continue;
++    }
++    if (!isa<memref::LoadOp, memref::StoreOp>(op))
++      return op->emitError("unsupported KL3 i64 DMA use");
++    auto load = dyn_cast<memref::LoadOp>(op);
++    auto store = dyn_cast<memref::StoreOp>(op);
++    SmallVector<Value> indices(load ? load.getIndices() : store.getIndices());
++    Value idx = twice(indices.back());
++    Value next = arith::AddIOp::create(
++        b, loc, idx, arith::ConstantIndexOp::create(b, loc, 1));
++    Value shift = arith::ConstantIntOp::create(b, loc, 32, 64);
++    if (load) {
++      auto read = [&](Value i) -> Value {
++        indices.back() = i;
++        auto val = memref::LoadOp::create(b, loc, load.getMemRef(), indices);
++        return arith::ExtUIOp::create(b, loc, b.getI64Type(), val);
++      };
++      Value lo = read(idx),
++            hi = arith::ShLIOp::create(b, loc, read(next), shift);
++      load.getResult().replaceAllUsesWith(arith::OrIOp::create(b, loc, lo, hi));
++    } else {
++      auto write = [&](Value i, Value val) {
++        auto word = arith::TruncIOp::create(b, loc, b.getI32Type(), val);
++        indices.back() = i;
++        memref::StoreOp::create(b, loc, word, store.getMemRef(), indices);
++      };
++      auto v = store.getValue();
++      write(idx, v);
++      write(next, arith::ShRUIOp::create(b, loc, v, shift));
++    }
++    op->erase();
++  }
++  if (overflow)
++    return module.emitError("i64 DMA layout exceeds index range");
++  return verify(module);
++}
++
+ struct SDNNEventOrder
+     : PassWrapper<SDNNEventOrder, OperationPass<ModuleOp>> {
+   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SDNNEventOrder)
+   StringRef getArgument() const final { return "tritonxpu-sdnn-event-order"; }
+ 
+   void runOnOperation() final {
++    if (failed(lowerWideStorage(getOperation())))
++      return signalPassFailure();
+     struct Pair {
+       Operation *post = nullptr;
+       Operation *wait = nullptr;
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_int_dma.py b/third_party/xpu/python/test/unit/language/test_sdnn_int_dma.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_int_dma.py
+@@ -0,0 +1,112 @@
++"""Exercise KL3 integer DMA without using floating-point data as a reference."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++from triton.runtime import driver
++
++
++@pytest.fixture(autouse=True)
++def _kl3():
++    from triton.compiler.compiler import make_backend
++    active = driver.active
++    target = getattr(active, "get_current_target_inside", active.get_current_target)()
++    if target.arch != 3 or make_backend(target).binary_ext != "xpubin":
++        pytest.skip("requires KL3")
++
++
++@triton.jit
++def _integer_io(a, b, y, n, BLOCK: tl.constexpr, MASK: tl.constexpr, DO_ADD: tl.constexpr):
++    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    if MASK:
++        x = tl.load(a + i, i < n, 0)
++        if DO_ADD:
++            x = x + tl.load(b + i, i < n, 0)
++        tl.store(y + i, x, i < n)
++    else:
++        x = tl.load(a + i)
++        if DO_ADD:
++            x = x + tl.load(b + i)
++        tl.store(y + i, x)
++
++
++@pytest.mark.parametrize("dtype", [torch.int32, torch.int16, torch.int8, torch.uint8, torch.int64])
++@pytest.mark.parametrize("block", [128, 256, 1024])
++@pytest.mark.parametrize("add", [False, True])
++@pytest.mark.parametrize("masked", [False, True])
++def test_integer_dma(dtype, block, add, masked):
++    # Keep sums inside the type, and exercise values beyond exact float storage.
++    high = torch.iinfo(dtype).max - 11
++    low = torch.iinfo(dtype).min
++    values = torch.tensor([low, high, 0, 1, high - 2, low + 3, 51, 13], dtype=dtype)
++    for j, tail in enumerate([0, 1, block - 1] if masked else [0]):
++        n = 2 * block - tail
++        x = values.roll(j).repeat(block // 4)
++        z = (torch.arange(x.numel()) % 9).to(dtype)
++        expect = torch.full((2 * block + 16,), 22, dtype=dtype)
++        y = expect.cuda()
++        expect[:n] = (x + z if add else x)[:n]
++        a, b = x.cuda(), z.cuda()
++        k = _integer_io[(2,)](a, b, y, n, block, masked, add, is_sdnn=True)
++        assert k.metadata.is_sdnn
++        assert torch.equal(y.cpu(), expect)
++
++
++@triton.jit
++def _integer_rows(a, b, y, n, BLOCK: tl.constexpr, MASK: tl.constexpr, DO_ADD: tl.constexpr):
++    i = tl.program_id(0) * 4 + tl.arange(0, 4)
++    j = tl.arange(0, BLOCK)
++    idx = i[:, None] * n + j[None, :]
++    if MASK:
++        x = tl.load(a + idx, j[None, :] < n, 0)
++        if DO_ADD:
++            x = x + tl.load(b + idx, j[None, :] < n, 0)
++        tl.store(y + idx, x, j[None, :] < n)
++    else:
++        x = tl.load(a + idx)
++        if DO_ADD:
++            x = x + tl.load(b + idx)
++        tl.store(y + idx, x)
++
++
++@pytest.mark.parametrize("block", [64, 128, 256])
++@pytest.mark.parametrize("add", [False, True])
++@pytest.mark.parametrize("masked", [False, True])
++def test_integer_row_dma(block, add, masked):
++    # A carry, a borrow, and values on either side of the float mantissa.
++    values = torch.tensor([2**32 - 1, -(2**32), 2**60 + 5, -(2**61) + 3,
++                           2**55 - 1, -1, 2**31, 0], dtype=torch.int64)
++    for n in ([block, block - 1, block // 2 + 1] if masked else [block]):
++        x = values.repeat(block)
++        z = torch.tensor([3, -1, -5, 6, 9, 2, 1, -2], dtype=torch.int64).repeat(block)
++        ref = torch.full((8 * block + 16,), 21, dtype=torch.int64)
++        y = ref.cuda()
++        ref[:8 * n] = (x + z if add else x)[:8 * n]
++        a, b = x.cuda(), z.cuda()
++        k = _integer_rows[(2,)](a, b, y, n, block, masked, add, is_sdnn=True)
++        assert k.metadata.is_sdnn
++        assert torch.equal(y.cpu(), ref)
++
++
++@triton.jit
++def _mixed_integer(a, b, out, n, BLOCK: tl.constexpr):
++    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    x = tl.load(a + i, i < n, other=-1)
++    z = tl.load(b + i, i < n, other=0)
++    tl.store(out + i, x + z.to(tl.int64), i < n)
++
++
++@pytest.mark.parametrize("offset", [0, 1, 3])
++@pytest.mark.parametrize("dtype", [torch.int8, torch.int16, torch.int32, torch.int64])
++def test_mixed_integer_dma(dtype, offset):
++    for n in [255, 256, 413]:
++        i = torch.arange(n + 8)
++        x = (i * 13 + 2**43) * (1 - 2 * (i % 2))
++        z = (i % 17 - 9).to(dtype)
++        ref = torch.full_like(x, -111)
++        a, b, y = x.cuda(), z.cuda(), ref.cuda()
++        end = offset + n
++        ref[offset:end] = x[offset:end] + z[offset:end]
++        k = _mixed_integer[(2,)](a[offset:], b[offset:], y[offset:], n, 256, is_sdnn=True)
++        assert k.metadata.is_sdnn
++        assert torch.equal(y.cpu(), ref)
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py b/third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py
+@@ -0,0 +1,81 @@
++"""Check the three outputs of a masked, unit-weight Welford reduction on KL3."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++from triton._C import libtriton
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(),
++                                reason="requires a visible XPU")
++
++
++@triton.jit
++def _merge(a, m2a, n, b, m2b, k):
++    delta = b - a
++    count = n + k
++    ratio = tl.where(count == 0., 0., k / count)
++    return a + delta * ratio, m2a + m2b + delta * delta * n * ratio, count
++
++
++@triton.jit
++def _row_moments(xp, yp, zp, cp, M: tl.constexpr, N: tl.constexpr, B: tl.constexpr, R: tl.constexpr,
++                 NORMALIZE: tl.constexpr):
++    row = tl.program_id(0) * R + tl.arange(0, R)
++    col = tl.arange(0, B)
++    mask = (row[:, None] < M) & (col[None, :] < N)
++    idx = row[:, None] * B + col[None, :]
++    x = tl.load(xp + idx, mask, other=0.).to(tl.float32)
++    values = tl.where(mask, x, 0.)
++    weights = tl.where(mask, 1., 0.)
++    var0 = tl.full((R, B), 0., tl.float32)
++    mean, m2, count = tl.reduce((values, var0, weights), 1, _merge)
++    if NORMALIZE != 0:
++        if NORMALIZE == 2:
++            d = values - mean[:, None]
++        else:
++            d = x - mean[:, None]
++        tl.store(yp + idx, d * tl.rsqrt(m2[:, None] / count[:, None] + 0.001), mask)
++    else:
++        tl.store(yp + row, mean)
++        tl.store(zp + row, m2)
++        tl.store(cp + row, count)
++
++
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("height,width,rows,block", [(3, 255, 1, 256), (17, 205, 8, 256), (13, 256, 8, 256),
++                                                     (9, 257, 4, 512), (29, 511, 16, 512),
++                                                     (5, 2048, 1, 2048)])
++@pytest.mark.parametrize("normalize", [0, 1, 2])
++def test_sdnn_masked_unit_moments(dtype, height, width, rows, block, normalize):
++    grid = triton.cdiv(height, rows) + 1
++    capacity = grid * rows
++    g = torch.Generator().manual_seed(517)
++    for bias in (0, 128):
++        x = (torch.randn((capacity, block), generator=g) + bias).to(dtype)
++        ref = x[:height, :width].double()
++        args = [x.cuda()]
++        buffers = [torch.full((capacity * block + 128,), -997., dtype=torch.float32, device="cuda")
++                   for _ in range(3)]
++        _row_moments[(grid,)](*args, *buffers, height, width, block, rows, normalize,
++                               is_sdnn=True, num_warps=8, num_stages=1)
++        mean = ref.mean(dim=1, keepdim=True)
++        centered = ref - mean
++        m2 = centered.square().sum(dim=1)
++        y, z, count = (t.cpu() for t in buffers)
++        if normalize:
++            out = y[:capacity * block].view(capacity, block)
++            assert (out[height:] == -997.).all() and (out[:height, width:] == -997.).all()
++            assert (y[capacity * block:] == -997.).all()
++            expected = centered * torch.rsqrt(m2[:, None] / width + 0.001)
++            values = args[0][:height, :width].contiguous().float()
++            delta = values - values.mean(1, keepdim=True)
++            eager = delta * torch.rsqrt(delta.square().mean(1, keepdim=True) + 0.001)
++            torch.testing.assert_close(out[:height, :width].double(), expected, rtol=3e-4, atol=3e-4)
++            torch.testing.assert_close(out[:height, :width], eager.cpu(), rtol=3e-4, atol=3e-4)
++        else:
++            torch.testing.assert_close(y[:height].double(), mean.flatten(), rtol=3e-4, atol=3e-4)
++            torch.testing.assert_close(z[:height].double(), m2, rtol=3e-4, atol=3e-4)
++            assert count[:height].tolist() == [width] * height
++            for t in (y, z, count):
++                assert (t[height:capacity] == 0).all()
++                assert (t[capacity:] == -997.).all()

@@ -1,0 +1,23 @@
+# [XPU] 缓冲预算重试复用已降层模块
+
+**错误定位**　`compiler.py`　文件入口重试时复用上次已改写的模块，折半预算还可能越过下限。
+
+**影响**　合法的较小预算也会编译失败。
+
+**修复建议**　重试时从原始文本重新解析，预算最低保留 16。
+
+**对照结果**　缓冲预算、重试与下限检查 1/8 → 8/8。
+
+FlagTree `c4133920e` · 2026-12-15 · KL3 测试机 · 不发射设备内核
+
+<details>
+<summary>复现步骤</summary>
+
+解压 `M168-repro.zip`，在解压目录执行。各版本使用独立缓存。
+
+```bash
+export TRITON_CACHE_DIR="$(mktemp -d)"
+python3 -m pytest -q test_xpu_ir_retry.py
+```
+
+</details>

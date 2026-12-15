@@ -1,0 +1,1735 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="6" skipped="0" tests="12" time="1.434" timestamp="2026-12-15T20:35:37.167346" hostname="f-Pulse-17-B13VGK"><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[select-128-fp16]" time="0.402" /><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[select-128-bf16]" time="0.152" /><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[select-256-fp16]" time="0.141" /><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[select-256-bf16]" time="0.143" /><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[select-512-fp16]" time="0.152" /><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[select-512-bf16]" time="0.151" /><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[store-128-fp16]" time="0.011"><failure message="RuntimeError: PassManager::run failed: loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:87:15): 'tt.store' op failed to verify that mask type matches ptr type&#10;loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:80:0): Failures have been detected while processing an MLIR pass pipeline&#10;  note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`">kind = 'fp16', width = 128, mode = 2
+
+    @pytest.mark.parametrize('kind', ['fp16','bf16'])
+    @pytest.mark.parametrize('width',[128,256,512])
+    @pytest.mark.parametrize('mode',[0,2],ids=['select','store'])
+    def test_binary(kind,width,mode):
+        fn = explicit if mode else local_tile
+        args = {'desc': f'tensordesc&lt;{kind}[8,{width}]&gt;', 'out':'*fp32'}
+        src = ASTSource(fn, args, constexprs=dict(N=width-5,B=width,R=8,MODE=mode),
+                        attrs={(1,):[('tt.divisibility',16)]})
+&gt;       result = triton.compile(src, target=GPUTarget('cuda',3,1),
+                                options=dict(num_stages=1,num_warps=4,is_sdnn=False))
+
+test_local_store.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../site/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+../../site/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+../../site/triton/backends/xpu/compiler.py:975: in &lt;lambda&gt;
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+mod = &lt;triton._C.libtriton.ir.module object at 0x71bfe179a5c0&gt;
+metadata = {'allow_fp8e4b15': False, 'allow_fp8e4nv': True, 'allowed_dot_input_precisions': ('ieee', 'tf32'), 'arch': 3, ...}
+opt = XPUOptions(arch=3, grid=(1, 1, 1), debug=False, instrumentation_mode='', sanitize_overflow=True, cluster_num=12, core_...range=':0', num_warps=4, num_ctas=-1, num_stages=1, use_int4_w4a8=False, load_tile_size=131072, fold_equal_to_one=True)
+
+    @staticmethod
+    def make_ttxir(mod, metadata, opt):
+        metadata["xpu_arch"] = opt.arch
+        metadata["is_tle"] = XPUBackend.is_tle_kernel(mod)
+        from triton.runtime._distributed import DistributedRtContext
+        metadata["flagcx_implicit_args"] = bool(DistributedRtContext().is_lite_mode and metadata["is_tle"])
+        metadata["is_sdnn"] = opt.is_sdnn or xpu.is_sdnn_kernel(mod)
+        # tensor_args drives the launch-time scaled-buffer quantization (findmax +
+        # cast_te) in device/xpu3/launch.cpp, which replaces the input pointer with
+        # a fresh quantized buffer and APPENDS a scale param. That is only correct
+        # when the kernel was actually compiled to consume those scale params, i.e.
+        # when TritonConvertTypePass ran in TO_F16 (XMLIR_MATMUL_FAST_MODE=1) or
+        # w4a8 mode and appended the matching max_a_ptr/max_b_ptr arguments (see
+        # ConvertType.cpp convertBF16ToF16/convertI8ToI4). For the default TO_F32
+        # path (plain bf16 dot) no scale param is added, so a non-empty tensor_args
+        # makes launch.cpp append a spurious scale param, shifting gridX/Y/Z and
+        # handing the kernel a wild quantized buffer base -&gt; illegal memory access.
+        # Gate on the same condition that selects the quantizing mode.
+        _needs_scale_args = metadata["use_int4_w4a8"] or int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0)) == 1
+        metadata["tensor_args"] = xpu.get_tensor_args(mod, []) if (metadata["is_sdnn"] is True
+                                                                   and _needs_scale_args) else []
+        metadata["shared"] = (-1)  # TODO: invalid value, just to keep CompiledKernel _init_handles() success
+    
+        max_buffer_size = metadata["buffer_size_limit"]
+        tle_smem_vec = not metadata["isCloseTLESmemVec"]
+        tle_vec = not metadata["isCloseTLEVec"]
+        elem_bytes = int(os.environ.get("TRITONXPU_ELEMBYTES", 0))
+        groups_per_cluster = metadata["groups_per_cluster"]
+        unroll_num = metadata["unroll_num"]
+        vrf_budget = metadata.get("vrf_budget", 24)
+        XPUBackend.buffer_len = xpu.get_buffer_len(mod, max_buffer_size, elem_bytes)
+        # print(f"XPUBackend.buffer_len = {XPUBackend.buffer_len}")
+        core_num = metadata["core_num"]
+        # F/O Prefix For Function/Optimization Macro
+        is_use_mask_zero = metadata["is_use_mask_zero"]
+        if is_use_mask_zero:
+            warnings.warn(
+                'XRE Version Must Be More than 5.0.21.37 (After 2025.07.22). And echo 1 &gt; /proc/kunlun/dev4/dma_excp_mask',
+                UserWarning)
+        TTXPU_F_INTERLEAVE = 0 if metadata["grid"] != (12, 1, 1) else int(os.environ.get("TRITONXPU_INTERLEAVE", 1))
+        TTXPU_F_OHTER_VALUE_SIM = int(os.environ.get("TRITONXPU_OTHER_SIM", 0))
+        TTXPU_F_DTYPE_CONVERT = 0 if metadata["isCloseDtypeConvert"] else int(
+            os.environ.get("TRITONXPU_DTYPE_CONVERT", 1))
+        TTXPU_O_ATOMIC_SIM = 0 if metadata["isCLOSE_TTXPU_O_ATOMIC_SIM"] else int(
+            os.environ.get("TRITONXPU_ATOMIC_SIM", 1))
+        TTXPU_O_CLOSE_OPT = int(os.environ.get("TRITONXPU_CLOSE_OPTIMIZE", 0))
+        TTXPU_D_OFFSET_STATE = int(os.environ.get("TRITONXPU_DUMP_OFFSET_STATE", 0))
+        TTSDNN_F_MATMUL_FAST_MODE = int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0))
+        TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
+        TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
+    
+        if opt.isClusterOneCoreActOnly and TTXPU_F_OHTER_VALUE_SIM:
+            assert 0, "isClusterOneCoreActOnly and TRITONXPU_OTHER_SIM can't act simultaneously"
+    
+        pm = ir.pass_manager(mod.context)
+        pm.enable_debug()
+        passes.ttir.add_loop_aware_cse(pm)
+        if metadata["is_tle"]:
+            if metadata["flagcx_implicit_args"]:
+                xpu.passes.ttxpuir.add_params_for_distribution(pm)
+            # TLE path: independent IR pipeline, skip all normcopy optimization passes.
+            # TritonToTritonXPU adds ClusterLayout encoding needed for type conversion.
+            # TLE-specific ops (tle_copy_g2l/l2g, tle_local_ptr) + triton.load/store
+            # will be lowered directly in TritonXPUToLLVM.
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num,
+                                                                    isTLE=True)
+            if not metadata["isCloseCoreTiling"]:
+                # Core-tile a 2D row-reduce (axis=1) across the core grid. Runs
+                # before tle_legalize (reduce is still tt.reduce). RowTiled when
+                # M % core_num == 0 (whole rows per core, local reduce); LargeN
+                # when 2 &lt;= M | core_num (row split across cores, cross-core
+                # reduce). Safe no-op otherwise.
+                xpu.passes.ttxpuir.add_tritonxpu_tle_core_tiling_pass(pm, 0, XPUBackend.buffer_len,
+                                                                      core_num)  # dumpFlag=0
+            # Software-pipeline the GM-&gt;LM/SM fills. Must run BEFORE tle_legalize,
+            # which rewrites the loop body the rotation is built from. The budget
+            # checks inside run even when the rewrite is disabled, so this call is
+            # unconditional; only the rewrite is gated on TRITONXPU_TLE_PIPELINE.
+            # The LM budget is the stricter of the XTDK stack-size limit (which
+            # TRITON_TUNE_BUFFER_LM_SIZE moves, default 8000) and the 8KB physical
+            # LM, since exceeding either one fails the build. num_stages stays 1
+            # (= off) at module level: a loop opts in with tl.range(num_stages=2),
+            # which lands as tt.num_stages on the scf.for.
+            lm_bytes_limit = min(int(os.environ.get("TRITON_TUNE_BUFFER_LM_SIZE", 8000)), 8192)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_pipeline_pass(pm, bool(int(os.environ.get("TRITONXPU_TLE_PIPELINE",
+                                                                                           0))), 1, 1, lm_bytes_limit)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_legalize_pass(pm)  # dumpFlag=0
+            # Assign static SM byte offsets to cluster-shared (scope=smem) TLE
+            # buffers before the LLVM lowering reads xpu.sm_offset in the
+            # alloc / copy_g2l / local_ptr SM branches. No-op when there are no
+            # smem buffers. Must run after tle_legalize (the smem local_alloc
+            # ops still exist) and before make_llir.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_sm_alloc_pass(pm)
+            # Promote bf16 compute to f32 and leave the bf16 &lt;-&gt; f32 conversion on
+            # the LM boundary, where XPUTLETriton{Load,Store}OpConversion fuses it
+            # (XPU3 has no bf16 ALU and no bf16 convert instruction). Must run
+            # before normalize/vectorize so the chain is already f32 by then.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_dtype_convert_pass(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                # Pre-vectorization normalization, split out of vectorize's own
+                # prologue (step 1.5). Must stay immediately before it.
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                # Peak live-vector pressure is only defined after vectorization.
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+            if not metadata["isCloseUnrollControl"] and metadata["tle_relieve_pressure"]:
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                # LoopGrid: wraps kernel body in a cluster loop and appends gridX/Y/Z
+                # arguments that xpuLaunchKernel passes at the end of kernel_params.
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_insert_device_init_pass(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_symbol_dce(pm)
+        elif metadata["is_sdnn"]:
+            xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
+            if metadata["use_int4_w4a8"] == True:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
+            else:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, TTSDNN_F_MATMUL_FAST_MODE)
+            xpu.passes.ttsdnnir.add_convert_triton_to_tritonsdnn_pass(pm, opt.arch, opt.load_tile_size)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_linalg_to_tritonsdnn_pass(pm, opt.arch)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_legalize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_merge_extern_ew_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_resolve_layout_conflict_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_ds_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_mma_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_ew_pass(pm)
+            # Last combine-before, so it also materializes the sdnn.broadcast
+            # ops the fold patterns left behind into ds{batch} (+ rs{format});
+            # the earlier run must leave them alone for
+            # resolve-layout-conflict.
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch, lower_broadcast=True)
+            # Wrap orphan linalg.generic into sdnn.core_specialize AFTER the
+            # combine-before fusion, so elementwise generics are first fused into a
+            # minimal number of ops (avoids fragmenting into many tiny
+            # core_specialize regions). Must run before bufferize (which lowers the
+            # wrapped linalg to loops).
+            # FlagTree: the prebuilt v0.3.6.7.1 SDNN objects do not export this
+            # binding yet (it ships with the sync source d116bdf4 rebuild).
+            if hasattr(xpu.passes.ttsdnnir, "add_tritonsdnn_wrap_fallback_pass"):
+                xpu.passes.ttsdnnir.add_tritonsdnn_wrap_fallback_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_eliminate_mma_acc_zero_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_optimize_rc_layout_pass(pm, opt.arch)
+            # tle.dsa.copy retargets the load's DMA at the user's buffer,
+            # dropping the staging copy the load would otherwise leave behind.
+            # The buffer itself is already a memref.alloc from tracing.
+            # Kept immediately before Bufferize, as it was on the 3.6 line.
+            xpu.passes.ttsdnnir.add_tritonsdnn_dsa_copy_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_bufferize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_mx_scale_layout_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
+            if opt.exp_range != ":0":
+                res = parse_floating_range_string(opt.exp_range)
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
+            else:
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
+            xpu.passes.ttsdnnir.add_tritonsdnn_loop_grid_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_loop_invariant_dma_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_pipeline_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_multi_buffer_pass(pm, opt.arch, opt.num_stages)
+            xpu.passes.ttsdnnir.add_tritonsdnn_lower_rc_subview_pass(pm, opt.arch)
+            passes.common.add_symbol_dce(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+        else:
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_extern_ew_pass(pm)
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_print_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_gm2lm_pass(pm, opt.arch, TTXPU_O_ATOMIC_SIM, opt.isClusterOneCoreActOnly,
+                                                        is_use_mask_zero)
+            if not metadata["isCloseMemoryCache"]:
+                xpu.passes.ttxpuir.add_tritonxpu_memory_cache_pass(pm, XPUBackend.buffer_len,
+                                                                   core_num) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if TTXPU_F_DTYPE_CONVERT:
+                xpu.passes.ttxpuir.add_tritonxpu_dtype_convert_pass(pm, opt.arch)
+            xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, True)
+            # M2/M3's decision half, taken here because the terminal states are
+            # E-independent at this position. Tiers 1 and 2 need a fixed per-core
+            # geometry, so they stay in unroll_control below and are recorded as
+            # deferred. Writes only triton_xpu.tile_decision -- read back and
+            # erased by add_tritonxpu_tile_analysis_pass -- and only under
+            # TRITONXPU_TILE_DECIDE=1.
+            xpu.passes.ttxpuir.add_tritonxpu_tile_decide_pass(pm, True)
+            if not metadata["isCloseCoreTiling"]:
+                xpu.passes.ttxpuir.add_tritonxpu_core_tiling_pass(
+                    pm, 0, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                    metadata["isAutoCoreTiling"]) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            # xpu.passes.ttxpuir.add_tritonxpu_lm_to_sm_pass(pm)
+            passes.common.add_cse(pm)
+            if not metadata["isCloseOffsetAnalysis"]:
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(pm, False) if not TTXPU_O_CLOSE_OPT else None
+                xpu.passes.ttxpuir.add_tritonxpu_offset_state_pass(
+                    pm, TTXPU_D_OFFSET_STATE, XPUBackend.buffer_len,
+                    is_use_mask_zero) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=TRITONXPU_DUMP_OFFSET_STATE
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(
+                    pm, True) if not TTXPU_O_CLOSE_OPT else None  # aggressive: fix offsetState=-1 using scalar analysis
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_pass(pm, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                                                           is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_mask_pass(pm, opt.isClusterOneCoreActOnly, is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+            if not metadata["isCloseInterleave"] and TTXPU_F_INTERLEAVE:
+                xpu.passes.ttxpuir.add_tritonxpu_interleave_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, False)
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_alloca_pass(pm, XPUBackend.buffer_len, core_num)
+            if not metadata["isCloseMemoryAsync"]:
+                xpu.passes.ttxpuir.add_tritonxpu_async_load_schedule_pass(
+                    pm, 0) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            if not metadata["isCloseUnrollControl"]:
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            xpu.passes.ttxpuir.add_tritonxpu_store_control_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_other_sim_pass(pm, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_memory_inplace_pass(pm, XPUBackend.buffer_len,
+                                                                 core_num) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+                if int(os.environ.get("TRITONXPU_LOOP_INVARIANT_STAGING", 0)):
+                    xpu.passes.ttxpuir.add_tritonxpu_loop_invariant_staging_pass(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+    
+        try:
+&gt;           pm.run(mod, 'make_ttxir')
+E           RuntimeError: PassManager::run failed: loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":87:15): 'tt.store' op failed to verify that mask type matches ptr type
+E           loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":80:0): Failures have been detected while processing an MLIR pass pipeline
+E             note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+
+../../site/triton/backends/xpu/compiler.py:593: RuntimeError</failure></testcase><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[store-128-bf16]" time="0.009"><failure message="RuntimeError: PassManager::run failed: loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:87:15): 'tt.store' op failed to verify that mask type matches ptr type&#10;loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:80:0): Failures have been detected while processing an MLIR pass pipeline&#10;  note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`">kind = 'bf16', width = 128, mode = 2
+
+    @pytest.mark.parametrize('kind', ['fp16','bf16'])
+    @pytest.mark.parametrize('width',[128,256,512])
+    @pytest.mark.parametrize('mode',[0,2],ids=['select','store'])
+    def test_binary(kind,width,mode):
+        fn = explicit if mode else local_tile
+        args = {'desc': f'tensordesc&lt;{kind}[8,{width}]&gt;', 'out':'*fp32'}
+        src = ASTSource(fn, args, constexprs=dict(N=width-5,B=width,R=8,MODE=mode),
+                        attrs={(1,):[('tt.divisibility',16)]})
+&gt;       result = triton.compile(src, target=GPUTarget('cuda',3,1),
+                                options=dict(num_stages=1,num_warps=4,is_sdnn=False))
+
+test_local_store.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../site/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+../../site/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+../../site/triton/backends/xpu/compiler.py:975: in &lt;lambda&gt;
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+mod = &lt;triton._C.libtriton.ir.module object at 0x71bfe21f63e0&gt;
+metadata = {'allow_fp8e4b15': False, 'allow_fp8e4nv': True, 'allowed_dot_input_precisions': ('ieee', 'tf32'), 'arch': 3, ...}
+opt = XPUOptions(arch=3, grid=(1, 1, 1), debug=False, instrumentation_mode='', sanitize_overflow=True, cluster_num=12, core_...range=':0', num_warps=4, num_ctas=-1, num_stages=1, use_int4_w4a8=False, load_tile_size=131072, fold_equal_to_one=True)
+
+    @staticmethod
+    def make_ttxir(mod, metadata, opt):
+        metadata["xpu_arch"] = opt.arch
+        metadata["is_tle"] = XPUBackend.is_tle_kernel(mod)
+        from triton.runtime._distributed import DistributedRtContext
+        metadata["flagcx_implicit_args"] = bool(DistributedRtContext().is_lite_mode and metadata["is_tle"])
+        metadata["is_sdnn"] = opt.is_sdnn or xpu.is_sdnn_kernel(mod)
+        # tensor_args drives the launch-time scaled-buffer quantization (findmax +
+        # cast_te) in device/xpu3/launch.cpp, which replaces the input pointer with
+        # a fresh quantized buffer and APPENDS a scale param. That is only correct
+        # when the kernel was actually compiled to consume those scale params, i.e.
+        # when TritonConvertTypePass ran in TO_F16 (XMLIR_MATMUL_FAST_MODE=1) or
+        # w4a8 mode and appended the matching max_a_ptr/max_b_ptr arguments (see
+        # ConvertType.cpp convertBF16ToF16/convertI8ToI4). For the default TO_F32
+        # path (plain bf16 dot) no scale param is added, so a non-empty tensor_args
+        # makes launch.cpp append a spurious scale param, shifting gridX/Y/Z and
+        # handing the kernel a wild quantized buffer base -&gt; illegal memory access.
+        # Gate on the same condition that selects the quantizing mode.
+        _needs_scale_args = metadata["use_int4_w4a8"] or int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0)) == 1
+        metadata["tensor_args"] = xpu.get_tensor_args(mod, []) if (metadata["is_sdnn"] is True
+                                                                   and _needs_scale_args) else []
+        metadata["shared"] = (-1)  # TODO: invalid value, just to keep CompiledKernel _init_handles() success
+    
+        max_buffer_size = metadata["buffer_size_limit"]
+        tle_smem_vec = not metadata["isCloseTLESmemVec"]
+        tle_vec = not metadata["isCloseTLEVec"]
+        elem_bytes = int(os.environ.get("TRITONXPU_ELEMBYTES", 0))
+        groups_per_cluster = metadata["groups_per_cluster"]
+        unroll_num = metadata["unroll_num"]
+        vrf_budget = metadata.get("vrf_budget", 24)
+        XPUBackend.buffer_len = xpu.get_buffer_len(mod, max_buffer_size, elem_bytes)
+        # print(f"XPUBackend.buffer_len = {XPUBackend.buffer_len}")
+        core_num = metadata["core_num"]
+        # F/O Prefix For Function/Optimization Macro
+        is_use_mask_zero = metadata["is_use_mask_zero"]
+        if is_use_mask_zero:
+            warnings.warn(
+                'XRE Version Must Be More than 5.0.21.37 (After 2025.07.22). And echo 1 &gt; /proc/kunlun/dev4/dma_excp_mask',
+                UserWarning)
+        TTXPU_F_INTERLEAVE = 0 if metadata["grid"] != (12, 1, 1) else int(os.environ.get("TRITONXPU_INTERLEAVE", 1))
+        TTXPU_F_OHTER_VALUE_SIM = int(os.environ.get("TRITONXPU_OTHER_SIM", 0))
+        TTXPU_F_DTYPE_CONVERT = 0 if metadata["isCloseDtypeConvert"] else int(
+            os.environ.get("TRITONXPU_DTYPE_CONVERT", 1))
+        TTXPU_O_ATOMIC_SIM = 0 if metadata["isCLOSE_TTXPU_O_ATOMIC_SIM"] else int(
+            os.environ.get("TRITONXPU_ATOMIC_SIM", 1))
+        TTXPU_O_CLOSE_OPT = int(os.environ.get("TRITONXPU_CLOSE_OPTIMIZE", 0))
+        TTXPU_D_OFFSET_STATE = int(os.environ.get("TRITONXPU_DUMP_OFFSET_STATE", 0))
+        TTSDNN_F_MATMUL_FAST_MODE = int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0))
+        TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
+        TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
+    
+        if opt.isClusterOneCoreActOnly and TTXPU_F_OHTER_VALUE_SIM:
+            assert 0, "isClusterOneCoreActOnly and TRITONXPU_OTHER_SIM can't act simultaneously"
+    
+        pm = ir.pass_manager(mod.context)
+        pm.enable_debug()
+        passes.ttir.add_loop_aware_cse(pm)
+        if metadata["is_tle"]:
+            if metadata["flagcx_implicit_args"]:
+                xpu.passes.ttxpuir.add_params_for_distribution(pm)
+            # TLE path: independent IR pipeline, skip all normcopy optimization passes.
+            # TritonToTritonXPU adds ClusterLayout encoding needed for type conversion.
+            # TLE-specific ops (tle_copy_g2l/l2g, tle_local_ptr) + triton.load/store
+            # will be lowered directly in TritonXPUToLLVM.
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num,
+                                                                    isTLE=True)
+            if not metadata["isCloseCoreTiling"]:
+                # Core-tile a 2D row-reduce (axis=1) across the core grid. Runs
+                # before tle_legalize (reduce is still tt.reduce). RowTiled when
+                # M % core_num == 0 (whole rows per core, local reduce); LargeN
+                # when 2 &lt;= M | core_num (row split across cores, cross-core
+                # reduce). Safe no-op otherwise.
+                xpu.passes.ttxpuir.add_tritonxpu_tle_core_tiling_pass(pm, 0, XPUBackend.buffer_len,
+                                                                      core_num)  # dumpFlag=0
+            # Software-pipeline the GM-&gt;LM/SM fills. Must run BEFORE tle_legalize,
+            # which rewrites the loop body the rotation is built from. The budget
+            # checks inside run even when the rewrite is disabled, so this call is
+            # unconditional; only the rewrite is gated on TRITONXPU_TLE_PIPELINE.
+            # The LM budget is the stricter of the XTDK stack-size limit (which
+            # TRITON_TUNE_BUFFER_LM_SIZE moves, default 8000) and the 8KB physical
+            # LM, since exceeding either one fails the build. num_stages stays 1
+            # (= off) at module level: a loop opts in with tl.range(num_stages=2),
+            # which lands as tt.num_stages on the scf.for.
+            lm_bytes_limit = min(int(os.environ.get("TRITON_TUNE_BUFFER_LM_SIZE", 8000)), 8192)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_pipeline_pass(pm, bool(int(os.environ.get("TRITONXPU_TLE_PIPELINE",
+                                                                                           0))), 1, 1, lm_bytes_limit)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_legalize_pass(pm)  # dumpFlag=0
+            # Assign static SM byte offsets to cluster-shared (scope=smem) TLE
+            # buffers before the LLVM lowering reads xpu.sm_offset in the
+            # alloc / copy_g2l / local_ptr SM branches. No-op when there are no
+            # smem buffers. Must run after tle_legalize (the smem local_alloc
+            # ops still exist) and before make_llir.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_sm_alloc_pass(pm)
+            # Promote bf16 compute to f32 and leave the bf16 &lt;-&gt; f32 conversion on
+            # the LM boundary, where XPUTLETriton{Load,Store}OpConversion fuses it
+            # (XPU3 has no bf16 ALU and no bf16 convert instruction). Must run
+            # before normalize/vectorize so the chain is already f32 by then.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_dtype_convert_pass(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                # Pre-vectorization normalization, split out of vectorize's own
+                # prologue (step 1.5). Must stay immediately before it.
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                # Peak live-vector pressure is only defined after vectorization.
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+            if not metadata["isCloseUnrollControl"] and metadata["tle_relieve_pressure"]:
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                # LoopGrid: wraps kernel body in a cluster loop and appends gridX/Y/Z
+                # arguments that xpuLaunchKernel passes at the end of kernel_params.
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_insert_device_init_pass(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_symbol_dce(pm)
+        elif metadata["is_sdnn"]:
+            xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
+            if metadata["use_int4_w4a8"] == True:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
+            else:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, TTSDNN_F_MATMUL_FAST_MODE)
+            xpu.passes.ttsdnnir.add_convert_triton_to_tritonsdnn_pass(pm, opt.arch, opt.load_tile_size)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_linalg_to_tritonsdnn_pass(pm, opt.arch)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_legalize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_merge_extern_ew_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_resolve_layout_conflict_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_ds_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_mma_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_ew_pass(pm)
+            # Last combine-before, so it also materializes the sdnn.broadcast
+            # ops the fold patterns left behind into ds{batch} (+ rs{format});
+            # the earlier run must leave them alone for
+            # resolve-layout-conflict.
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch, lower_broadcast=True)
+            # Wrap orphan linalg.generic into sdnn.core_specialize AFTER the
+            # combine-before fusion, so elementwise generics are first fused into a
+            # minimal number of ops (avoids fragmenting into many tiny
+            # core_specialize regions). Must run before bufferize (which lowers the
+            # wrapped linalg to loops).
+            # FlagTree: the prebuilt v0.3.6.7.1 SDNN objects do not export this
+            # binding yet (it ships with the sync source d116bdf4 rebuild).
+            if hasattr(xpu.passes.ttsdnnir, "add_tritonsdnn_wrap_fallback_pass"):
+                xpu.passes.ttsdnnir.add_tritonsdnn_wrap_fallback_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_eliminate_mma_acc_zero_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_optimize_rc_layout_pass(pm, opt.arch)
+            # tle.dsa.copy retargets the load's DMA at the user's buffer,
+            # dropping the staging copy the load would otherwise leave behind.
+            # The buffer itself is already a memref.alloc from tracing.
+            # Kept immediately before Bufferize, as it was on the 3.6 line.
+            xpu.passes.ttsdnnir.add_tritonsdnn_dsa_copy_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_bufferize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_mx_scale_layout_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
+            if opt.exp_range != ":0":
+                res = parse_floating_range_string(opt.exp_range)
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
+            else:
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
+            xpu.passes.ttsdnnir.add_tritonsdnn_loop_grid_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_loop_invariant_dma_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_pipeline_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_multi_buffer_pass(pm, opt.arch, opt.num_stages)
+            xpu.passes.ttsdnnir.add_tritonsdnn_lower_rc_subview_pass(pm, opt.arch)
+            passes.common.add_symbol_dce(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+        else:
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_extern_ew_pass(pm)
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_print_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_gm2lm_pass(pm, opt.arch, TTXPU_O_ATOMIC_SIM, opt.isClusterOneCoreActOnly,
+                                                        is_use_mask_zero)
+            if not metadata["isCloseMemoryCache"]:
+                xpu.passes.ttxpuir.add_tritonxpu_memory_cache_pass(pm, XPUBackend.buffer_len,
+                                                                   core_num) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if TTXPU_F_DTYPE_CONVERT:
+                xpu.passes.ttxpuir.add_tritonxpu_dtype_convert_pass(pm, opt.arch)
+            xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, True)
+            # M2/M3's decision half, taken here because the terminal states are
+            # E-independent at this position. Tiers 1 and 2 need a fixed per-core
+            # geometry, so they stay in unroll_control below and are recorded as
+            # deferred. Writes only triton_xpu.tile_decision -- read back and
+            # erased by add_tritonxpu_tile_analysis_pass -- and only under
+            # TRITONXPU_TILE_DECIDE=1.
+            xpu.passes.ttxpuir.add_tritonxpu_tile_decide_pass(pm, True)
+            if not metadata["isCloseCoreTiling"]:
+                xpu.passes.ttxpuir.add_tritonxpu_core_tiling_pass(
+                    pm, 0, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                    metadata["isAutoCoreTiling"]) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            # xpu.passes.ttxpuir.add_tritonxpu_lm_to_sm_pass(pm)
+            passes.common.add_cse(pm)
+            if not metadata["isCloseOffsetAnalysis"]:
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(pm, False) if not TTXPU_O_CLOSE_OPT else None
+                xpu.passes.ttxpuir.add_tritonxpu_offset_state_pass(
+                    pm, TTXPU_D_OFFSET_STATE, XPUBackend.buffer_len,
+                    is_use_mask_zero) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=TRITONXPU_DUMP_OFFSET_STATE
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(
+                    pm, True) if not TTXPU_O_CLOSE_OPT else None  # aggressive: fix offsetState=-1 using scalar analysis
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_pass(pm, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                                                           is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_mask_pass(pm, opt.isClusterOneCoreActOnly, is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+            if not metadata["isCloseInterleave"] and TTXPU_F_INTERLEAVE:
+                xpu.passes.ttxpuir.add_tritonxpu_interleave_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, False)
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_alloca_pass(pm, XPUBackend.buffer_len, core_num)
+            if not metadata["isCloseMemoryAsync"]:
+                xpu.passes.ttxpuir.add_tritonxpu_async_load_schedule_pass(
+                    pm, 0) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            if not metadata["isCloseUnrollControl"]:
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            xpu.passes.ttxpuir.add_tritonxpu_store_control_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_other_sim_pass(pm, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_memory_inplace_pass(pm, XPUBackend.buffer_len,
+                                                                 core_num) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+                if int(os.environ.get("TRITONXPU_LOOP_INVARIANT_STAGING", 0)):
+                    xpu.passes.ttxpuir.add_tritonxpu_loop_invariant_staging_pass(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+    
+        try:
+&gt;           pm.run(mod, 'make_ttxir')
+E           RuntimeError: PassManager::run failed: loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":87:15): 'tt.store' op failed to verify that mask type matches ptr type
+E           loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":80:0): Failures have been detected while processing an MLIR pass pipeline
+E             note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+
+../../site/triton/backends/xpu/compiler.py:593: RuntimeError</failure></testcase><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[store-256-fp16]" time="0.009"><failure message="RuntimeError: PassManager::run failed: loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:87:15): 'tt.store' op failed to verify that mask type matches ptr type&#10;loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:80:0): Failures have been detected while processing an MLIR pass pipeline&#10;  note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`">kind = 'fp16', width = 256, mode = 2
+
+    @pytest.mark.parametrize('kind', ['fp16','bf16'])
+    @pytest.mark.parametrize('width',[128,256,512])
+    @pytest.mark.parametrize('mode',[0,2],ids=['select','store'])
+    def test_binary(kind,width,mode):
+        fn = explicit if mode else local_tile
+        args = {'desc': f'tensordesc&lt;{kind}[8,{width}]&gt;', 'out':'*fp32'}
+        src = ASTSource(fn, args, constexprs=dict(N=width-5,B=width,R=8,MODE=mode),
+                        attrs={(1,):[('tt.divisibility',16)]})
+&gt;       result = triton.compile(src, target=GPUTarget('cuda',3,1),
+                                options=dict(num_stages=1,num_warps=4,is_sdnn=False))
+
+test_local_store.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../site/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+../../site/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+../../site/triton/backends/xpu/compiler.py:975: in &lt;lambda&gt;
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+mod = &lt;triton._C.libtriton.ir.module object at 0x71bfe0f40270&gt;
+metadata = {'allow_fp8e4b15': False, 'allow_fp8e4nv': True, 'allowed_dot_input_precisions': ('ieee', 'tf32'), 'arch': 3, ...}
+opt = XPUOptions(arch=3, grid=(1, 1, 1), debug=False, instrumentation_mode='', sanitize_overflow=True, cluster_num=12, core_...range=':0', num_warps=4, num_ctas=-1, num_stages=1, use_int4_w4a8=False, load_tile_size=131072, fold_equal_to_one=True)
+
+    @staticmethod
+    def make_ttxir(mod, metadata, opt):
+        metadata["xpu_arch"] = opt.arch
+        metadata["is_tle"] = XPUBackend.is_tle_kernel(mod)
+        from triton.runtime._distributed import DistributedRtContext
+        metadata["flagcx_implicit_args"] = bool(DistributedRtContext().is_lite_mode and metadata["is_tle"])
+        metadata["is_sdnn"] = opt.is_sdnn or xpu.is_sdnn_kernel(mod)
+        # tensor_args drives the launch-time scaled-buffer quantization (findmax +
+        # cast_te) in device/xpu3/launch.cpp, which replaces the input pointer with
+        # a fresh quantized buffer and APPENDS a scale param. That is only correct
+        # when the kernel was actually compiled to consume those scale params, i.e.
+        # when TritonConvertTypePass ran in TO_F16 (XMLIR_MATMUL_FAST_MODE=1) or
+        # w4a8 mode and appended the matching max_a_ptr/max_b_ptr arguments (see
+        # ConvertType.cpp convertBF16ToF16/convertI8ToI4). For the default TO_F32
+        # path (plain bf16 dot) no scale param is added, so a non-empty tensor_args
+        # makes launch.cpp append a spurious scale param, shifting gridX/Y/Z and
+        # handing the kernel a wild quantized buffer base -&gt; illegal memory access.
+        # Gate on the same condition that selects the quantizing mode.
+        _needs_scale_args = metadata["use_int4_w4a8"] or int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0)) == 1
+        metadata["tensor_args"] = xpu.get_tensor_args(mod, []) if (metadata["is_sdnn"] is True
+                                                                   and _needs_scale_args) else []
+        metadata["shared"] = (-1)  # TODO: invalid value, just to keep CompiledKernel _init_handles() success
+    
+        max_buffer_size = metadata["buffer_size_limit"]
+        tle_smem_vec = not metadata["isCloseTLESmemVec"]
+        tle_vec = not metadata["isCloseTLEVec"]
+        elem_bytes = int(os.environ.get("TRITONXPU_ELEMBYTES", 0))
+        groups_per_cluster = metadata["groups_per_cluster"]
+        unroll_num = metadata["unroll_num"]
+        vrf_budget = metadata.get("vrf_budget", 24)
+        XPUBackend.buffer_len = xpu.get_buffer_len(mod, max_buffer_size, elem_bytes)
+        # print(f"XPUBackend.buffer_len = {XPUBackend.buffer_len}")
+        core_num = metadata["core_num"]
+        # F/O Prefix For Function/Optimization Macro
+        is_use_mask_zero = metadata["is_use_mask_zero"]
+        if is_use_mask_zero:
+            warnings.warn(
+                'XRE Version Must Be More than 5.0.21.37 (After 2025.07.22). And echo 1 &gt; /proc/kunlun/dev4/dma_excp_mask',
+                UserWarning)
+        TTXPU_F_INTERLEAVE = 0 if metadata["grid"] != (12, 1, 1) else int(os.environ.get("TRITONXPU_INTERLEAVE", 1))
+        TTXPU_F_OHTER_VALUE_SIM = int(os.environ.get("TRITONXPU_OTHER_SIM", 0))
+        TTXPU_F_DTYPE_CONVERT = 0 if metadata["isCloseDtypeConvert"] else int(
+            os.environ.get("TRITONXPU_DTYPE_CONVERT", 1))
+        TTXPU_O_ATOMIC_SIM = 0 if metadata["isCLOSE_TTXPU_O_ATOMIC_SIM"] else int(
+            os.environ.get("TRITONXPU_ATOMIC_SIM", 1))
+        TTXPU_O_CLOSE_OPT = int(os.environ.get("TRITONXPU_CLOSE_OPTIMIZE", 0))
+        TTXPU_D_OFFSET_STATE = int(os.environ.get("TRITONXPU_DUMP_OFFSET_STATE", 0))
+        TTSDNN_F_MATMUL_FAST_MODE = int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0))
+        TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
+        TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
+    
+        if opt.isClusterOneCoreActOnly and TTXPU_F_OHTER_VALUE_SIM:
+            assert 0, "isClusterOneCoreActOnly and TRITONXPU_OTHER_SIM can't act simultaneously"
+    
+        pm = ir.pass_manager(mod.context)
+        pm.enable_debug()
+        passes.ttir.add_loop_aware_cse(pm)
+        if metadata["is_tle"]:
+            if metadata["flagcx_implicit_args"]:
+                xpu.passes.ttxpuir.add_params_for_distribution(pm)
+            # TLE path: independent IR pipeline, skip all normcopy optimization passes.
+            # TritonToTritonXPU adds ClusterLayout encoding needed for type conversion.
+            # TLE-specific ops (tle_copy_g2l/l2g, tle_local_ptr) + triton.load/store
+            # will be lowered directly in TritonXPUToLLVM.
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num,
+                                                                    isTLE=True)
+            if not metadata["isCloseCoreTiling"]:
+                # Core-tile a 2D row-reduce (axis=1) across the core grid. Runs
+                # before tle_legalize (reduce is still tt.reduce). RowTiled when
+                # M % core_num == 0 (whole rows per core, local reduce); LargeN
+                # when 2 &lt;= M | core_num (row split across cores, cross-core
+                # reduce). Safe no-op otherwise.
+                xpu.passes.ttxpuir.add_tritonxpu_tle_core_tiling_pass(pm, 0, XPUBackend.buffer_len,
+                                                                      core_num)  # dumpFlag=0
+            # Software-pipeline the GM-&gt;LM/SM fills. Must run BEFORE tle_legalize,
+            # which rewrites the loop body the rotation is built from. The budget
+            # checks inside run even when the rewrite is disabled, so this call is
+            # unconditional; only the rewrite is gated on TRITONXPU_TLE_PIPELINE.
+            # The LM budget is the stricter of the XTDK stack-size limit (which
+            # TRITON_TUNE_BUFFER_LM_SIZE moves, default 8000) and the 8KB physical
+            # LM, since exceeding either one fails the build. num_stages stays 1
+            # (= off) at module level: a loop opts in with tl.range(num_stages=2),
+            # which lands as tt.num_stages on the scf.for.
+            lm_bytes_limit = min(int(os.environ.get("TRITON_TUNE_BUFFER_LM_SIZE", 8000)), 8192)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_pipeline_pass(pm, bool(int(os.environ.get("TRITONXPU_TLE_PIPELINE",
+                                                                                           0))), 1, 1, lm_bytes_limit)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_legalize_pass(pm)  # dumpFlag=0
+            # Assign static SM byte offsets to cluster-shared (scope=smem) TLE
+            # buffers before the LLVM lowering reads xpu.sm_offset in the
+            # alloc / copy_g2l / local_ptr SM branches. No-op when there are no
+            # smem buffers. Must run after tle_legalize (the smem local_alloc
+            # ops still exist) and before make_llir.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_sm_alloc_pass(pm)
+            # Promote bf16 compute to f32 and leave the bf16 &lt;-&gt; f32 conversion on
+            # the LM boundary, where XPUTLETriton{Load,Store}OpConversion fuses it
+            # (XPU3 has no bf16 ALU and no bf16 convert instruction). Must run
+            # before normalize/vectorize so the chain is already f32 by then.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_dtype_convert_pass(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                # Pre-vectorization normalization, split out of vectorize's own
+                # prologue (step 1.5). Must stay immediately before it.
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                # Peak live-vector pressure is only defined after vectorization.
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+            if not metadata["isCloseUnrollControl"] and metadata["tle_relieve_pressure"]:
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                # LoopGrid: wraps kernel body in a cluster loop and appends gridX/Y/Z
+                # arguments that xpuLaunchKernel passes at the end of kernel_params.
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_insert_device_init_pass(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_symbol_dce(pm)
+        elif metadata["is_sdnn"]:
+            xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
+            if metadata["use_int4_w4a8"] == True:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
+            else:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, TTSDNN_F_MATMUL_FAST_MODE)
+            xpu.passes.ttsdnnir.add_convert_triton_to_tritonsdnn_pass(pm, opt.arch, opt.load_tile_size)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_linalg_to_tritonsdnn_pass(pm, opt.arch)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_legalize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_merge_extern_ew_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_resolve_layout_conflict_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_ds_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_mma_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_ew_pass(pm)
+            # Last combine-before, so it also materializes the sdnn.broadcast
+            # ops the fold patterns left behind into ds{batch} (+ rs{format});
+            # the earlier run must leave them alone for
+            # resolve-layout-conflict.
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch, lower_broadcast=True)
+            # Wrap orphan linalg.generic into sdnn.core_specialize AFTER the
+            # combine-before fusion, so elementwise generics are first fused into a
+            # minimal number of ops (avoids fragmenting into many tiny
+            # core_specialize regions). Must run before bufferize (which lowers the
+            # wrapped linalg to loops).
+            # FlagTree: the prebuilt v0.3.6.7.1 SDNN objects do not export this
+            # binding yet (it ships with the sync source d116bdf4 rebuild).
+            if hasattr(xpu.passes.ttsdnnir, "add_tritonsdnn_wrap_fallback_pass"):
+                xpu.passes.ttsdnnir.add_tritonsdnn_wrap_fallback_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_eliminate_mma_acc_zero_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_optimize_rc_layout_pass(pm, opt.arch)
+            # tle.dsa.copy retargets the load's DMA at the user's buffer,
+            # dropping the staging copy the load would otherwise leave behind.
+            # The buffer itself is already a memref.alloc from tracing.
+            # Kept immediately before Bufferize, as it was on the 3.6 line.
+            xpu.passes.ttsdnnir.add_tritonsdnn_dsa_copy_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_bufferize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_mx_scale_layout_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
+            if opt.exp_range != ":0":
+                res = parse_floating_range_string(opt.exp_range)
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
+            else:
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
+            xpu.passes.ttsdnnir.add_tritonsdnn_loop_grid_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_loop_invariant_dma_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_pipeline_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_multi_buffer_pass(pm, opt.arch, opt.num_stages)
+            xpu.passes.ttsdnnir.add_tritonsdnn_lower_rc_subview_pass(pm, opt.arch)
+            passes.common.add_symbol_dce(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+        else:
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_extern_ew_pass(pm)
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_print_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_gm2lm_pass(pm, opt.arch, TTXPU_O_ATOMIC_SIM, opt.isClusterOneCoreActOnly,
+                                                        is_use_mask_zero)
+            if not metadata["isCloseMemoryCache"]:
+                xpu.passes.ttxpuir.add_tritonxpu_memory_cache_pass(pm, XPUBackend.buffer_len,
+                                                                   core_num) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if TTXPU_F_DTYPE_CONVERT:
+                xpu.passes.ttxpuir.add_tritonxpu_dtype_convert_pass(pm, opt.arch)
+            xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, True)
+            # M2/M3's decision half, taken here because the terminal states are
+            # E-independent at this position. Tiers 1 and 2 need a fixed per-core
+            # geometry, so they stay in unroll_control below and are recorded as
+            # deferred. Writes only triton_xpu.tile_decision -- read back and
+            # erased by add_tritonxpu_tile_analysis_pass -- and only under
+            # TRITONXPU_TILE_DECIDE=1.
+            xpu.passes.ttxpuir.add_tritonxpu_tile_decide_pass(pm, True)
+            if not metadata["isCloseCoreTiling"]:
+                xpu.passes.ttxpuir.add_tritonxpu_core_tiling_pass(
+                    pm, 0, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                    metadata["isAutoCoreTiling"]) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            # xpu.passes.ttxpuir.add_tritonxpu_lm_to_sm_pass(pm)
+            passes.common.add_cse(pm)
+            if not metadata["isCloseOffsetAnalysis"]:
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(pm, False) if not TTXPU_O_CLOSE_OPT else None
+                xpu.passes.ttxpuir.add_tritonxpu_offset_state_pass(
+                    pm, TTXPU_D_OFFSET_STATE, XPUBackend.buffer_len,
+                    is_use_mask_zero) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=TRITONXPU_DUMP_OFFSET_STATE
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(
+                    pm, True) if not TTXPU_O_CLOSE_OPT else None  # aggressive: fix offsetState=-1 using scalar analysis
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_pass(pm, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                                                           is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_mask_pass(pm, opt.isClusterOneCoreActOnly, is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+            if not metadata["isCloseInterleave"] and TTXPU_F_INTERLEAVE:
+                xpu.passes.ttxpuir.add_tritonxpu_interleave_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, False)
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_alloca_pass(pm, XPUBackend.buffer_len, core_num)
+            if not metadata["isCloseMemoryAsync"]:
+                xpu.passes.ttxpuir.add_tritonxpu_async_load_schedule_pass(
+                    pm, 0) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            if not metadata["isCloseUnrollControl"]:
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            xpu.passes.ttxpuir.add_tritonxpu_store_control_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_other_sim_pass(pm, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_memory_inplace_pass(pm, XPUBackend.buffer_len,
+                                                                 core_num) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+                if int(os.environ.get("TRITONXPU_LOOP_INVARIANT_STAGING", 0)):
+                    xpu.passes.ttxpuir.add_tritonxpu_loop_invariant_staging_pass(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+    
+        try:
+&gt;           pm.run(mod, 'make_ttxir')
+E           RuntimeError: PassManager::run failed: loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":87:15): 'tt.store' op failed to verify that mask type matches ptr type
+E           loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":80:0): Failures have been detected while processing an MLIR pass pipeline
+E             note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+
+../../site/triton/backends/xpu/compiler.py:593: RuntimeError</failure></testcase><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[store-256-bf16]" time="0.009"><failure message="RuntimeError: PassManager::run failed: loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:87:15): 'tt.store' op failed to verify that mask type matches ptr type&#10;loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:80:0): Failures have been detected while processing an MLIR pass pipeline&#10;  note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`">kind = 'bf16', width = 256, mode = 2
+
+    @pytest.mark.parametrize('kind', ['fp16','bf16'])
+    @pytest.mark.parametrize('width',[128,256,512])
+    @pytest.mark.parametrize('mode',[0,2],ids=['select','store'])
+    def test_binary(kind,width,mode):
+        fn = explicit if mode else local_tile
+        args = {'desc': f'tensordesc&lt;{kind}[8,{width}]&gt;', 'out':'*fp32'}
+        src = ASTSource(fn, args, constexprs=dict(N=width-5,B=width,R=8,MODE=mode),
+                        attrs={(1,):[('tt.divisibility',16)]})
+&gt;       result = triton.compile(src, target=GPUTarget('cuda',3,1),
+                                options=dict(num_stages=1,num_warps=4,is_sdnn=False))
+
+test_local_store.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../site/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+../../site/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+../../site/triton/backends/xpu/compiler.py:975: in &lt;lambda&gt;
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+mod = &lt;triton._C.libtriton.ir.module object at 0x71bfe10af3d0&gt;
+metadata = {'allow_fp8e4b15': False, 'allow_fp8e4nv': True, 'allowed_dot_input_precisions': ('ieee', 'tf32'), 'arch': 3, ...}
+opt = XPUOptions(arch=3, grid=(1, 1, 1), debug=False, instrumentation_mode='', sanitize_overflow=True, cluster_num=12, core_...range=':0', num_warps=4, num_ctas=-1, num_stages=1, use_int4_w4a8=False, load_tile_size=131072, fold_equal_to_one=True)
+
+    @staticmethod
+    def make_ttxir(mod, metadata, opt):
+        metadata["xpu_arch"] = opt.arch
+        metadata["is_tle"] = XPUBackend.is_tle_kernel(mod)
+        from triton.runtime._distributed import DistributedRtContext
+        metadata["flagcx_implicit_args"] = bool(DistributedRtContext().is_lite_mode and metadata["is_tle"])
+        metadata["is_sdnn"] = opt.is_sdnn or xpu.is_sdnn_kernel(mod)
+        # tensor_args drives the launch-time scaled-buffer quantization (findmax +
+        # cast_te) in device/xpu3/launch.cpp, which replaces the input pointer with
+        # a fresh quantized buffer and APPENDS a scale param. That is only correct
+        # when the kernel was actually compiled to consume those scale params, i.e.
+        # when TritonConvertTypePass ran in TO_F16 (XMLIR_MATMUL_FAST_MODE=1) or
+        # w4a8 mode and appended the matching max_a_ptr/max_b_ptr arguments (see
+        # ConvertType.cpp convertBF16ToF16/convertI8ToI4). For the default TO_F32
+        # path (plain bf16 dot) no scale param is added, so a non-empty tensor_args
+        # makes launch.cpp append a spurious scale param, shifting gridX/Y/Z and
+        # handing the kernel a wild quantized buffer base -&gt; illegal memory access.
+        # Gate on the same condition that selects the quantizing mode.
+        _needs_scale_args = metadata["use_int4_w4a8"] or int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0)) == 1
+        metadata["tensor_args"] = xpu.get_tensor_args(mod, []) if (metadata["is_sdnn"] is True
+                                                                   and _needs_scale_args) else []
+        metadata["shared"] = (-1)  # TODO: invalid value, just to keep CompiledKernel _init_handles() success
+    
+        max_buffer_size = metadata["buffer_size_limit"]
+        tle_smem_vec = not metadata["isCloseTLESmemVec"]
+        tle_vec = not metadata["isCloseTLEVec"]
+        elem_bytes = int(os.environ.get("TRITONXPU_ELEMBYTES", 0))
+        groups_per_cluster = metadata["groups_per_cluster"]
+        unroll_num = metadata["unroll_num"]
+        vrf_budget = metadata.get("vrf_budget", 24)
+        XPUBackend.buffer_len = xpu.get_buffer_len(mod, max_buffer_size, elem_bytes)
+        # print(f"XPUBackend.buffer_len = {XPUBackend.buffer_len}")
+        core_num = metadata["core_num"]
+        # F/O Prefix For Function/Optimization Macro
+        is_use_mask_zero = metadata["is_use_mask_zero"]
+        if is_use_mask_zero:
+            warnings.warn(
+                'XRE Version Must Be More than 5.0.21.37 (After 2025.07.22). And echo 1 &gt; /proc/kunlun/dev4/dma_excp_mask',
+                UserWarning)
+        TTXPU_F_INTERLEAVE = 0 if metadata["grid"] != (12, 1, 1) else int(os.environ.get("TRITONXPU_INTERLEAVE", 1))
+        TTXPU_F_OHTER_VALUE_SIM = int(os.environ.get("TRITONXPU_OTHER_SIM", 0))
+        TTXPU_F_DTYPE_CONVERT = 0 if metadata["isCloseDtypeConvert"] else int(
+            os.environ.get("TRITONXPU_DTYPE_CONVERT", 1))
+        TTXPU_O_ATOMIC_SIM = 0 if metadata["isCLOSE_TTXPU_O_ATOMIC_SIM"] else int(
+            os.environ.get("TRITONXPU_ATOMIC_SIM", 1))
+        TTXPU_O_CLOSE_OPT = int(os.environ.get("TRITONXPU_CLOSE_OPTIMIZE", 0))
+        TTXPU_D_OFFSET_STATE = int(os.environ.get("TRITONXPU_DUMP_OFFSET_STATE", 0))
+        TTSDNN_F_MATMUL_FAST_MODE = int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0))
+        TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
+        TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
+    
+        if opt.isClusterOneCoreActOnly and TTXPU_F_OHTER_VALUE_SIM:
+            assert 0, "isClusterOneCoreActOnly and TRITONXPU_OTHER_SIM can't act simultaneously"
+    
+        pm = ir.pass_manager(mod.context)
+        pm.enable_debug()
+        passes.ttir.add_loop_aware_cse(pm)
+        if metadata["is_tle"]:
+            if metadata["flagcx_implicit_args"]:
+                xpu.passes.ttxpuir.add_params_for_distribution(pm)
+            # TLE path: independent IR pipeline, skip all normcopy optimization passes.
+            # TritonToTritonXPU adds ClusterLayout encoding needed for type conversion.
+            # TLE-specific ops (tle_copy_g2l/l2g, tle_local_ptr) + triton.load/store
+            # will be lowered directly in TritonXPUToLLVM.
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num,
+                                                                    isTLE=True)
+            if not metadata["isCloseCoreTiling"]:
+                # Core-tile a 2D row-reduce (axis=1) across the core grid. Runs
+                # before tle_legalize (reduce is still tt.reduce). RowTiled when
+                # M % core_num == 0 (whole rows per core, local reduce); LargeN
+                # when 2 &lt;= M | core_num (row split across cores, cross-core
+                # reduce). Safe no-op otherwise.
+                xpu.passes.ttxpuir.add_tritonxpu_tle_core_tiling_pass(pm, 0, XPUBackend.buffer_len,
+                                                                      core_num)  # dumpFlag=0
+            # Software-pipeline the GM-&gt;LM/SM fills. Must run BEFORE tle_legalize,
+            # which rewrites the loop body the rotation is built from. The budget
+            # checks inside run even when the rewrite is disabled, so this call is
+            # unconditional; only the rewrite is gated on TRITONXPU_TLE_PIPELINE.
+            # The LM budget is the stricter of the XTDK stack-size limit (which
+            # TRITON_TUNE_BUFFER_LM_SIZE moves, default 8000) and the 8KB physical
+            # LM, since exceeding either one fails the build. num_stages stays 1
+            # (= off) at module level: a loop opts in with tl.range(num_stages=2),
+            # which lands as tt.num_stages on the scf.for.
+            lm_bytes_limit = min(int(os.environ.get("TRITON_TUNE_BUFFER_LM_SIZE", 8000)), 8192)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_pipeline_pass(pm, bool(int(os.environ.get("TRITONXPU_TLE_PIPELINE",
+                                                                                           0))), 1, 1, lm_bytes_limit)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_legalize_pass(pm)  # dumpFlag=0
+            # Assign static SM byte offsets to cluster-shared (scope=smem) TLE
+            # buffers before the LLVM lowering reads xpu.sm_offset in the
+            # alloc / copy_g2l / local_ptr SM branches. No-op when there are no
+            # smem buffers. Must run after tle_legalize (the smem local_alloc
+            # ops still exist) and before make_llir.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_sm_alloc_pass(pm)
+            # Promote bf16 compute to f32 and leave the bf16 &lt;-&gt; f32 conversion on
+            # the LM boundary, where XPUTLETriton{Load,Store}OpConversion fuses it
+            # (XPU3 has no bf16 ALU and no bf16 convert instruction). Must run
+            # before normalize/vectorize so the chain is already f32 by then.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_dtype_convert_pass(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                # Pre-vectorization normalization, split out of vectorize's own
+                # prologue (step 1.5). Must stay immediately before it.
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                # Peak live-vector pressure is only defined after vectorization.
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+            if not metadata["isCloseUnrollControl"] and metadata["tle_relieve_pressure"]:
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                # LoopGrid: wraps kernel body in a cluster loop and appends gridX/Y/Z
+                # arguments that xpuLaunchKernel passes at the end of kernel_params.
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_insert_device_init_pass(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_symbol_dce(pm)
+        elif metadata["is_sdnn"]:
+            xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
+            if metadata["use_int4_w4a8"] == True:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
+            else:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, TTSDNN_F_MATMUL_FAST_MODE)
+            xpu.passes.ttsdnnir.add_convert_triton_to_tritonsdnn_pass(pm, opt.arch, opt.load_tile_size)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_linalg_to_tritonsdnn_pass(pm, opt.arch)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_legalize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_merge_extern_ew_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_resolve_layout_conflict_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_ds_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_mma_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_ew_pass(pm)
+            # Last combine-before, so it also materializes the sdnn.broadcast
+            # ops the fold patterns left behind into ds{batch} (+ rs{format});
+            # the earlier run must leave them alone for
+            # resolve-layout-conflict.
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch, lower_broadcast=True)
+            # Wrap orphan linalg.generic into sdnn.core_specialize AFTER the
+            # combine-before fusion, so elementwise generics are first fused into a
+            # minimal number of ops (avoids fragmenting into many tiny
+            # core_specialize regions). Must run before bufferize (which lowers the
+            # wrapped linalg to loops).
+            # FlagTree: the prebuilt v0.3.6.7.1 SDNN objects do not export this
+            # binding yet (it ships with the sync source d116bdf4 rebuild).
+            if hasattr(xpu.passes.ttsdnnir, "add_tritonsdnn_wrap_fallback_pass"):
+                xpu.passes.ttsdnnir.add_tritonsdnn_wrap_fallback_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_eliminate_mma_acc_zero_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_optimize_rc_layout_pass(pm, opt.arch)
+            # tle.dsa.copy retargets the load's DMA at the user's buffer,
+            # dropping the staging copy the load would otherwise leave behind.
+            # The buffer itself is already a memref.alloc from tracing.
+            # Kept immediately before Bufferize, as it was on the 3.6 line.
+            xpu.passes.ttsdnnir.add_tritonsdnn_dsa_copy_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_bufferize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_mx_scale_layout_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
+            if opt.exp_range != ":0":
+                res = parse_floating_range_string(opt.exp_range)
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
+            else:
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
+            xpu.passes.ttsdnnir.add_tritonsdnn_loop_grid_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_loop_invariant_dma_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_pipeline_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_multi_buffer_pass(pm, opt.arch, opt.num_stages)
+            xpu.passes.ttsdnnir.add_tritonsdnn_lower_rc_subview_pass(pm, opt.arch)
+            passes.common.add_symbol_dce(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+        else:
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_extern_ew_pass(pm)
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_print_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_gm2lm_pass(pm, opt.arch, TTXPU_O_ATOMIC_SIM, opt.isClusterOneCoreActOnly,
+                                                        is_use_mask_zero)
+            if not metadata["isCloseMemoryCache"]:
+                xpu.passes.ttxpuir.add_tritonxpu_memory_cache_pass(pm, XPUBackend.buffer_len,
+                                                                   core_num) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if TTXPU_F_DTYPE_CONVERT:
+                xpu.passes.ttxpuir.add_tritonxpu_dtype_convert_pass(pm, opt.arch)
+            xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, True)
+            # M2/M3's decision half, taken here because the terminal states are
+            # E-independent at this position. Tiers 1 and 2 need a fixed per-core
+            # geometry, so they stay in unroll_control below and are recorded as
+            # deferred. Writes only triton_xpu.tile_decision -- read back and
+            # erased by add_tritonxpu_tile_analysis_pass -- and only under
+            # TRITONXPU_TILE_DECIDE=1.
+            xpu.passes.ttxpuir.add_tritonxpu_tile_decide_pass(pm, True)
+            if not metadata["isCloseCoreTiling"]:
+                xpu.passes.ttxpuir.add_tritonxpu_core_tiling_pass(
+                    pm, 0, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                    metadata["isAutoCoreTiling"]) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            # xpu.passes.ttxpuir.add_tritonxpu_lm_to_sm_pass(pm)
+            passes.common.add_cse(pm)
+            if not metadata["isCloseOffsetAnalysis"]:
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(pm, False) if not TTXPU_O_CLOSE_OPT else None
+                xpu.passes.ttxpuir.add_tritonxpu_offset_state_pass(
+                    pm, TTXPU_D_OFFSET_STATE, XPUBackend.buffer_len,
+                    is_use_mask_zero) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=TRITONXPU_DUMP_OFFSET_STATE
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(
+                    pm, True) if not TTXPU_O_CLOSE_OPT else None  # aggressive: fix offsetState=-1 using scalar analysis
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_pass(pm, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                                                           is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_mask_pass(pm, opt.isClusterOneCoreActOnly, is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+            if not metadata["isCloseInterleave"] and TTXPU_F_INTERLEAVE:
+                xpu.passes.ttxpuir.add_tritonxpu_interleave_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, False)
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_alloca_pass(pm, XPUBackend.buffer_len, core_num)
+            if not metadata["isCloseMemoryAsync"]:
+                xpu.passes.ttxpuir.add_tritonxpu_async_load_schedule_pass(
+                    pm, 0) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            if not metadata["isCloseUnrollControl"]:
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            xpu.passes.ttxpuir.add_tritonxpu_store_control_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_other_sim_pass(pm, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_memory_inplace_pass(pm, XPUBackend.buffer_len,
+                                                                 core_num) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+                if int(os.environ.get("TRITONXPU_LOOP_INVARIANT_STAGING", 0)):
+                    xpu.passes.ttxpuir.add_tritonxpu_loop_invariant_staging_pass(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+    
+        try:
+&gt;           pm.run(mod, 'make_ttxir')
+E           RuntimeError: PassManager::run failed: loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":87:15): 'tt.store' op failed to verify that mask type matches ptr type
+E           loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":80:0): Failures have been detected while processing an MLIR pass pipeline
+E             note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+
+../../site/triton/backends/xpu/compiler.py:593: RuntimeError</failure></testcase><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[store-512-fp16]" time="0.009"><failure message="RuntimeError: PassManager::run failed: loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:87:15): 'tt.store' op failed to verify that mask type matches ptr type&#10;loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:80:0): Failures have been detected while processing an MLIR pass pipeline&#10;  note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`">kind = 'fp16', width = 512, mode = 2
+
+    @pytest.mark.parametrize('kind', ['fp16','bf16'])
+    @pytest.mark.parametrize('width',[128,256,512])
+    @pytest.mark.parametrize('mode',[0,2],ids=['select','store'])
+    def test_binary(kind,width,mode):
+        fn = explicit if mode else local_tile
+        args = {'desc': f'tensordesc&lt;{kind}[8,{width}]&gt;', 'out':'*fp32'}
+        src = ASTSource(fn, args, constexprs=dict(N=width-5,B=width,R=8,MODE=mode),
+                        attrs={(1,):[('tt.divisibility',16)]})
+&gt;       result = triton.compile(src, target=GPUTarget('cuda',3,1),
+                                options=dict(num_stages=1,num_warps=4,is_sdnn=False))
+
+test_local_store.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../site/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+../../site/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+../../site/triton/backends/xpu/compiler.py:975: in &lt;lambda&gt;
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+mod = &lt;triton._C.libtriton.ir.module object at 0x71bfe108d6c0&gt;
+metadata = {'allow_fp8e4b15': False, 'allow_fp8e4nv': True, 'allowed_dot_input_precisions': ('ieee', 'tf32'), 'arch': 3, ...}
+opt = XPUOptions(arch=3, grid=(1, 1, 1), debug=False, instrumentation_mode='', sanitize_overflow=True, cluster_num=12, core_...range=':0', num_warps=4, num_ctas=-1, num_stages=1, use_int4_w4a8=False, load_tile_size=131072, fold_equal_to_one=True)
+
+    @staticmethod
+    def make_ttxir(mod, metadata, opt):
+        metadata["xpu_arch"] = opt.arch
+        metadata["is_tle"] = XPUBackend.is_tle_kernel(mod)
+        from triton.runtime._distributed import DistributedRtContext
+        metadata["flagcx_implicit_args"] = bool(DistributedRtContext().is_lite_mode and metadata["is_tle"])
+        metadata["is_sdnn"] = opt.is_sdnn or xpu.is_sdnn_kernel(mod)
+        # tensor_args drives the launch-time scaled-buffer quantization (findmax +
+        # cast_te) in device/xpu3/launch.cpp, which replaces the input pointer with
+        # a fresh quantized buffer and APPENDS a scale param. That is only correct
+        # when the kernel was actually compiled to consume those scale params, i.e.
+        # when TritonConvertTypePass ran in TO_F16 (XMLIR_MATMUL_FAST_MODE=1) or
+        # w4a8 mode and appended the matching max_a_ptr/max_b_ptr arguments (see
+        # ConvertType.cpp convertBF16ToF16/convertI8ToI4). For the default TO_F32
+        # path (plain bf16 dot) no scale param is added, so a non-empty tensor_args
+        # makes launch.cpp append a spurious scale param, shifting gridX/Y/Z and
+        # handing the kernel a wild quantized buffer base -&gt; illegal memory access.
+        # Gate on the same condition that selects the quantizing mode.
+        _needs_scale_args = metadata["use_int4_w4a8"] or int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0)) == 1
+        metadata["tensor_args"] = xpu.get_tensor_args(mod, []) if (metadata["is_sdnn"] is True
+                                                                   and _needs_scale_args) else []
+        metadata["shared"] = (-1)  # TODO: invalid value, just to keep CompiledKernel _init_handles() success
+    
+        max_buffer_size = metadata["buffer_size_limit"]
+        tle_smem_vec = not metadata["isCloseTLESmemVec"]
+        tle_vec = not metadata["isCloseTLEVec"]
+        elem_bytes = int(os.environ.get("TRITONXPU_ELEMBYTES", 0))
+        groups_per_cluster = metadata["groups_per_cluster"]
+        unroll_num = metadata["unroll_num"]
+        vrf_budget = metadata.get("vrf_budget", 24)
+        XPUBackend.buffer_len = xpu.get_buffer_len(mod, max_buffer_size, elem_bytes)
+        # print(f"XPUBackend.buffer_len = {XPUBackend.buffer_len}")
+        core_num = metadata["core_num"]
+        # F/O Prefix For Function/Optimization Macro
+        is_use_mask_zero = metadata["is_use_mask_zero"]
+        if is_use_mask_zero:
+            warnings.warn(
+                'XRE Version Must Be More than 5.0.21.37 (After 2025.07.22). And echo 1 &gt; /proc/kunlun/dev4/dma_excp_mask',
+                UserWarning)
+        TTXPU_F_INTERLEAVE = 0 if metadata["grid"] != (12, 1, 1) else int(os.environ.get("TRITONXPU_INTERLEAVE", 1))
+        TTXPU_F_OHTER_VALUE_SIM = int(os.environ.get("TRITONXPU_OTHER_SIM", 0))
+        TTXPU_F_DTYPE_CONVERT = 0 if metadata["isCloseDtypeConvert"] else int(
+            os.environ.get("TRITONXPU_DTYPE_CONVERT", 1))
+        TTXPU_O_ATOMIC_SIM = 0 if metadata["isCLOSE_TTXPU_O_ATOMIC_SIM"] else int(
+            os.environ.get("TRITONXPU_ATOMIC_SIM", 1))
+        TTXPU_O_CLOSE_OPT = int(os.environ.get("TRITONXPU_CLOSE_OPTIMIZE", 0))
+        TTXPU_D_OFFSET_STATE = int(os.environ.get("TRITONXPU_DUMP_OFFSET_STATE", 0))
+        TTSDNN_F_MATMUL_FAST_MODE = int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0))
+        TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
+        TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
+    
+        if opt.isClusterOneCoreActOnly and TTXPU_F_OHTER_VALUE_SIM:
+            assert 0, "isClusterOneCoreActOnly and TRITONXPU_OTHER_SIM can't act simultaneously"
+    
+        pm = ir.pass_manager(mod.context)
+        pm.enable_debug()
+        passes.ttir.add_loop_aware_cse(pm)
+        if metadata["is_tle"]:
+            if metadata["flagcx_implicit_args"]:
+                xpu.passes.ttxpuir.add_params_for_distribution(pm)
+            # TLE path: independent IR pipeline, skip all normcopy optimization passes.
+            # TritonToTritonXPU adds ClusterLayout encoding needed for type conversion.
+            # TLE-specific ops (tle_copy_g2l/l2g, tle_local_ptr) + triton.load/store
+            # will be lowered directly in TritonXPUToLLVM.
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num,
+                                                                    isTLE=True)
+            if not metadata["isCloseCoreTiling"]:
+                # Core-tile a 2D row-reduce (axis=1) across the core grid. Runs
+                # before tle_legalize (reduce is still tt.reduce). RowTiled when
+                # M % core_num == 0 (whole rows per core, local reduce); LargeN
+                # when 2 &lt;= M | core_num (row split across cores, cross-core
+                # reduce). Safe no-op otherwise.
+                xpu.passes.ttxpuir.add_tritonxpu_tle_core_tiling_pass(pm, 0, XPUBackend.buffer_len,
+                                                                      core_num)  # dumpFlag=0
+            # Software-pipeline the GM-&gt;LM/SM fills. Must run BEFORE tle_legalize,
+            # which rewrites the loop body the rotation is built from. The budget
+            # checks inside run even when the rewrite is disabled, so this call is
+            # unconditional; only the rewrite is gated on TRITONXPU_TLE_PIPELINE.
+            # The LM budget is the stricter of the XTDK stack-size limit (which
+            # TRITON_TUNE_BUFFER_LM_SIZE moves, default 8000) and the 8KB physical
+            # LM, since exceeding either one fails the build. num_stages stays 1
+            # (= off) at module level: a loop opts in with tl.range(num_stages=2),
+            # which lands as tt.num_stages on the scf.for.
+            lm_bytes_limit = min(int(os.environ.get("TRITON_TUNE_BUFFER_LM_SIZE", 8000)), 8192)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_pipeline_pass(pm, bool(int(os.environ.get("TRITONXPU_TLE_PIPELINE",
+                                                                                           0))), 1, 1, lm_bytes_limit)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_legalize_pass(pm)  # dumpFlag=0
+            # Assign static SM byte offsets to cluster-shared (scope=smem) TLE
+            # buffers before the LLVM lowering reads xpu.sm_offset in the
+            # alloc / copy_g2l / local_ptr SM branches. No-op when there are no
+            # smem buffers. Must run after tle_legalize (the smem local_alloc
+            # ops still exist) and before make_llir.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_sm_alloc_pass(pm)
+            # Promote bf16 compute to f32 and leave the bf16 &lt;-&gt; f32 conversion on
+            # the LM boundary, where XPUTLETriton{Load,Store}OpConversion fuses it
+            # (XPU3 has no bf16 ALU and no bf16 convert instruction). Must run
+            # before normalize/vectorize so the chain is already f32 by then.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_dtype_convert_pass(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                # Pre-vectorization normalization, split out of vectorize's own
+                # prologue (step 1.5). Must stay immediately before it.
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                # Peak live-vector pressure is only defined after vectorization.
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+            if not metadata["isCloseUnrollControl"] and metadata["tle_relieve_pressure"]:
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                # LoopGrid: wraps kernel body in a cluster loop and appends gridX/Y/Z
+                # arguments that xpuLaunchKernel passes at the end of kernel_params.
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_insert_device_init_pass(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_symbol_dce(pm)
+        elif metadata["is_sdnn"]:
+            xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
+            if metadata["use_int4_w4a8"] == True:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
+            else:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, TTSDNN_F_MATMUL_FAST_MODE)
+            xpu.passes.ttsdnnir.add_convert_triton_to_tritonsdnn_pass(pm, opt.arch, opt.load_tile_size)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_linalg_to_tritonsdnn_pass(pm, opt.arch)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_legalize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_merge_extern_ew_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_resolve_layout_conflict_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_ds_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_mma_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_ew_pass(pm)
+            # Last combine-before, so it also materializes the sdnn.broadcast
+            # ops the fold patterns left behind into ds{batch} (+ rs{format});
+            # the earlier run must leave them alone for
+            # resolve-layout-conflict.
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch, lower_broadcast=True)
+            # Wrap orphan linalg.generic into sdnn.core_specialize AFTER the
+            # combine-before fusion, so elementwise generics are first fused into a
+            # minimal number of ops (avoids fragmenting into many tiny
+            # core_specialize regions). Must run before bufferize (which lowers the
+            # wrapped linalg to loops).
+            # FlagTree: the prebuilt v0.3.6.7.1 SDNN objects do not export this
+            # binding yet (it ships with the sync source d116bdf4 rebuild).
+            if hasattr(xpu.passes.ttsdnnir, "add_tritonsdnn_wrap_fallback_pass"):
+                xpu.passes.ttsdnnir.add_tritonsdnn_wrap_fallback_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_eliminate_mma_acc_zero_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_optimize_rc_layout_pass(pm, opt.arch)
+            # tle.dsa.copy retargets the load's DMA at the user's buffer,
+            # dropping the staging copy the load would otherwise leave behind.
+            # The buffer itself is already a memref.alloc from tracing.
+            # Kept immediately before Bufferize, as it was on the 3.6 line.
+            xpu.passes.ttsdnnir.add_tritonsdnn_dsa_copy_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_bufferize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_mx_scale_layout_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
+            if opt.exp_range != ":0":
+                res = parse_floating_range_string(opt.exp_range)
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
+            else:
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
+            xpu.passes.ttsdnnir.add_tritonsdnn_loop_grid_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_loop_invariant_dma_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_pipeline_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_multi_buffer_pass(pm, opt.arch, opt.num_stages)
+            xpu.passes.ttsdnnir.add_tritonsdnn_lower_rc_subview_pass(pm, opt.arch)
+            passes.common.add_symbol_dce(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+        else:
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_extern_ew_pass(pm)
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_print_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_gm2lm_pass(pm, opt.arch, TTXPU_O_ATOMIC_SIM, opt.isClusterOneCoreActOnly,
+                                                        is_use_mask_zero)
+            if not metadata["isCloseMemoryCache"]:
+                xpu.passes.ttxpuir.add_tritonxpu_memory_cache_pass(pm, XPUBackend.buffer_len,
+                                                                   core_num) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if TTXPU_F_DTYPE_CONVERT:
+                xpu.passes.ttxpuir.add_tritonxpu_dtype_convert_pass(pm, opt.arch)
+            xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, True)
+            # M2/M3's decision half, taken here because the terminal states are
+            # E-independent at this position. Tiers 1 and 2 need a fixed per-core
+            # geometry, so they stay in unroll_control below and are recorded as
+            # deferred. Writes only triton_xpu.tile_decision -- read back and
+            # erased by add_tritonxpu_tile_analysis_pass -- and only under
+            # TRITONXPU_TILE_DECIDE=1.
+            xpu.passes.ttxpuir.add_tritonxpu_tile_decide_pass(pm, True)
+            if not metadata["isCloseCoreTiling"]:
+                xpu.passes.ttxpuir.add_tritonxpu_core_tiling_pass(
+                    pm, 0, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                    metadata["isAutoCoreTiling"]) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            # xpu.passes.ttxpuir.add_tritonxpu_lm_to_sm_pass(pm)
+            passes.common.add_cse(pm)
+            if not metadata["isCloseOffsetAnalysis"]:
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(pm, False) if not TTXPU_O_CLOSE_OPT else None
+                xpu.passes.ttxpuir.add_tritonxpu_offset_state_pass(
+                    pm, TTXPU_D_OFFSET_STATE, XPUBackend.buffer_len,
+                    is_use_mask_zero) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=TRITONXPU_DUMP_OFFSET_STATE
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(
+                    pm, True) if not TTXPU_O_CLOSE_OPT else None  # aggressive: fix offsetState=-1 using scalar analysis
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_pass(pm, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                                                           is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_mask_pass(pm, opt.isClusterOneCoreActOnly, is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+            if not metadata["isCloseInterleave"] and TTXPU_F_INTERLEAVE:
+                xpu.passes.ttxpuir.add_tritonxpu_interleave_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, False)
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_alloca_pass(pm, XPUBackend.buffer_len, core_num)
+            if not metadata["isCloseMemoryAsync"]:
+                xpu.passes.ttxpuir.add_tritonxpu_async_load_schedule_pass(
+                    pm, 0) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            if not metadata["isCloseUnrollControl"]:
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            xpu.passes.ttxpuir.add_tritonxpu_store_control_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_other_sim_pass(pm, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_memory_inplace_pass(pm, XPUBackend.buffer_len,
+                                                                 core_num) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+                if int(os.environ.get("TRITONXPU_LOOP_INVARIANT_STAGING", 0)):
+                    xpu.passes.ttxpuir.add_tritonxpu_loop_invariant_staging_pass(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+    
+        try:
+&gt;           pm.run(mod, 'make_ttxir')
+E           RuntimeError: PassManager::run failed: loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":87:15): 'tt.store' op failed to verify that mask type matches ptr type
+E           loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":80:0): Failures have been detected while processing an MLIR pass pipeline
+E             note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+
+../../site/triton/backends/xpu/compiler.py:593: RuntimeError</failure></testcase><testcase classname="work.2026-12-15.issue-pr-summary.independent.builds.base.tests.guardstore.test_local_store" name="test_binary[store-512-bf16]" time="0.009"><failure message="RuntimeError: PassManager::run failed: loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:87:15): 'tt.store' op failed to verify that mask type matches ptr type&#10;loc(&quot;/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py&quot;:80:0): Failures have been detected while processing an MLIR pass pipeline&#10;  note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`">kind = 'bf16', width = 512, mode = 2
+
+    @pytest.mark.parametrize('kind', ['fp16','bf16'])
+    @pytest.mark.parametrize('width',[128,256,512])
+    @pytest.mark.parametrize('mode',[0,2],ids=['select','store'])
+    def test_binary(kind,width,mode):
+        fn = explicit if mode else local_tile
+        args = {'desc': f'tensordesc&lt;{kind}[8,{width}]&gt;', 'out':'*fp32'}
+        src = ASTSource(fn, args, constexprs=dict(N=width-5,B=width,R=8,MODE=mode),
+                        attrs={(1,):[('tt.divisibility',16)]})
+&gt;       result = triton.compile(src, target=GPUTarget('cuda',3,1),
+                                options=dict(num_stages=1,num_warps=4,is_sdnn=False))
+
+test_local_store.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../site/triton/compiler/compiler.py:428: in compile
+    cur_module = run_stage(ext, compile_ir, cur_module)
+../../site/triton/compiler/compiler.py:349: in run_stage
+    next_module = compile_ir(module, metadata)
+../../site/triton/backends/xpu/compiler.py:975: in &lt;lambda&gt;
+    stages["ttxir"] = lambda src, metadata: self.make_ttxir(src, metadata, options)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+mod = &lt;triton._C.libtriton.ir.module object at 0x71bfe108c0e0&gt;
+metadata = {'allow_fp8e4b15': False, 'allow_fp8e4nv': True, 'allowed_dot_input_precisions': ('ieee', 'tf32'), 'arch': 3, ...}
+opt = XPUOptions(arch=3, grid=(1, 1, 1), debug=False, instrumentation_mode='', sanitize_overflow=True, cluster_num=12, core_...range=':0', num_warps=4, num_ctas=-1, num_stages=1, use_int4_w4a8=False, load_tile_size=131072, fold_equal_to_one=True)
+
+    @staticmethod
+    def make_ttxir(mod, metadata, opt):
+        metadata["xpu_arch"] = opt.arch
+        metadata["is_tle"] = XPUBackend.is_tle_kernel(mod)
+        from triton.runtime._distributed import DistributedRtContext
+        metadata["flagcx_implicit_args"] = bool(DistributedRtContext().is_lite_mode and metadata["is_tle"])
+        metadata["is_sdnn"] = opt.is_sdnn or xpu.is_sdnn_kernel(mod)
+        # tensor_args drives the launch-time scaled-buffer quantization (findmax +
+        # cast_te) in device/xpu3/launch.cpp, which replaces the input pointer with
+        # a fresh quantized buffer and APPENDS a scale param. That is only correct
+        # when the kernel was actually compiled to consume those scale params, i.e.
+        # when TritonConvertTypePass ran in TO_F16 (XMLIR_MATMUL_FAST_MODE=1) or
+        # w4a8 mode and appended the matching max_a_ptr/max_b_ptr arguments (see
+        # ConvertType.cpp convertBF16ToF16/convertI8ToI4). For the default TO_F32
+        # path (plain bf16 dot) no scale param is added, so a non-empty tensor_args
+        # makes launch.cpp append a spurious scale param, shifting gridX/Y/Z and
+        # handing the kernel a wild quantized buffer base -&gt; illegal memory access.
+        # Gate on the same condition that selects the quantizing mode.
+        _needs_scale_args = metadata["use_int4_w4a8"] or int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0)) == 1
+        metadata["tensor_args"] = xpu.get_tensor_args(mod, []) if (metadata["is_sdnn"] is True
+                                                                   and _needs_scale_args) else []
+        metadata["shared"] = (-1)  # TODO: invalid value, just to keep CompiledKernel _init_handles() success
+    
+        max_buffer_size = metadata["buffer_size_limit"]
+        tle_smem_vec = not metadata["isCloseTLESmemVec"]
+        tle_vec = not metadata["isCloseTLEVec"]
+        elem_bytes = int(os.environ.get("TRITONXPU_ELEMBYTES", 0))
+        groups_per_cluster = metadata["groups_per_cluster"]
+        unroll_num = metadata["unroll_num"]
+        vrf_budget = metadata.get("vrf_budget", 24)
+        XPUBackend.buffer_len = xpu.get_buffer_len(mod, max_buffer_size, elem_bytes)
+        # print(f"XPUBackend.buffer_len = {XPUBackend.buffer_len}")
+        core_num = metadata["core_num"]
+        # F/O Prefix For Function/Optimization Macro
+        is_use_mask_zero = metadata["is_use_mask_zero"]
+        if is_use_mask_zero:
+            warnings.warn(
+                'XRE Version Must Be More than 5.0.21.37 (After 2025.07.22). And echo 1 &gt; /proc/kunlun/dev4/dma_excp_mask',
+                UserWarning)
+        TTXPU_F_INTERLEAVE = 0 if metadata["grid"] != (12, 1, 1) else int(os.environ.get("TRITONXPU_INTERLEAVE", 1))
+        TTXPU_F_OHTER_VALUE_SIM = int(os.environ.get("TRITONXPU_OTHER_SIM", 0))
+        TTXPU_F_DTYPE_CONVERT = 0 if metadata["isCloseDtypeConvert"] else int(
+            os.environ.get("TRITONXPU_DTYPE_CONVERT", 1))
+        TTXPU_O_ATOMIC_SIM = 0 if metadata["isCLOSE_TTXPU_O_ATOMIC_SIM"] else int(
+            os.environ.get("TRITONXPU_ATOMIC_SIM", 1))
+        TTXPU_O_CLOSE_OPT = int(os.environ.get("TRITONXPU_CLOSE_OPTIMIZE", 0))
+        TTXPU_D_OFFSET_STATE = int(os.environ.get("TRITONXPU_DUMP_OFFSET_STATE", 0))
+        TTSDNN_F_MATMUL_FAST_MODE = int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0))
+        TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
+        TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
+    
+        if opt.isClusterOneCoreActOnly and TTXPU_F_OHTER_VALUE_SIM:
+            assert 0, "isClusterOneCoreActOnly and TRITONXPU_OTHER_SIM can't act simultaneously"
+    
+        pm = ir.pass_manager(mod.context)
+        pm.enable_debug()
+        passes.ttir.add_loop_aware_cse(pm)
+        if metadata["is_tle"]:
+            if metadata["flagcx_implicit_args"]:
+                xpu.passes.ttxpuir.add_params_for_distribution(pm)
+            # TLE path: independent IR pipeline, skip all normcopy optimization passes.
+            # TritonToTritonXPU adds ClusterLayout encoding needed for type conversion.
+            # TLE-specific ops (tle_copy_g2l/l2g, tle_local_ptr) + triton.load/store
+            # will be lowered directly in TritonXPUToLLVM.
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num,
+                                                                    isTLE=True)
+            if not metadata["isCloseCoreTiling"]:
+                # Core-tile a 2D row-reduce (axis=1) across the core grid. Runs
+                # before tle_legalize (reduce is still tt.reduce). RowTiled when
+                # M % core_num == 0 (whole rows per core, local reduce); LargeN
+                # when 2 &lt;= M | core_num (row split across cores, cross-core
+                # reduce). Safe no-op otherwise.
+                xpu.passes.ttxpuir.add_tritonxpu_tle_core_tiling_pass(pm, 0, XPUBackend.buffer_len,
+                                                                      core_num)  # dumpFlag=0
+            # Software-pipeline the GM-&gt;LM/SM fills. Must run BEFORE tle_legalize,
+            # which rewrites the loop body the rotation is built from. The budget
+            # checks inside run even when the rewrite is disabled, so this call is
+            # unconditional; only the rewrite is gated on TRITONXPU_TLE_PIPELINE.
+            # The LM budget is the stricter of the XTDK stack-size limit (which
+            # TRITON_TUNE_BUFFER_LM_SIZE moves, default 8000) and the 8KB physical
+            # LM, since exceeding either one fails the build. num_stages stays 1
+            # (= off) at module level: a loop opts in with tl.range(num_stages=2),
+            # which lands as tt.num_stages on the scf.for.
+            lm_bytes_limit = min(int(os.environ.get("TRITON_TUNE_BUFFER_LM_SIZE", 8000)), 8192)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_pipeline_pass(pm, bool(int(os.environ.get("TRITONXPU_TLE_PIPELINE",
+                                                                                           0))), 1, 1, lm_bytes_limit)
+            xpu.passes.ttxpuir.add_tritonxpu_tle_legalize_pass(pm)  # dumpFlag=0
+            # Assign static SM byte offsets to cluster-shared (scope=smem) TLE
+            # buffers before the LLVM lowering reads xpu.sm_offset in the
+            # alloc / copy_g2l / local_ptr SM branches. No-op when there are no
+            # smem buffers. Must run after tle_legalize (the smem local_alloc
+            # ops still exist) and before make_llir.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_sm_alloc_pass(pm)
+            # Promote bf16 compute to f32 and leave the bf16 &lt;-&gt; f32 conversion on
+            # the LM boundary, where XPUTLETriton{Load,Store}OpConversion fuses it
+            # (XPU3 has no bf16 ALU and no bf16 convert instruction). Must run
+            # before normalize/vectorize so the chain is already f32 by then.
+            xpu.passes.ttxpuir.add_tritonxpu_tle_dtype_convert_pass(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                # Pre-vectorization normalization, split out of vectorize's own
+                # prologue (step 1.5). Must stay immediately before it.
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                # Peak live-vector pressure is only defined after vectorization.
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+            if not metadata["isCloseUnrollControl"] and metadata["tle_relieve_pressure"]:
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                # LoopGrid: wraps kernel body in a cluster loop and appends gridX/Y/Z
+                # arguments that xpuLaunchKernel passes at the end of kernel_params.
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_insert_device_init_pass(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_symbol_dce(pm)
+        elif metadata["is_sdnn"]:
+            xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
+            if metadata["use_int4_w4a8"] == True:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
+            else:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, TTSDNN_F_MATMUL_FAST_MODE)
+            xpu.passes.ttsdnnir.add_convert_triton_to_tritonsdnn_pass(pm, opt.arch, opt.load_tile_size)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_linalg_to_tritonsdnn_pass(pm, opt.arch)
+            passes.ttir.add_loop_aware_cse(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_legalize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_merge_extern_ew_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_resolve_layout_conflict_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_ds_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_mma_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_transpose_ew_pass(pm)
+            # Last combine-before, so it also materializes the sdnn.broadcast
+            # ops the fold patterns left behind into ds{batch} (+ rs{format});
+            # the earlier run must leave them alone for
+            # resolve-layout-conflict.
+            xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch, lower_broadcast=True)
+            # Wrap orphan linalg.generic into sdnn.core_specialize AFTER the
+            # combine-before fusion, so elementwise generics are first fused into a
+            # minimal number of ops (avoids fragmenting into many tiny
+            # core_specialize regions). Must run before bufferize (which lowers the
+            # wrapped linalg to loops).
+            # FlagTree: the prebuilt v0.3.6.7.1 SDNN objects do not export this
+            # binding yet (it ships with the sync source d116bdf4 rebuild).
+            if hasattr(xpu.passes.ttsdnnir, "add_tritonsdnn_wrap_fallback_pass"):
+                xpu.passes.ttsdnnir.add_tritonsdnn_wrap_fallback_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_eliminate_mma_acc_zero_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_optimize_rc_layout_pass(pm, opt.arch)
+            # tle.dsa.copy retargets the load's DMA at the user's buffer,
+            # dropping the staging copy the load would otherwise leave behind.
+            # The buffer itself is already a memref.alloc from tracing.
+            # Kept immediately before Bufferize, as it was on the 3.6 line.
+            xpu.passes.ttsdnnir.add_tritonsdnn_dsa_copy_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_bufferize_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_mx_scale_layout_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
+            if opt.exp_range != ":0":
+                res = parse_floating_range_string(opt.exp_range)
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
+            else:
+                xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
+            xpu.passes.ttsdnnir.add_tritonsdnn_loop_grid_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_hoist_loop_invariant_dma_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_pipeline_pass(pm, opt.arch)
+            xpu.passes.ttsdnnir.add_tritonsdnn_multi_buffer_pass(pm, opt.arch, opt.num_stages)
+            xpu.passes.ttsdnnir.add_tritonsdnn_lower_rc_subview_pass(pm, opt.arch)
+            passes.common.add_symbol_dce(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+        else:
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_extern_ew_pass(pm)
+            xpu.passes.ttxpuir.add_convert_triton_to_tritonxpu_pass(pm, opt.arch, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_print_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_gm2lm_pass(pm, opt.arch, TTXPU_O_ATOMIC_SIM, opt.isClusterOneCoreActOnly,
+                                                        is_use_mask_zero)
+            if not metadata["isCloseMemoryCache"]:
+                xpu.passes.ttxpuir.add_tritonxpu_memory_cache_pass(pm, XPUBackend.buffer_len,
+                                                                   core_num) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if TTXPU_F_DTYPE_CONVERT:
+                xpu.passes.ttxpuir.add_tritonxpu_dtype_convert_pass(pm, opt.arch)
+            xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, True)
+            # M2/M3's decision half, taken here because the terminal states are
+            # E-independent at this position. Tiers 1 and 2 need a fixed per-core
+            # geometry, so they stay in unroll_control below and are recorded as
+            # deferred. Writes only triton_xpu.tile_decision -- read back and
+            # erased by add_tritonxpu_tile_analysis_pass -- and only under
+            # TRITONXPU_TILE_DECIDE=1.
+            xpu.passes.ttxpuir.add_tritonxpu_tile_decide_pass(pm, True)
+            if not metadata["isCloseCoreTiling"]:
+                xpu.passes.ttxpuir.add_tritonxpu_core_tiling_pass(
+                    pm, 0, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                    metadata["isAutoCoreTiling"]) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            # xpu.passes.ttxpuir.add_tritonxpu_lm_to_sm_pass(pm)
+            passes.common.add_cse(pm)
+            if not metadata["isCloseOffsetAnalysis"]:
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(pm, False) if not TTXPU_O_CLOSE_OPT else None
+                xpu.passes.ttxpuir.add_tritonxpu_offset_state_pass(
+                    pm, TTXPU_D_OFFSET_STATE, XPUBackend.buffer_len,
+                    is_use_mask_zero) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=TRITONXPU_DUMP_OFFSET_STATE
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(
+                    pm, True) if not TTXPU_O_CLOSE_OPT else None  # aggressive: fix offsetState=-1 using scalar analysis
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_legalize_pass(pm, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                                                           is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_mask_pass(pm, opt.isClusterOneCoreActOnly, is_use_mask_zero)
+            passes.common.add_canonicalizer(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+            if not metadata["isCloseInterleave"] and TTXPU_F_INTERLEAVE:
+                xpu.passes.ttxpuir.add_tritonxpu_interleave_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            passes.common.add_canonicalizer(pm)
+            if not metadata["isCloseVectorization"]:
+                compareFusion = int(os.environ.get("TRITONXPU_COMPARE_FUSION", 0))
+                xpu.passes.ttxpuir.add_tritonxpu_normalize_pass(
+                    pm, 0, compareFusion) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+                xpu.passes.ttxpuir.add_tritonxpu_vectorizability_analysis_pass(pm, True, tle_smem_vec, tle_vec, False)
+                xpu.passes.ttxpuir.add_tritonxpu_vectorize_pass(
+                    pm, 0, compareFusion, opt.per_op_decision, tle_smem_vec,
+                    tle_vec) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            passes.common.add_canonicalizer(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_alloca_pass(pm, XPUBackend.buffer_len, core_num)
+            if not metadata["isCloseMemoryAsync"]:
+                xpu.passes.ttxpuir.add_tritonxpu_async_load_schedule_pass(
+                    pm, 0) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
+            if not metadata["isCloseUnrollControl"]:
+                xpu.passes.ttxpuir.add_tritonxpu_tile_analysis_pass(pm, vrf_budget)
+                xpu.passes.ttxpuir.add_tritonxpu_unroll_control_pass(
+                    pm, XPUBackend.buffer_len, core_num, is_use_mask_zero, unroll_num, vrf_budget,
+                    metadata["budget_tiling"], metadata["pin_unroll_num"],
+                    metadata["open_decision_entry"]) if not TTXPU_O_CLOSE_OPT else None
+            xpu.passes.ttxpuir.add_tritonxpu_store_control_pass(pm) if not TTXPU_O_CLOSE_OPT else None
+            if not TTXPU_F_OHTER_VALUE_SIM:
+                xpu.passes.ttxpuir.add_tritonxpu_other_sim_pass(pm, XPUBackend.buffer_len, core_num)
+            xpu.passes.ttxpuir.add_tritonxpu_memory_inplace_pass(pm, XPUBackend.buffer_len,
+                                                                 core_num) if not TTXPU_O_CLOSE_OPT else None
+            if not metadata["isCloseClusterLoopGrid"]:
+                xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
+                xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
+                if int(os.environ.get("TRITONXPU_LOOP_INVARIANT_STAGING", 0)):
+                    xpu.passes.ttxpuir.add_tritonxpu_loop_invariant_staging_pass(pm)
+            passes.common.add_cse(pm)
+            passes.common.add_licm(pm)
+            passes.common.add_symbol_dce(pm)
+    
+        try:
+&gt;           pm.run(mod, 'make_ttxir')
+E           RuntimeError: PassManager::run failed: loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":87:15): 'tt.store' op failed to verify that mask type matches ptr type
+E           loc("/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/base/tests/guardstore/kernels.py":80:0): Failures have been detected while processing an MLIR pass pipeline
+E             note: Pipeline failed while executing [`TritonXPUTLECoreTiling` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`
+
+../../site/triton/backends/xpu/compiler.py:593: RuntimeError</failure></testcase></testsuite></testsuites>

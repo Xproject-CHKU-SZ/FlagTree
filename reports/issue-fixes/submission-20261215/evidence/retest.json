@@ -1,0 +1,257 @@
+{
+  "source": "reports/issue-fixes/review-20261212/results.json",
+  "revision": "c85deb785b2b99c656c77767390b72cd5871b875",
+  "stack": {
+    "files": [
+      "python/tutorials/05-layer-norm.py",
+      "third_party/xpu/backend/compiler.py",
+      "third_party/xpu/device/trigonometric.xpu",
+      "third_party/xpu/docs/xpu3/how_to_write_kernel_skills/how_to_write_reduce/references/reduce_envelope.md",
+      "third_party/xpu/include/triton/Analysis/ReductionScratch.h",
+      "third_party/xpu/lib/Analysis/NewAnalysis/Utility.cpp",
+      "third_party/xpu/lib/Analysis/TileAnalysis.cpp",
+      "third_party/xpu/lib/Analysis/Utility.cpp",
+      "third_party/xpu/lib/Analysis/VectorizabilityAnalysis.cpp",
+      "third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/AllocateXPUSharedMemory.cpp",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/MakeRangeOpToLLVM.cpp",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/RematerializeIndex.h",
+      "third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp",
+      "third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp",
+      "third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp",
+      "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+      "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp",
+      "third_party/xpu/python/src/specialize.cc",
+      "third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py",
+      "third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py",
+      "third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py",
+      "third_party/xpu/python/test/unit/language/test_tle_in_kernel_descriptor.py",
+      "third_party/xpu/python/test/unit/language/test_xpu_descriptor_lm_padding.py",
+      "third_party/xpu/python/test/unit/language/test_xpu_exp2.py",
+      "third_party/xpu/python/test/unit/runtime/test_jit.py",
+      "third_party/xpu/python/triton/runtime/jit.py",
+      "third_party/xpu/test/test_masked_local_load.py",
+      "third_party/xpu/test/test_plain_kl3_column_reduction.py",
+      "third_party/xpu/test/test_public_exp2.py",
+      "third_party/xpu/test/test_reduce_scratch_allocation.py",
+      "third_party/xpu/test/test_scalar_erf.py",
+      "third_party/xpu/test/test_tle_axis_reduction.py",
+      "third_party/xpu/triton_xpu.cc"
+    ],
+    "base": "c85deb785b2b99c656c77767390b72cd5871b875",
+    "tree": "500137a671b2201633d01b203aa4e210c58b9304",
+    "sha256": "72af9a48c9269413800eb8c630960205716aef06d4190de5524c333cc2ce72a0",
+    "order": [
+      "D03",
+      "U24",
+      "M139",
+      "U05",
+      "F17",
+      "U12",
+      "U13",
+      "U14",
+      "U27a",
+      "M09",
+      "U20",
+      "U26e",
+      "U26b",
+      "U26c"
+    ]
+  },
+  "topics": [
+    {
+      "id": "D03",
+      "title": "等价启动网格重复编译",
+      "baseline": "8 次预热产生 5 个缓存项，0/6 通过",
+      "outcome": "缓存项保持为 1，6/6 通过。",
+      "review": "4 个等价回调曾按对象身份计入缓存键。改为按求值后的网格尺寸缓存，同时验证真实发射和不同网格。",
+      "recommendation": "验证通过"
+    },
+    {
+      "id": "U24",
+      "title": "公开 FP32 exp2 拖慢 SiLU",
+      "baseline": "SiLU 中位数 15.576 ms，589,848 项中分类错误 9,218 个",
+      "outcome": "中位数 0.796 ms，20/20 对更快，分类错误归零。",
+      "review": "替换常用区间的软件双精度运算并修正正溢出。仅切换设备库，同进程同流交错计时，SiLU 共 4,194,304 个元素。两版有限值最多差 1 ULP，SiLU 对 eager 最大绝对误差均为 4.77×10⁻⁷。与 F17 入口不同。 25 项包复核 589,848 项，最大 1 ULP，分类差异 0。",
+      "recommendation": "验证通过"
+    },
+    {
+      "id": "M139",
+      "title": "标量 FP32 erf 性能与负零",
+      "baseline": "中位数 317.49 µs，负零变为正零",
+      "outcome": "中位数 271.00 µs，20/20 对更快，保留负零。",
+      "review": "移除软件 FP64 除法。65,536 项相对 CPU FP64 的最大绝对误差从 3.03×10⁻⁷ 增至 4.49×10⁻⁷，仍低于 6×10⁻⁷。审核时请同时考虑提速与误差。",
+      "recommendation": "关注误差"
+    },
+    {
+      "id": "U05",
+      "title": "FP32 tanh 饱和与小输入",
+      "baseline": "普通及 TLE 的默认、标量路径均失败",
+      "outcome": "4/4 通过，每条路径覆盖 91,136 个 FP32 输入。",
+      "review": "对饱和区和近零区分别处理。回归检查带符号零、极小值逐位相等、饱和值及非有限值。",
+      "recommendation": "验证通过"
+    },
+    {
+      "id": "F17",
+      "title": "普通 tl.exp2 底数错误",
+      "baseline": "exp2(3) 得 20.085537，0/2 通过",
+      "outcome": "结果为 8，块长 256、8192 均通过。",
+      "review": "纠正将二为底的指数降为自然指数的映射。沿用 #1248，两种块长在基线均能编译，仅覆盖底数错误，不宜关闭整条 Issue。 另查累计包。SDNN 单算及 GEMM 尾部默认 exp(1)、exp2(1) 均为 1。显式 -10:5 时 exp 通过 3,072 项，exp2 表起点仍为 −15.984375，1,537 个正数全部超差。",
+      "recommendation": "仅覆盖底数"
+    },
+    {
+      "id": "U12",
+      "title": "SM86 兼容目标选择错误",
+      "baseline": "显式 SM86 误选 xpu86，LLVM 19 报错，原生 KL3 得 561",
+      "outcome": "两种入口均解析为 KL3，结果均为 561。",
+      "review": "在活动设备为 KL3 时将兼容目标映射为实际 XPU。未测试 NVIDIA 设备。",
+      "recommendation": "验证通过"
+    },
+    {
+      "id": "U13",
+      "title": "核内构造 BF16 描述符",
+      "baseline": "ConvertTritonXPUToLLVM 留下未转换的操作，复制无法执行",
+      "outcome": "15×128 目标区域逐项一致，区域外哨兵完好。",
+      "review": "补齐核内描述符转换，保留 DMA 搬运的行距与偏移。源、目的行距分别为 144 和 160。建议先审本项，再审 U14。",
+      "recommendation": "先于 U14"
+    },
+    {
+      "id": "U14",
+      "title": "TLE 的 BF16 全局指针读写",
+      "baseline": "两种形状只有全 DMA 路径通过，共 2/8",
+      "outcome": "8/8 通过，另有 11 项编译条件检查通过。",
+      "review": "依赖 U13。在 BF16 全局边界暂存数据，维持寄存器内类型。共 327,680 个输出，按该回归的 atol 0.03、rtol 0.003 核对，输入和哨兵完好。基于 U13 提交时使用增量补丁。 25 项包的 19 项新回归通过，历史 mixed-output.ttir 第 64 行仍在 TritonXPUTLEDtypeConvert 拒绝 tt.store。",
+      "recommendation": "仍有原始输入失败"
+    },
+    {
+      "id": "U27a",
+      "title": "三级流水的缓冲区地址空间",
+      "baseline": "6 种组合中仅每核 32 B、三级流水失败",
+      "outcome": "6/6 通过，每组 64 个行和均正确。",
+      "review": "标量地址计算误用默认指针。继承轮转缓冲的地址空间，覆盖每核 32/64 B 和 1 至 3 级流水。",
+      "recommendation": "验证通过"
+    },
+    {
+      "id": "M09",
+      "title": "长内核名导致编译或发射失败",
+      "baseline": "入口名长度 12、228、287 中仅 12 成功",
+      "outcome": "3/3 编译并发射，每个内核 128 项全对。",
+      "review": "过长入口名触发转换工具和文件名长度限制。对长名字保留前缀并追加哈希，同时保留原名元数据。",
+      "recommendation": "验证通过"
+    },
+    {
+      "id": "U20",
+      "title": "LayerNorm 教程高偏置失准",
+      "baseline": "单位仿射下 524,288 个输出中 191 个超差",
+      "outcome": "中心化后 0 个超差，随机仿射前后均为 0。",
+      "review": "从两份实际教程源码提取前向函数，在同一原生运行时对照 CPU FP64。行首中心化减小均值误差。未测试反向。",
+      "recommendation": "验证通过"
+    },
+    {
+      "id": "U26e",
+      "title": "普通与 TLE 逐列归约",
+      "baseline": "8×1024 原例布局形状冲突，普通回归仅 6/48 通过",
+      "outcome": "131,072 个列和全对，无输入或哨兵变化。普通 48/48、TLE 90/90、缓存检查 6/6。",
+      "review": "保留非归约列并按每核实际槽位分配累加缓存。共 144 项，包含历史 U26f、U26g 的覆盖，按一份 PR 计。",
+      "recommendation": "验证通过"
+    },
+    {
+      "id": "U26b",
+      "title": "本地内存逐元素掩码读取",
+      "baseline": "掩码与指针类型不匹配，13 项全失败，原例 4/8 编译失败",
+      "outcome": "13/13 通过，其中原例 8 种组合均为 0 错行。",
+      "review": "保留私有本地内存的逐元素掩码与回填值。13 项由 12 项掩码回归和 1 项多组合原例构成。",
+      "recommendation": "验证通过"
+    },
+    {
+      "id": "U26c",
+      "title": "短 DMA 的尾部填充",
+      "baseline": "600×40,999 的 FP16、BF16 各错 600 行，回归 7/29",
+      "outcome": "两种精度均为 0 错行，29/29 通过。",
+      "review": "保留描述符的零或 NaN 填充模式，并在短 DMA 完成后填满剩余位置。大形状用例单列，未重复计入 29 项。",
+      "recommendation": "验证通过"
+    },
+    {
+      "id": "U06",
+      "title": "多行仿射 LayerNorm 错值",
+      "baseline": "SDNN 最大绝对误差 11.80043",
+      "outcome": "同一 SDNN 内核，超差数 4,180,563 → 3,271,273 → 0。最终最大绝对误差 1.91×10⁻⁶。",
+      "review": "归约结果紧密存放，逐行运算按 32 个 FP32 的行距访问。按消费者转换布局后，还需让除法逐行取分母。R=8、16 通过，R=1 和均值改乘倒数的变体仍错。",
+      "recommendation": "原例通过，仍有反例"
+    },
+    {
+      "id": "U08a",
+      "title": "在线 Softmax 分母的布局冲突",
+      "baseline": "原始 MLIR 在 CoreTiling 的 tt.addptr 报布局不一致",
+      "outcome": "原始 IR 通过 CoreTiling。补入输出指针的索引来源后，重建内核的 4、8、16 行分块均正确，保护位未改写。",
+      "review": "循环结果上找不到行索引来源，行偏移和输出指针被分到不同布局。只给 tt.addptr 补转换仍会在 16 行时错 345 项并改写 3 个保护位，应排除此方案。",
+      "recommendation": "原始 IR 与 3 组写回通过"
+    },
+    {
+      "id": "U29c",
+      "title": "SDNN 归一化缺少 rsqrt 符号",
+      "baseline": "原式链接时找不到 xpu::math_rsqrt",
+      "outcome": "换库后原式链接成功，仍有 456,257 项超差。再让标量运算使用紧密行缓冲后，原式 0 / 524,288 超差，最大绝对误差 2.38×10⁻⁶。",
+      "review": "CMake 从依赖子目录的上一级取了缺少 math_rsqrt 的库。每组后 7 行的减均值变成加均值。1/sqrt 另有共用首行分母的问题，修两处后也归零。",
+      "recommendation": "原式链接与数值通过"
+    },
+    {
+      "id": "U19",
+      "title": "独立 FP32 sigmoid 耗时",
+      "baseline": "Triton 中位数 111.59 µs",
+      "outcome": "本地对连续 FP32 sigmoid 和 SiLU 默认启用。原始 419 万元素用例含 JIT 调用，从 91.21 降至 65.49 µs，耗时减少 28.2%，同轮 eager 为 60.15 µs。",
+      "review": "双缓冲每次预读一块，每核 256 或 512 个数，保留小网格和尾块回退。预编译连发均摊 76.84→50.89 µs。纯事件也能重现设备同步等待，底层原因待查。 2026-12-12，U38 至 U42 修正后的 FP32 Sigmoid，每种对照 393 对。官方加 U19、工作区加 U19 相对旧入口每次同步节省 1.639、1.781 µs，仍比 eager 多用 3.040、2.759 µs。本地续验已覆盖直接描述符及尾块、常用浮点取负的零符号、SDNN BF16 常量、嵌套操作数与 BF16 微小字面量。极端位型和未测场景仍保留。 官方构建回归 184/184，官方加 U19 专项 116/116，工作区 227/227。历史版与现版分别记录。",
+      "recommendation": "本地默认启用，仍有 JIT 开销"
+    },
+    {
+      "id": "U16",
+      "title": "XPU DSA 缺少 local_ptr",
+      "baseline": "XPU DSA 未导出 local_ptr",
+      "outcome": "可在 #1111 补充 XPU 的接口证据。",
+      "review": "仅检查导出符号，注意区分 tle.gpu.local_ptr 与 tle.dsa.local_ptr。",
+      "recommendation": "已有讨论"
+    },
+    {
+      "id": "U09",
+      "title": "已合并的条件分支修复",
+      "baseline": "PR #1797 已合并",
+      "outcome": "3 份原始 TTIR 与交换分支版本共 6/6 通过。",
+      "review": "每次执行完整 2048×2048 网格，分别对照 P800 eager FP32 和 CPU FP32，均 0 超差，尾部哨兵完好。可跟帖补充证据。 20 项包同组测试 3/3 通过。另加 M31、M103、M119、M140、M141 后 3/3 在编译期失败，诊断为 unroll control cannot narrow hoisted operand。尚未分离到单项。",
+      "recommendation": "已合并，组合有回退"
+    },
+    {
+      "id": "F20",
+      "title": "编译错误误报资源耗尽",
+      "baseline": "PR #1709 已合并",
+      "outcome": "3 份 generic 输入通过，混合输出用例准确报出 tt.store 类型错误。",
+      "review": "4 份 TTIR 均未误报 uni_sram 耗尽。最后一例用于检查诊断，不计作成功编译。",
+      "recommendation": "已合并"
+    },
+    {
+      "id": "N04",
+      "title": "LLVM 19 链接器打包",
+      "baseline": "原版在两种收集时序下均打入链接器",
+      "outcome": "原生运行时的 8 项 tle.raw 向量加法通过。",
+      "review": "保留撤回决定。另做 4 组打包收集实验，均在 wheel 中找到链接器。设备测试使用原生分阶段构建，未重装完整发行 wheel。",
+      "recommendation": "维持撤回"
+    },
+    {
+      "id": "M58",
+      "title": "不对齐周期掩码的 DMA 搬运",
+      "baseline": "原生编译得到 8,728 字节设备程序",
+      "outcome": "本轮仅编译，未计时。",
+      "review": "旧环境性能数字未计入。待在当前 main 隔离验证搬运改动后再决定是否提 PR。",
+      "recommendation": "仅编译"
+    },
+    {
+      "id": "D05",
+      "title": "窄块写出逻辑范围",
+      "baseline": "用 #1962 两个示例未复现原报编译错误。单块 8×8 值全对，但各多写 192 个位置。",
+      "outcome": "D05 移植后额外写入 192 → 0，窄块回归 1/4 → 4/4。另测 #1954，仍多写 192 个位置，回归 1/4。",
+      "review": "独立对照，#1954 并非 #1962 的关联修复。两种初值下，按 32 元素行距每行第 9 至 32 个位置被改写，缓冲区外哨兵完好。D05 限制参与全局搬运的核心，覆盖本次额外写入，不能据此关闭 #1962。",
+      "recommendation": "独立补测"
+    }
+  ]
+}

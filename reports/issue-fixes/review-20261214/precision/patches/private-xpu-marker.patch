@@ -1,0 +1,31 @@
+diff --git a/work/2026-12-14/github-pr-review/fix/precision/stage_row.py b/work/2026-12-14/github-pr-review/fix/precision/stage_row.py
+--- a/work/2026-12-14/github-pr-review/fix/precision/stage_row.py
++++ b/work/2026-12-14/github-pr-review/fix/precision/stage_row.py
+@@ -14,7 +14,10 @@
+     sp.run(['zstd','-q','-3','--patch-from='+str(parent),target,'-o',delta],check=True)
+     print(name,base,delta.stat().st_size,flush=True)
+     d.put(str(delta),root+'/'+label+'.zst',timeout=300)
+-    overlays={}
++    # Only the new private copy receives this file. The parent may
++    # contain a literal backslash followed by the letter n.
++    marker=b'xpu'
++    overlays={'triton/FLAGTREE_BACKEND':(sha(marker),base64.b64encode(zlib.compress(marker)).decode())}
+     for k,p in [('triton/backends/xpu/compiler.py',Path(meta['compiler'])),('triton/backends/xpu/xpu3/lib/libdevice-xpu3s.bc',source/bc)]:
+         overlays[k]=(sha(p),base64.b64encode(zlib.compress(p.read_bytes())).decode())
+     if 'libdevice_py' in meta:
+diff --git a/work/2026-12-14/github-pr-review/retest/stage.py b/work/2026-12-14/github-pr-review/retest/stage.py
+--- a/work/2026-12-14/github-pr-review/retest/stage.py
++++ b/work/2026-12-14/github-pr-review/retest/stage.py
+@@ -34,6 +34,12 @@
+             z.writestr('hashes.json',json.dumps(items))
+             z.writestr('reference.json',json.dumps(checks))
+         else:
++            # This test builds XPU packages. Do not inherit an untracked
++            # backend marker from the donor runtime used for hard links.
++            marker_name='triton/FLAGTREE_BACKEND'
++            marker_bytes=b'xpu'
++            items[marker_name]=hashlib.sha256(marker_bytes).hexdigest()
++            z.writestr(marker_name,marker_bytes)
+             o=t/'obj'/key
+             info=read(rt/(key+'-build.json'))
+             assert info['lib']==sha(o/'libtriton.so') and info['compiler']==sha(o/'compiler.py')

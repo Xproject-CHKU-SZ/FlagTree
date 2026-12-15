@@ -1,0 +1,102 @@
+{
+  "id": "M189",
+  "title": "XPU 分析目标缺少生成步骤依赖",
+  "original_title": "XPU 分析目标缺少 TritonTableGen 依赖，冷构建可能缺少 Dialect.h.inc",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "CMake 编译顺序",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M189",
+  "assessment": "新补",
+  "selected": "M189",
+  "issue": "drafts/M189/issue.md",
+  "pr_group": "M189",
+  "status": "已修复并验证独立目标，非算术项",
+  "fix": "声明目标依赖，保证生成步骤先于分析目标。",
+  "observation": "重跑补齐 12 个生成步骤，目标对象与实测版本哈希一致。",
+  "files": [
+    "third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt"
+  ],
+  "related": [
+    "M188",
+    "M178"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 9,
+  "unavailable": [],
+  "pr": "drafts/M189/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + PR 草稿",
+  "type": "新增草稿",
+  "editorial": "**定位**　TritonXPUAnalysis 没有显式依赖 TritonTableGen（CMakeLists.txt）。\n\n**后果**　冷构建时可能先编译再生成所需头文件。\n\n**处理**　声明目标依赖，保证生成步骤先于分析目标。\n\n**验证**　重跑补齐 12 个生成步骤，目标对象与实测版本哈希一致。\n\n累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "从新构建目录单独编译 StructuredIdAnalysis.cpp.o，完成 XPU 头文件生成后仍找不到 triton/Dialect/Triton/IR/Dialect.h.inc。完整构建的其他目标可能提前生成该文件。",
+  "original_evidence": "官方 6380a8882 加累计本地修订 P60，工作区 feaf3f969 加已有修订 N60，P800 KL3，SDNN 对象与配套位码 0.3.6.9.2。按 N56 配置重跑生成步骤和编译，补齐 12 个生成步骤，目标 SHA-256 a28f4fa3be8e 与已测试对象相同。CMake 链接图与官方 56 项预编译文件一致。",
+  "latest_notes": [
+    "2026-12-15 跨精度复核，整数传输、构建依赖与单位权重归约，M189。官方 6380a8882 加累计本地修订 P60，工作区 feaf3f969 加已有修订 N60，P800 KL3，SDNN 对象与配套位码 0.3.6.9.2。按 N56 配置重跑生成步骤和编译，补齐 12 个生成步骤，目标 SHA-256 a28f4fa3be8e 与已测试对象相同。CMake 链接图与官方 56 项预编译文件一致。"
+  ],
+  "source_refs": [
+    {
+      "label": "P60 与 N60 专项及原 TTIR 复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-60.json"
+    },
+    {
+      "label": "旧版、依赖升级和 INT64 反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-combo56.json"
+    },
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    },
+    {
+      "label": "工作区相对 N52 修改",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n60.patch"
+    },
+    {
+      "label": "官方 6380a8882 对应的累计修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p60.patch"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt",
+      "path": "third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt"
+    }
+  ]
+}

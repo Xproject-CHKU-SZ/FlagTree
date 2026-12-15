@@ -1,0 +1,25 @@
+# [XPU] TLE raw 晚链接混入两套目标库
+
+**错误定位**　`compiler.py`　晚链接时同时引入 Bigcore 和 SDNN 的设备库。
+
+**影响**　不属于当前目标的符号进入最终链接。
+
+**修复建议**　按当前目标筛选设备库，早期和晚期链接保持同一目标。
+
+**对照结果**　TLE raw 三种精度的原版均未能链接。独立补丁后 3/3 可执行，数值检查 0/3。再叠加数学函数修订，数值通过 3/3。
+
+本补丁修正链接库选择。完整的 tanh 数值检查同时需要低精度数学函数修订。
+
+FlagTree `c4133920e` · 2026-12-15 · P800 KL3 · 组合补丁
+
+<details>
+<summary>复现步骤</summary>
+
+解压 `M194-repro.zip`，在解压目录执行。各版本使用独立缓存。
+
+```bash
+export TRITON_CACHE_DIR="$(mktemp -d)"
+python3 -m pytest -q test_raw_target_tanh.py
+```
+
+</details>

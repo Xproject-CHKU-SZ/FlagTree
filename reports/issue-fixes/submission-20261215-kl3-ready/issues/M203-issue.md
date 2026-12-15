@@ -1,0 +1,25 @@
+# [XPU] FP64 写回 BF16 时发生二次舍入
+
+**错误定位**　`interpreter.py`　普通写回路径先把 FP64 转成 FP32，再编码为 BF16。
+
+**影响**　跨越舍入中点，261,116 个样本中有 65,278 项不同。
+
+**修复建议**　从原 FP64 值直接生成目标格式，保留相对中点的位置。
+
+**对照结果**　舍入、位模式和写回检查 14/21 → 21/21。
+
+仅覆盖解释器，使用 TRITON_INTERPRET=1。
+
+FlagTree `c4133920e` · 2026-12-15 · 测试机 · Python 解释器
+
+<details>
+<summary>复现步骤</summary>
+
+解压 `M202-repro.zip`，在解压目录执行。各版本使用独立缓存。
+
+```bash
+export TRITON_CACHE_DIR="$(mktemp -d)"
+TRITON_INTERPRET=1 python3 -m pytest -q test_interpreter_bits.py
+```
+
+</details>

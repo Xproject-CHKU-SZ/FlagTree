@@ -1,0 +1,231 @@
+{
+  "id": "U37",
+  "title": "构造标量时丢失负零",
+  "original_title": "显式浮点负零在构造标量时变为正零",
+  "date": "2026-12-14",
+  "group": "FlagTree 源码",
+  "component": "XPU 语言前端",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "U37、U39 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "U37",
+  "assessment": "新补",
+  "selected": "U37",
+  "issue": "drafts/U37/issue.md",
+  "pr_group": "U37",
+  "status": "本地已修复已测常量构造",
+  "fix": "显式浮点负零走同类型常量构造，保留零符号。",
+  "observation": "两套运行时的位型对照由 2/12 改善至 12/12。",
+  "files": [
+    "third_party/xpu/python/triton/language/semantic.py:scalar_constant",
+    "python/test/unit/runtime/test_xpu_signed_constant.py"
+  ],
+  "related": [
+    "U33",
+    "U36",
+    "U39",
+    "U40"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "U37",
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "variant-n15 gm",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/gm/receipt.json"
+    },
+    {
+      "label": "variant-n15 fill",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/fill/receipt.json"
+    },
+    {
+      "label": "variant-n15 shared",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/shared/receipt.json"
+    },
+    {
+      "label": "variant-n15 singleton",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/singleton/receipt.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 40,
+  "unavailable": [],
+  "pr": "drafts/U37/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　按数值等于零统一生成正零常量（semantic.py）。\n\n**后果**　显式负零的符号在算术前丢失。\n\n**处理**　显式浮点负零走同类型常量构造，保留零符号。\n\n**验证**　两套运行时的位型对照由 2/12 改善至 12/12。\n\nU37、U39 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "P800 KL3，官方 c85deb785 原生与同版加 U19，工作区 feaf3f969 加原有改动的 loc5。运行时增量 v4，哈希以 installed.json 和逐次回执为准。 在其上加入 v5 的显式负零常量修正。v6 另含实验性浮点取负改动，仅做对照。",
+  "original_evidence": "P800 两套运行时各 12 组，每组 7 次，写回 512 个元素。按原始字节判定，从整数对照 2/12 到 12/12。含正反顺序、冷热和关闭加速，cluster FP32、FP16、BF16、INT32，SDNN FP32、FP16。FP64 仅代码路径，未做设备验收。SDNN BF16 填充见 U40。",
+  "latest_notes": [
+    "2026-12-14 跨精度复核，SDNN 独立填充与常量传递，U37。在显式目标编译的常量构造链中，原生 c85deb785 三类浮点两条后端共六对正负零均生成相同二进制。五项组合 P 的 cluster 三类及 SDNN 的 FP32、FP16 已区分，SDNN BF16 到 LLVM 时仍丢负号。补 U40 后六对浮点均不同，Int32 两对按预期相同。暖缓存选核由 U36 单列。本轮 c85deb785 加五项修订再叠加独立增量，P6 与工作区 n5 的三组共 78 份二进制逐一相同。验证 LLVM 系数与 KL3 离线编译，新设备写回待验。",
+    "2026-12-14 跨精度复核，KL3 累计修订同卡复验，U37。官方 c85deb785 加累计修订 P20 与工作区 N15，P800 KL3 同卡隔离缓存。P20 正负零次序与热缓存变体 12/12 通过，覆盖 cluster 三种浮点及 Int32、SDNN FP32 与 FP16。另两套的 SDNN 三种填充值回归均通过。"
+  ],
+  "source_refs": [
+    {
+      "label": "运行时实测汇总",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/verified.json"
+    },
+    {
+      "label": "官方 c85deb785 发射补丁与测试",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-default.patch"
+    },
+    {
+      "label": "本地发射增量",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-workspace.patch"
+    },
+    {
+      "label": "官方完整增量与测试",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-U37-default.patch"
+    },
+    {
+      "label": "本地完整增量与测试",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-U37-workspace.patch"
+    },
+    {
+      "label": "负零独立补丁",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U37-default.patch"
+    },
+    {
+      "label": "负零改动指纹",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/signed-installed.json"
+    },
+    {
+      "label": "u33z4p 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33z4p/data.json"
+    },
+    {
+      "label": "u33z5p 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33z5p/data.json"
+    },
+    {
+      "label": "u33z4l 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33z4l/data.json"
+    },
+    {
+      "label": "u33z5l 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33z5l/data.json"
+    },
+    {
+      "label": "u33r5n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r5n/data.json"
+    },
+    {
+      "label": "u33r5s 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r5s/data.json"
+    },
+    {
+      "label": "u33r5m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r5m/data.json"
+    },
+    {
+      "label": "JIT 默认优化与覆盖边界",
+      "path": "reports/issue-fixes/review-20261212/U33-default.html"
+    },
+    {
+      "label": "系数位型及逐输入二进制核对",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-fill.json"
+    },
+    {
+      "label": "填充和独立计算回归",
+      "path": "third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py"
+    },
+    {
+      "label": "官方五项 P 至 P6 的 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-p6/changes.diff"
+    },
+    {
+      "label": "工作区 C++ 增量",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-n5/changes.diff"
+    },
+    {
+      "label": "三精度掩码填充",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/fill2/variant-p6/receipt.json"
+    },
+    {
+      "label": "独立填充与计算",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/mix1/variant-n5/receipt.json"
+    },
+    {
+      "label": "80 个输入的编译和查表哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/math1/variant-p6/receipt.json"
+    },
+    {
+      "label": "同卡 20 组实测与版本",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card8.json"
+    },
+    {
+      "label": "345 项原套件",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/suite/receipt.json"
+    },
+    {
+      "label": "官方加修订行算子",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/row/rows.json"
+    },
+    {
+      "label": "独立单元素广播",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p12/row/rows.json"
+    },
+    {
+      "label": "工作区行算子",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/row/rows.json"
+    },
+    {
+      "label": "大块双归约反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/norm/engine-coverage-regression.json"
+    },
+    {
+      "label": "工作区双归约对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/norm/engine-coverage-regression.json"
+    },
+    {
+      "label": "累计补丁指纹",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p20.json"
+    },
+    {
+      "label": "variant-p20 gm",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/gm/receipt.json"
+    },
+    {
+      "label": "variant-p20 fill",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/fill/receipt.json"
+    },
+    {
+      "label": "variant-p20 shared",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/shared/receipt.json"
+    },
+    {
+      "label": "variant-p20 singleton",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-p20/singleton/receipt.json"
+    },
+    {
+      "label": "variant-n15 gm",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/gm/receipt.json"
+    },
+    {
+      "label": "variant-n15 fill",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/fill/receipt.json"
+    },
+    {
+      "label": "variant-n15 shared",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/shared/receipt.json"
+    },
+    {
+      "label": "variant-n15 singleton",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-8/variant-n15/singleton/receipt.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/triton/language/semantic.py",
+      "path": "third_party/xpu/python/triton/language/semantic.py"
+    },
+    {
+      "label": "本地源码 python/test/unit/runtime/test_xpu_signed_constant.py",
+      "path": "python/test/unit/runtime/test_xpu_signed_constant.py"
+    }
+  ]
+}

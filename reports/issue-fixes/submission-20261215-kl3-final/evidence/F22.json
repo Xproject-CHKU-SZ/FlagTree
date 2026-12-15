@@ -1,0 +1,44 @@
+{
+  "id": "F22",
+  "validation": "组合版的广播回归 1/1 通过。复查同版本的原始和缩减 IR 回执，原版触发断言，改动后均通过分配和校验。",
+  "scope": "KL3 编译、IR 校验 · 无设备数值结论",
+  "note": "只验证编译器和 IR，不涉及设备数值。",
+  "cause": "折叠前未核对源常量和目标元素类型。",
+  "effect": "f32 常量广播到向量时触发 resizeSplat 断言，在线 Softmax 编译中止。",
+  "fix": "只折叠元素类型相同的常量，否则保留广播操作。",
+  "state": "更新已有",
+  "source": [
+    "work/2026-12-15/issue-pr-summary/official/runs/submit-kl3-a1/fixed/suite/receipt.json",
+    "work/2026-12-15/issue-pr-summary/official/mlir/base-allocate.json",
+    "work/2026-12-15/issue-pr-summary/official/mlir/base-broadcast_splat_fold.json",
+    "work/2026-12-15/issue-pr-summary/official/mlir/fixed-allocate.json",
+    "work/2026-12-15/issue-pr-summary/official/mlir/fixed-broadcast_splat_fold.json"
+  ],
+  "receipts": {
+    "work/2026-12-15/issue-pr-summary/official/runs/submit-kl3-a1/fixed/suite/receipt.json": "7be9ddbfa33d882ae4a6eadbf229af535d638c66264466904b32b0892d640d61",
+    "work/2026-12-15/issue-pr-summary/official/mlir/base-allocate.json": "feff803e02469f911d59520d7ca436899345358847a4d178a7611dae17b6ffd2",
+    "work/2026-12-15/issue-pr-summary/official/mlir/base-broadcast_splat_fold.json": "686a2e0337a83a513277112a41fd521ac44f6999f74e02ec527165c3fb960310",
+    "work/2026-12-15/issue-pr-summary/official/mlir/fixed-allocate.json": "586a1d2a3130ba73e2e4f52b18c4d7080885cb702d8fe785bc803078490b5671",
+    "work/2026-12-15/issue-pr-summary/official/mlir/fixed-broadcast_splat_fold.json": "636375eee93d477383a45ccbaf6efd7030a7e382bdb87a50dfc35158e374ce7d"
+  },
+  "variants": {
+    "base": {
+      "tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    },
+    "fixed": {
+      "tree": "114ddfc6f1f809c0b3eef1327dd5e04014b72186",
+      "lib": "18e1bf29735b784291ae62b9e3ea367693d17d543d83848a006ecc9ef55bafcc",
+      "bitcode": "72e3e3adfb64e6b526fef34cfda1b28522ed4e4ca2ba2acea04d9c92725750e6"
+    }
+  },
+  "patch_sha256": {
+    "F22.patch": "3eda26c7d16ea3d2822ec44fa8c82628ca6a4ccc513e3be5a679a82bf449dfea"
+  },
+  "original_title": "不同元素类型的广播常量触发 resizeSplat 断言",
+  "local_reference": {
+    "label": "修复前实测",
+    "path": "work/2026-11-13/flagtree-101-review/flagtree/F22/evidence/official.json"
+  }
+}

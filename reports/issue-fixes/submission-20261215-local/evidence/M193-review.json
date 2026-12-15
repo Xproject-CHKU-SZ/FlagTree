@@ -1,0 +1,111 @@
+{
+  "id": "M193",
+  "title": "hvtanh 两个半向量误用余弦",
+  "original_title": "向量半精度 hvtanh 的两个半向量都调用了余弦",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "XPU trigonometric.xpu hvtanh",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M174、M192、M193 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M174",
+  "assessment": "新补",
+  "selected": "M193",
+  "issue": "drafts/M193/issue.md",
+  "pr_group": "M174",
+  "status": "已修复设备库并直接发射原生向量函数，双库各遍历全部 FP16 位型",
+  "fix": "两个半向量都调用 vtanhf，保留原合并顺序。",
+  "observation": "两版直接调用覆盖全部 65,536 个 FP16 位型，按既有容差与特殊值规则通过。",
+  "files": [
+    "third_party/xpu/device/trigonometric.xpu"
+  ],
+  "related": [
+    "U05",
+    "M192"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "155 份实发设备代码和反汇编",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-isa68.json"
+    },
+    {
+      "label": "向量半精度入口的原始和修订 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-hvtanh68.json"
+    },
+    {
+      "label": "源码、编译参数及位码清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p68n68.json"
+    },
+    {
+      "label": "直接发射、位型对照及机器码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-direct68.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 11,
+  "unavailable": [],
+  "pr": "drafts/M174/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　向量函数把两半输入都传给余弦计算（trigonometric.xpu）。\n\n**后果**　直接调用 hvtanh 返回错误的激活值。\n\n**处理**　两个半向量都调用 vtanhf，保留原合并顺序。\n\n**验证**　两版直接调用覆盖全部 65,536 个 FP16 位型，按既有容差与特殊值规则通过。\n\nM174、M192、M193 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "设备源码把两半分别传给 vcosf，输入 0 的数学结果应为 0，余弦为 1。与标量 htanh 地址错误分开。",
+  "original_evidence": "官方和工作区分别从源码重建原位码，哈希与原始运行时逐字节匹配。修订后位码中的 hvtanh 函数已出现指数路径。Python 半精度调用显式走 FP32，不能算作直接发射 hvtanh 的证据。",
+  "latest_notes": [
+    "2026-12-15 更新前的状态为「已更正设备源码并核对生成 IR，独立向量符号待实卡直接调用」。",
+    "2026-12-15 跨精度复测，向量入口直接发射，M193。M193 的原生向量函数。使用 TLE raw 以 32 路向量直接调用设备库的 xpu::hvtanh，独立于 Python 展宽路径。P65 与 N63 只加目标库筛选（P65r、N63r），处理正零均得到 1，全部 65,536 种 FP16 位型分别有 63,026 和 63,026 项不符。改正原来调用余弦的两处代码后，P68 和 N68 加同一链接修订（P69、N69），各自对 FP64 舍入参考超差均为 0，数值相等或同为 NaN 分别为 65,533 和 65,533 项。极小值位型、饱和区及非有限分类无误。"
+  ],
+  "source_refs": [
+    {
+      "label": "原始位型、非有限值及双库实卡回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-math68.json"
+    },
+    {
+      "label": "155 份实发设备代码和反汇编",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-isa68.json"
+    },
+    {
+      "label": "向量半精度入口的原始和修订 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-hvtanh68.json"
+    },
+    {
+      "label": "原 FP16 标量错误机器码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-156/variant-p65/tanhsat/sat-9.s"
+    },
+    {
+      "label": "修订后同条件机器码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-162/variant-p68/tanhsat/sat-9.s"
+    },
+    {
+      "label": "官方 P65 后的数学库修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-to-p68.patch"
+    },
+    {
+      "label": "工作区数学库修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n68.patch"
+    },
+    {
+      "label": "源码、编译参数及位码清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p68n68.json"
+    },
+    {
+      "label": "直接发射、位型对照及机器码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-direct68.json"
+    },
+    {
+      "label": "独立 TLE 回归脚本",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/device_hvtanh.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/device/trigonometric.xpu",
+      "path": "third_party/xpu/device/trigonometric.xpu"
+    }
+  ]
+}

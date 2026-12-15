@@ -1,0 +1,246 @@
+{
+  "id": "M68",
+  "title": "短行逐点核分配了过多列核心",
+  "original_title": "短列二维逐点核默认核心划分超出逻辑列范围",
+  "date": "2026-12-14",
+  "group": "本地 F06 与集成",
+  "component": "Triton XPU CoreTiling：默认二维逐点核心分组",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M68",
+  "assessment": "新补",
+  "selected": "M68",
+  "issue": "drafts/M68/issue.md",
+  "pr_group": "M68",
+  "status": "三精度和混合写回两版各 25 项实卡通过",
+  "fix": "同宽逐点短行按行分派核心，保留显式设置和其他布局。",
+  "observation": "两套构建各 25/25，前后各 4096 项哨兵完好。",
+  "files": [
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp",
+    "third_party/xpu/python/test/unit/language/test_dma_coalesced_guards.py",
+    "third_party/xpu/python/test/unit/language/test_row_broadcast_interfaces.py",
+    "third_party/xpu/python/test/unit/backends/test_xpu_pipeline_contracts.py"
+  ],
+  "related": [
+    "M58",
+    "M64"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "10/p23/norm 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-10/variant-p23/norm/engine-coverage-regression.json"
+    },
+    {
+      "label": "11/p23/widths 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-11/variant-p23/widths/affine.json"
+    },
+    {
+      "label": "12/p17/rowstats 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-12/variant-p17/rowstats/rowstats.json"
+    },
+    {
+      "label": "13/p23d/dsa 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-13/variant-p23d/dsa/dsa.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 44,
+  "unavailable": [],
+  "pr": "drafts/M68/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + PR 草稿",
+  "type": "新增草稿",
+  "editorial": "**定位**　默认按列分配核心时，部分核心超出了短行的逻辑宽度（CoreTiling.cpp）。\n\n**后果**　二维短行逐点核可能越界写入。\n\n**处理**　同宽逐点短行按行分派核心，保留显式设置和其他布局。\n\n**验证**　两套构建各 25/25，前后各 4096 项哨兵完好。\n\n累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "P800个人Docker物理4号卡；旧native4a066437，新native78ec7a11；包0.3.77+v51e.inductor60。",
+  "original_evidence": "64×32逻辑张量在旧基线被分到[1,64]列核心，32..63列仍执行；v59与DMA修复版同样出现21个失败。关闭UnrollControl仍复现；既有auto-core-tiling加FP32算术24/24精确，构成因果控制。修复默认分组后89项受影响用例全部通过，涵盖FP16/FP32/BF16存储、连续/有间隔列、空/部分/有洞掩码及尾行哨兵。",
+  "latest_notes": [
+    "2026-12-14 更新前的状态为「三类精度及混合路径主机重放通过，设备待验」。",
+    "2026-12-14 跨精度复核，流水、行广播、本地缓冲和尾块计数，M68。官方 c85deb785 累计修订 P22/P23 与工作区 N17，P800 KL3 按构建隔离缓存。64 行、2/8/16/32/64 列、三个程序，FP32、FP16、BF16 以及低精度升 FP32 后写回。两版各 25/25，前后各 4096 个哨兵均完好。"
+  ],
+  "source_refs": [
+    {
+      "label": "v60精度、局部速度及整模型路由报告",
+      "path": "review-local/f06-all-models-20261119/layernorm-vector-fix-20261124/report.txt"
+    },
+    {
+      "label": "v60完整输出、端到端结果及边界",
+      "path": "review-local/f06-all-models-20261119/layernorm-vector-fix-20261124/summary.json"
+    },
+    {
+      "label": "正式模板和编译器修复差异",
+      "path": "review-local/f06-all-models-20261119/layernorm-vector-fix-20261124/changes.patch"
+    },
+    {
+      "label": "本轮先查手册与诊断记录",
+      "path": "review-local/f06-all-models-20261119/layernorm-vector-fix-20261124/handbook-review.json"
+    },
+    {
+      "label": "旧v59基线同错",
+      "path": "review-local/f06-all-models-20261119/layernorm-vector-fix-20261124/dma-diagnostic-baseline-gpu-result.json"
+    },
+    {
+      "label": "已有自动分组因果控制",
+      "path": "review-local/f06-all-models-20261119/layernorm-vector-fix-20261124/dma-diagnostic-auto-tiling-gpu-result.json"
+    },
+    {
+      "label": "最终默认分组89项回归",
+      "path": "review-local/f06-all-models-20261119/layernorm-vector-fix-20261124/broadcast-gpu-result.json"
+    },
+    {
+      "label": "保留的纯FP16算术断言",
+      "path": "review-local/f06-all-models-20261119/layernorm-vector-fix-20261124/dma-diagnostic-auto-tiling-half-arithmetic-result.json"
+    },
+    {
+      "label": "五版本跨精度对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-short.json"
+    },
+    {
+      "label": "累计回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-p20.json"
+    },
+    {
+      "label": "版本和补丁清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p20.json"
+    },
+    {
+      "label": "官方累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p20.patch"
+    },
+    {
+      "label": "工作区增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-pipeline.patch"
+    },
+    {
+      "label": "官方增量 202 项",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/suite20/variant-p20/receipt.json"
+    },
+    {
+      "label": "工作区 202 项",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/suite20/variant-n15/receipt.json"
+    },
+    {
+      "label": "原始流水反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/desc18/base/receipt.json"
+    },
+    {
+      "label": "修订后流水",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/desc20/variant-p20/receipt.json"
+    },
+    {
+      "label": "原始函数分派",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/math18/base/receipt.json"
+    },
+    {
+      "label": "混合精度复用对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/round20/variant-p20/receipt.json"
+    },
+    {
+      "label": "原始传输",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/row_replay/base/results.json"
+    },
+    {
+      "label": "修订传输",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/row_replay/variant-p20/results.json"
+    },
+    {
+      "label": "向量指令主机模型",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/row_vectors/variant-p20/results.json"
+    },
+    {
+      "label": "五批实卡对照和所有原始回执路径",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-card9.json"
+    },
+    {
+      "label": "官方 P23 构建改动",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-p23/changes.diff"
+    },
+    {
+      "label": "工作区 N17 构建改动",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/variant-n17/changes.diff"
+    },
+    {
+      "label": "官方原入口",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/dsa0/base/receipt.json"
+    },
+    {
+      "label": "新增本地缓冲设备代码",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/dsa1/variant-p23d/receipt.json"
+    },
+    {
+      "label": "9/p21/affine 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p21/affine/affine.json"
+    },
+    {
+      "label": "9/p22/affine 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p22/affine/affine.json"
+    },
+    {
+      "label": "9/n17/affine 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-n17/affine/affine.json"
+    },
+    {
+      "label": "9/p22/row 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p22/row/rows.json"
+    },
+    {
+      "label": "9/n17/row 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-n17/row/rows.json"
+    },
+    {
+      "label": "9/p22/pipeline 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-p22/pipeline/pipeline.json"
+    },
+    {
+      "label": "9/n17/pipeline 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-9/variant-n17/pipeline/pipeline.json"
+    },
+    {
+      "label": "10/p22/stats 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-10/variant-p22/stats/stats.json"
+    },
+    {
+      "label": "10/p23/stats 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-10/variant-p23/stats/stats.json"
+    },
+    {
+      "label": "10/p23/norm 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-10/variant-p23/norm/engine-coverage-regression.json"
+    },
+    {
+      "label": "11/p23/widths 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-11/variant-p23/widths/affine.json"
+    },
+    {
+      "label": "12/p17/rowstats 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-12/variant-p17/rowstats/rowstats.json"
+    },
+    {
+      "label": "13/p23d/dsa 实测数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-13/variant-p23d/dsa/dsa.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_dma_coalesced_guards.py",
+      "path": "third_party/xpu/python/test/unit/language/test_dma_coalesced_guards.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_row_broadcast_interfaces.py",
+      "path": "third_party/xpu/python/test/unit/language/test_row_broadcast_interfaces.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/backends/test_xpu_pipeline_contracts.py",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_pipeline_contracts.py"
+    }
+  ]
+}

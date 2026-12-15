@@ -1,0 +1,222 @@
+{
+  "id": "M197",
+  "title": "短行 FP16 向量化产生零宽张量",
+  "original_title": "跨行相加的元素数使短行 FP16 向量化产生零宽张量",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "Triton XPU / KL3",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "该组有独立补丁。",
+  "target": "M197",
+  "assessment": "新补",
+  "selected": "M197",
+  "issue": "drafts/M197/issue.md",
+  "pr_group": "M197",
+  "status": "本地修复已通过双库离线编译，P800 数值和完整任务待复验",
+  "fix": "按最后一维核实完整向量，并保留每核计数检查。",
+  "observation": "N69 的 26/30 恢复至 N70、N71、P72 各 30/30。新设备数值仍待验。",
+  "files": [
+    "third_party/xpu/lib/Analysis/TileAnalysis.cpp",
+    "third_party/xpu/python/test/unit/language/test_row_loads.py"
+  ],
+  "related": [
+    "U26d",
+    "M124"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "M197",
+    "row-tests",
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "cpurows3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows3/result.json"
+    },
+    {
+      "label": "cpurows4 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows4/result.json"
+    },
+    {
+      "label": "cpurows5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows5/result.json"
+    },
+    {
+      "label": "双版本结果及源文件哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/interpreter-39.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 38,
+  "unavailable": [],
+  "pr": "drafts/M197/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + PR 草稿",
+  "type": "新增草稿",
+  "editorial": "**定位**　把多行元素总数当作单行可用宽度（TileAnalysis.cpp）。\n\n**后果**　3840×15 掩码 Softmax 生成 128×0 向量，无法编译。\n\n**处理**　按最后一维核实完整向量，并保留每核计数检查。\n\n**验证**　N69 的 26/30 恢复至 N70、N71、P72 各 30/30。新设备数值仍待验。\n\n该组有独立补丁。",
+  "baseline": "N69 对 3840×15 的掩码 Softmax 生成 128×0 半精度向量，LLVM 打包退出。",
+  "original_evidence": "N69 26/30，N70、N71 和 P72 各 30/30，另有 21 项短行编译检查。",
+  "latest_notes": [
+    "2026-12-15 跨精度续验，短行向量化与 GM2LM 广播长度，M197。Jina v3 评分 3840×15 的 FP16 输入补到 16 列。每核两行共 32 项通过总数检查，沿 16 列打包为 32 路时生成 128×0，继而 LLVM 要 2 项却得到 0 项。按实际末维和每核总数共同验证向量宽度。保持分块及表达式，N69→N70 原始算子的 30 项离线 ELF 从 26 到 30。N71 与 P72 各 30/30，含三种精度、1/7/13/15/16/17/32/33 列和 64/128/256 行分块的选定组合，另各 21 项短行编译回归。未将编译计作设备数值或正式任务。",
+    "2026-12-15 跨精度续验，XPU 解释执行与舍入回归，M197。初次导入后才切换解释模式，9 个归约用例均报 JIT 调用错误。改为进程导入前指定解释模式。两版各 9 个短行检查通过，但旧 N71 的 BF16 写回有 1716 个位差，已作为 M201 独立修复。最终两套修订均与官方默认的短行输出相同，未把解释器作为 P800 执行。"
+  ],
+  "source_refs": [
+    {
+      "label": "短行向量化与 GM2LM 广播长度逐项复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/next39j.json"
+    },
+    {
+      "label": "短行向量化与 GM2LM 广播长度可回放增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/vector-row-m197.patch"
+    },
+    {
+      "label": "rows0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rows0/result.json"
+    },
+    {
+      "label": "rows1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rows1/result.json"
+    },
+    {
+      "label": "rows2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rows2/result.json"
+    },
+    {
+      "label": "rows3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rows3/result.json"
+    },
+    {
+      "label": "rows4 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rows4/result.json"
+    },
+    {
+      "label": "rows5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rows5/result.json"
+    },
+    {
+      "label": "smoke1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/smoke1/result.json"
+    },
+    {
+      "label": "smoke2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/smoke2/result.json"
+    },
+    {
+      "label": "dma1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/dma1/result.json"
+    },
+    {
+      "label": "Jina v3 原始评分函数",
+      "path": "work/2026-12-14/f06-retest-749-post-issues/ir-regressions/jina3-failed.py.txt"
+    },
+    {
+      "label": "仅应用至官方 P69 的列向控制展开",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p72-column-suffix.patch"
+    },
+    {
+      "label": "编译和设备测试用例",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/test-row-loads.patch"
+    },
+    {
+      "label": "原始算子重放",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/rows.py"
+    },
+    {
+      "label": "XPU 解释执行与舍入回归逐项复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/next39r.json"
+    },
+    {
+      "label": "rnd0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd0/result.json"
+    },
+    {
+      "label": "rnd1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd1/result.json"
+    },
+    {
+      "label": "rnd5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd5/result.json"
+    },
+    {
+      "label": "rnd6 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd6/result.json"
+    },
+    {
+      "label": "rnd7 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd7/result.json"
+    },
+    {
+      "label": "formats0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats0/result.json"
+    },
+    {
+      "label": "formats1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats1/result.json"
+    },
+    {
+      "label": "formats2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats2/result.json"
+    },
+    {
+      "label": "formats3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats3/result.json"
+    },
+    {
+      "label": "cpurows1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows1/result.json"
+    },
+    {
+      "label": "cpurows2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows2/result.json"
+    },
+    {
+      "label": "cpurows3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows3/result.json"
+    },
+    {
+      "label": "cpurows4 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows4/result.json"
+    },
+    {
+      "label": "cpurows5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows5/result.json"
+    },
+    {
+      "label": "双版本结果及源文件哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/interpreter-39.json"
+    },
+    {
+      "label": "相邻舍入与完整位型回归",
+      "path": "third_party/xpu/python/test/unit/language/test_interpreter_bits.py"
+    },
+    {
+      "label": "原始核解释执行",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/cpurows.py"
+    },
+    {
+      "label": "写回前后对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/roundprobe.py"
+    },
+    {
+      "label": "official 解释器专用增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-interpreter-39.patch"
+    },
+    {
+      "label": "workspace 解释器专用增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-interpreter-39.patch"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Analysis/TileAnalysis.cpp",
+      "path": "third_party/xpu/lib/Analysis/TileAnalysis.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_row_loads.py",
+      "path": "third_party/xpu/python/test/unit/language/test_row_loads.py"
+    }
+  ]
+}

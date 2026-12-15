@@ -1,0 +1,27 @@
+# [XPU] 构造标量时丢失负零
+
+**错误定位**　`semantic.py`　按数值为零的判断将负零构造成正零。JIT 缓存键还会合并 0.0 与 -0.0。
+
+**影响**　显式负零的符号在算术前丢失。
+
+**修复建议**　在 U33 保留 JIT 常量类型与浮点位型后，本补丁在构造标量时保留负零符号。
+
+**对照结果**　同一网格反复传入正零和负零，原版 0/12，仅改常量 0/12，仅改缓存键 2/12，两者合用 12/12。
+
+先修正 JIT 常量键，再保留浮点常量的符号。逐元素取负另测。
+
+[FlagTree c4133920e](https://github.com/flagos-ai/FlagTree/commit/c4133920ea8851ec60f756f3c8b2a75425b7c778) · 2026-12-15 · P800 KL3 · 组合补丁
+
+<details>
+<summary>复现步骤</summary>
+
+解压 `U37-repro.zip`，在解压目录执行。各版本使用独立缓存。
+
+```bash
+export TRITON_CACHE_DIR="$(mktemp -d)"
+python3 -m pytest -q test_xpu_signed_constant.py
+```
+
+**验证依据**　[U37](../evidence/U37.json)　·　[分项记录](../results.csv)
+
+</details>

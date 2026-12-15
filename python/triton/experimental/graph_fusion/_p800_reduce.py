@@ -685,8 +685,10 @@ def _bind_layernorm_launch(binary, kernel, programs, inputs, affine):
         if (a | b | w | shift) & 15:
             return None
         out = empty(shape, stride, dtype)
-        launch(programs, 1, 1, stream(device), function, metadata, None, None, None,
-               (a, numel), (b, cols), (w, cols), (shift, cols), (out.data_ptr(), numel))
+        # Match the packet's ABI when the optional extension is unavailable.
+        pointers = (a, b, w, shift, out.data_ptr())
+        arguments = pointers if counts[0] is None else tuple(zip(pointers, counts))
+        launch(programs, 1, 1, stream(device), function, metadata, None, None, None, *arguments)
         return out
 
     return run

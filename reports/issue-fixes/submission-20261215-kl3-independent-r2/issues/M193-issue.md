@@ -1,0 +1,33 @@
+# [XPU] hvtanh 两个半向量误用余弦
+
+> 关联 PR 待复核。同树常规 tanh 8/8，raw 0/3。LLVM 19.1.7 读取 LLVM 22.1.8 的 xpu3s 位码报 Unknown attribute kind (102)，未进入数值验证。 [逐 PR 回执](../evidence/pr-verification/M174/receipt.json)
+
+**错误定位**　`trigonometric.xpu`　向量函数把两半输入都传给余弦计算。
+
+**影响**　直接调用 hvtanh 返回错误的激活值。
+
+**修复建议**　两个半向量都调用 vtanhf，保留原合并顺序。
+
+**对照结果**　数学重载离线编译 3/6 → 6/6。独立补丁的饱和、低精度 tanh 8/8，与目标链接修订合用的 raw 用例 3/3。
+
+原 FP16 标量路径只做离线编译。向量 raw 的数值依赖同目标设备库。若已有 tanh 饱和修复，只能选适配增量。
+
+[FlagTree c4133920e](https://github.com/flagos-ai/FlagTree/commit/c4133920ea8851ec60f756f3c8b2a75425b7c778) · 2026-12-15 · P800 KL3 · 独立补丁
+
+<details>
+<summary>复现步骤</summary>
+
+解压 `M174-repro.zip`，在解压目录执行。各版本使用独立缓存。
+
+```bash
+export TRITON_CACHE_DIR="$(mktemp -d)"
+python3 -m pytest -q test_math_overloads.py
+# 仅在候选数学库构建上运行
+python3 -m pytest -q test_kl3_tanh_saturation.py
+# 另叠加按目标链接的修订
+python3 -m pytest -q test_raw_target_tanh.py
+```
+
+**验证依据**　[M193](../evidence/M193.json)　·　[分项记录](../results.csv)
+
+</details>

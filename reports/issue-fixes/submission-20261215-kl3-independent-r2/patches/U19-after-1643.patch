@@ -1,0 +1,500 @@
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+index 620e04d86c6574a06e6c54f07d9be85fef48ab9a..b85ac39e15657551e48c3ac9916d459550a54db0 100644
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -221,6 +221,8 @@ class XPUOptions:
+     num_warps: int = (-1)  # TODO: invalid value, just to keep num_warps function signature
+     num_ctas: int = -1  # TODO: invalid value, just to keep num_ctas function signature
+     num_stages: int = 1
++    # The option participates in both the JIT and the persistent cache key.
++    dense_activation: bool = bool(int(os.environ.get("TRITONXPU_DENSE_ACTIVATION", 1)))
+ 
+     # use_int4_w4a8
+     use_int4_w4a8: bool = False
+@@ -379,6 +381,19 @@ class XPUBackend(BaseBackend):
+         TTXPU_O_ATOMIC_SIM = 0 if metadata["isCLOSE_TTXPU_O_ATOMIC_SIM"] else int(
+             os.environ.get("TRITONXPU_ATOMIC_SIM", 1))
+         TTXPU_O_CLOSE_OPT = int(os.environ.get("TRITONXPU_CLOSE_OPTIMIZE", 0))
++        # A retune must not reuse the previous attempt's plan. The ordinary
++        # grid remains the fallback for aliases, small grids and masked tails.
++        metadata["dense_block"] = 0
++        if (opt.dense_activation and opt.arch == 3 and not TTXPU_O_CLOSE_OPT and not metadata["is_sdnn"]
++                and not metadata["is_tle"] and not opt.isCloseCoreTiling and not opt.isCloseClusterLoopGrid
++                and not opt.isCloseVectorization and not opt.isCloseMemoryAsync and not opt.isClusterOneCoreActOnly
++                and core_num == 64 and groups_per_cluster == 1 and max_buffer_size == 512 and not elem_bytes
++                and not opt.enable_fp_fusion and not opt.instrumentation_mode
++                and dict(opt.extern_libs).get("libdevice") == str(Path(__file__).parent / "xpu3/lib/libdevice-xpu3.bc")):
++            block, reversed_io, silu = xpu.llvm.plan_dense_activation(mod)
++            if block:
++                metadata.update(dense_block=block, dense_reversed=reversed_io, dense_silu=silu)
++
+         TTXPU_D_OFFSET_STATE = int(os.environ.get("TRITONXPU_DUMP_OFFSET_STATE", 0))
+         TTSDNN_F_MATMUL_FAST_MODE = int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0))
+         TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
+@@ -761,6 +776,10 @@ class XPUBackend(BaseBackend):
+         llvm.init_targets()
+         context = llvm.context()
+         llvm_mod = llvm.to_module(mod, context)
++        if metadata.get("dense_block", 0):
++            if not xpu.llvm.emit_dense_activation(llvm_mod, metadata["dense_block"], metadata["dense_reversed"],
++                                                  metadata["dense_silu"]):
++                metadata["dense_block"] = 0
+ 
+         if opt.extern_libs:
+             if metadata["is_sdnn"]:
+@@ -974,6 +993,10 @@ class XPUBackend(BaseBackend):
+     def parse_options(self, options: dict) -> object:
+         args = {"arch": self.target.arch}
+         args.update({k: options[k] for k in XPUOptions.__dataclass_fields__.keys() if k in options})
++        # Respect an explicit per-core buffer override, including the
++        # default numeric value. The second parse sees a normalized options dict.
++        if "dense_activation" not in options and ("buffer_size_limit" in options or "TRITONXPU_BUFFER_SIZE" in os.environ):
++            args["dense_activation"] = False
+         return XPUOptions(**args)
+ 
+     def add_stages(self, stages: dict, options: object, language=None) -> None:
+diff --git a/third_party/xpu/device/trigonometric.xpu b/third_party/xpu/device/trigonometric.xpu
+index 51f0db353e8526beb4ffeb6ec119b0d2fa2f5f01..820c87a25a08d4af87474400be142d31beb8a1d4 100644
+--- a/third_party/xpu/device/trigonometric.xpu
++++ b/third_party/xpu/device/trigonometric.xpu
+@@ -1288,6 +1288,32 @@ __device__ inline float32x16_t vsigmoidf(float32x16_t input) {
+   return vload_lm_float32x16(out_lm);
+ }
+ 
++// The scalar KL3 intrinsic lowers to exp.f.rn, just as in the vector ABI.
++// Keep the original input until the final multiply for SiLU. Each block is in
++// LM already. The grid loop owns the DMA fences, never the 16-lane group.
++extern "C" __device__ inline void __xpu_vsigmoidf_lm(float *data, int count,
++                                                     int multiplyInput) {
++  constexpr int lanes = 16;
++#pragma clang loop unroll(disable)
++  for (int i = 0; i < count; i += lanes) {
++    float t[lanes];
++#pragma unroll
++    for (int j = 0; j < lanes; ++j)
++      t[j] = -data[i + j];
++#pragma unroll
++    for (int j = 0; j < lanes; ++j)
++      t[j] = __builtin_xpu_exp2f(t[j]);
++#pragma unroll
++    for (int j = 0; j < lanes; ++j)
++      t[j] = 1.0f + t[j];
++#pragma unroll
++    for (int j = 0; j < lanes; ++j) {
++      float result = 1.0f / t[j];
++      data[i + j] = multiplyInput ? data[i + j] * result : result;
++    }
++  }
++}
++
+ __device__ inline float16x32_t vsigmoidf(float16x32_t input) {
+   float32x16_t vl_input = vfp162float_l(input);
+   float32x16_t vh_input = vfp162float_h(input);
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp
+index 1addb31fffece2daac46a67fa4d9553d36a94c69..d658a0a7e6a28e96bdf51226c94f70208e5862da 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp
+@@ -5,6 +5,9 @@
+ #include "triton/Dialect/TritonXPU/IR/Dialect.h"
+ #include "triton/Dialect/TritonXPU/Transforms/Passes.h"
+ #include "llvm/ADT/TypeSwitch.h"
++#include "mlir/Dialect/Math/IR/Math.h"
++#include "llvm/Support/MathExtras.h"
++#include <tuple>
+ 
+ #define DEBUG_TYPE "tritonxpu-core-tiling"
+ 
+@@ -16,6 +19,127 @@ namespace xpu {
+ #define GEN_PASS_DEF_TRITONXPUCORETILING
+ #include "triton/Dialect/TritonXPU/Transforms/Passes.h.inc"
+ 
++// Recognize the load, expression and store before per-core offsets are split.
++// Return (logical block, output comes first, multiply by the input). The grid
++// pass uses the number of arguments to distinguish the bounded form.
++std::tuple<int, bool, bool> planDenseActivation(ModuleOp mod) {
++  auto funcs = mod.getOps<triton::FuncOp>();
++  if (!llvm::hasSingleElement(funcs))
++    return {};
++  auto fn = *funcs.begin();
++  const bool bounded = fn.getNumArguments() == 3;
++  if ((!bounded && fn.getNumArguments() != 2) ||
++      !llvm::hasSingleElement(fn.getBody()) ||
++      fn.getFunctionType().getNumResults() ||
++      (bounded && !fn.getArgument(2).getType().isInteger(32)))
++    return {};
++  for (unsigned i = 0; i < 2; ++i) {
++    auto p = dyn_cast<triton::PointerType>(fn.getArgument(i).getType());
++    if (!p || p.getAddressSpace() != 1 || !p.getPointeeType().isF32())
++      return {};
++  }
++  triton::StoreOp store;
++  triton::LoadOp load;
++  for (Operation &op : fn.getBody().front()) {
++    if (auto s = dyn_cast<triton::StoreOp>(op)) {
++      if (store || s.getCache() != triton::CacheModifier::NONE ||
++          s.getEvict() != triton::EvictionPolicy::NORMAL)
++        return {};
++      store = s;
++    } else if (auto l = dyn_cast<triton::LoadOp>(op)) {
++      if (load || l.getIsVolatile() ||
++          l.getCache() != triton::CacheModifier::NONE ||
++          l.getEvict() != triton::EvictionPolicy::NORMAL)
++        return {};
++      load = l;
++    } else if (!isa<triton::ReturnOp, triton::MakeRangeOp, triton::SplatOp,
++                    triton::GetProgramIdOp, triton::AddPtrOp, arith::ConstantOp,
++                    arith::MulIOp, arith::AddIOp, arith::CmpIOp, arith::AddFOp,
++                    arith::DivFOp, arith::SubFOp, arith::MulFOp, math::ExpOp>(op)) {
++      return {};
++    }
++  }
++  if (!store || !load || load.getMask() != store.getMask() ||
++      static_cast<bool>(load.getMask()) != bounded)
++    return {};
++  auto in = load.getPtr().getDefiningOp<triton::AddPtrOp>();
++  auto out = store.getPtr().getDefiningOp<triton::AddPtrOp>();
++  if (!in || !out || in.getOffset() != out.getOffset())
++    return {};
++  auto splatOf = [](Value v, Value arg) {
++    auto s = v.getDefiningOp<triton::SplatOp>();
++    return s && s->getOperand(0) == arg;
++  };
++  bool reversed = splatOf(in.getPtr(), fn.getArgument(1));
++  if (!splatOf(in.getPtr(), fn.getArgument(reversed ? 1 : 0)) ||
++      !splatOf(out.getPtr(), fn.getArgument(reversed ? 0 : 1)))
++    return {};
++  if (bounded) {
++    auto cmp = load.getMask().getDefiningOp<arith::CmpIOp>();
++    if (!cmp || cmp.getPredicate() != arith::CmpIPredicate::slt ||
++        cmp.getLhs() != in.getOffset() ||
++        !splatOf(cmp.getRhs(), fn.getArgument(2)))
++      return {};
++  }
++  // Accept sigmoid and SiLU, including commuted addition and multiplication.
++  // Never reassociate x / (1 + exp(-x)) into x * (1 / (1 + exp(-x))).
++  Value value = store.getValue();
++  auto mul = value.getDefiningOp<arith::MulFOp>();
++  if (mul) {
++    if (mul.getLhs() == load.getResult())
++      value = mul.getRhs();
++    else if (mul.getRhs() == load.getResult())
++      value = mul.getLhs();
++    else
++      return {};
++  }
++  auto fp = [](Value v, double expected) {
++    auto c = v.getDefiningOp<arith::ConstantOp>();
++    if (!c)
++      return false;
++    auto a = dyn_cast<DenseFPElementsAttr>(c.getValue());
++    return a && a.isSplat() &&
++           a.getSplatValue<APFloat>().isExactlyValue(expected);
++  };
++  auto div = value.getDefiningOp<arith::DivFOp>();
++  if (!div || !fp(div.getLhs(), 1.0))
++    return {};
++  auto sum = div.getRhs().getDefiningOp<arith::AddFOp>();
++  if (!sum)
++    return {};
++  auto lhs = sum.getLhs(), rhs = sum.getRhs();
++  if (!fp(lhs, 1.0))
++    std::swap(lhs, rhs);
++  auto exp = rhs.getDefiningOp<math::ExpOp>();
++  if (!fp(lhs, 1.0) || !exp)
++    return {};
++  auto sub = exp->getOperand(0).getDefiningOp<arith::SubFOp>();
++  if (!sub || !fp(sub.getLhs(), 0.0) || sub.getRhs() != load.getResult())
++    return {};
++  auto at = in.getOffset().getDefiningOp<arith::AddIOp>();
++  if (!at)
++    return {};
++  for (unsigned i : {0u, 1u}) {
++    auto range = at->getOperand(i).getDefiningOp<triton::MakeRangeOp>();
++    auto splat = at->getOperand(1 - i).getDefiningOp<triton::SplatOp>();
++    if (!range || !splat || range.getStart() != 0)
++      continue;
++    int block = range.getEnd();
++    if (block < 1024 || block > 65536 || !llvm::isPowerOf2_32(block))
++      continue;
++    auto scale = splat->getOperand(0).getDefiningOp<arith::MulIOp>();
++    if (!scale || !scale.getType().isInteger(32))
++      continue;
++    for (unsigned j : {0u, 1u}) {
++      auto id = scale->getOperand(j).getDefiningOp<triton::GetProgramIdOp>();
++      auto c = scale->getOperand(1 - j).getDefiningOp<arith::ConstantIntOp>();
++      if (id && id.getAxisAsInt() == 0 && c && c.value() == block)
++        return {block, reversed, static_cast<bool>(mul)};
++    }
++  }
++  return {};
++}
++
+ struct TritonXPUCoreTilingPass
+     : public impl::TritonXPUCoreTilingBase<TritonXPUCoreTilingPass> {
+ 
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LoopGrid.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LoopGrid.cpp
+index ff95c9726bc9f45a0475b7519d331b9d37f468e8..ffb23edf7ffc874a1e1542480621b1da85d249b6 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LoopGrid.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LoopGrid.cpp
+@@ -9,6 +9,8 @@
+ #include "llvm/ADT/SetVector.h"
+ 
+ #include <functional>
++#include "llvm/IR/IRBuilder.h"
++#include "llvm/IR/Module.h"
+ 
+ namespace mlir {
+ namespace triton {
+@@ -17,6 +19,134 @@ namespace xpu {
+ #define GEN_PASS_DEF_TRITONXPULOOPGRID
+ #include "triton/Dialect/TritonXPU/Transforms/Passes.h.inc"
+ 
++// Merge consecutive, independent programs only after proving their TTIR
++// addresses. Keep the normal LoopGrid body for unsuitable runtime layouts.
++// One slot is being consumed, the other can have one pending read.
++bool emitDenseActivation(llvm::Module &m, int block, bool reversed,
++                         bool multiplyInput) {
++  llvm::Function *fn = nullptr;
++  for (auto &f : m) {
++    if (!f.isDeclaration()) {
++      if (fn)
++        return false;
++      fn = &f;
++    }
++  }
++  auto param = m.getFunction("llvm.xpu.load_param");
++  auto core = m.getFunction("llvm.xpu.core_id");
++  auto read = m.getFunction("llvm.xpu.gm2lm_v3");
++  auto write = m.getFunction("llvm.xpu.lm2gm_v3");
++  auto fence = m.getFunction("llvm.xpu.mfence.v2");
++  if (!fn || !param || !core || !read || !write || !fence ||
++      !fn->getReturnType()->isVoidTy() ||
++      (fn->arg_size() != 5 && fn->arg_size() != 6) ||
++      !m.getFunction("_ZN3xpu9vsigmoidfEDv16_f"))
++    return false;
++  for (unsigned i = 0; i < 2; ++i) {
++    auto *ty = fn->getArg(i)->getType();
++    if (!ty->isPointerTy() || ty->getPointerAddressSpace() != 1)
++      return false;
++  }
++  for (unsigned i = 2; i < fn->arg_size(); ++i)
++    if (!fn->getArg(i)->getType()->isIntegerTy(32))
++      return false;
++
++  auto &ctx = m.getContext();
++  auto *fallback = &fn->getEntryBlock();
++  auto *dispatch = llvm::BasicBlock::Create(ctx, "dense.check", fn, fallback);
++  llvm::IRBuilder<> b(dispatch);
++  auto make = [&](llvm::StringRef name) {
++    return llvm::BasicBlock::Create(ctx, name, fn);
++  };
++  auto *init = make("dense.init");
++  auto *body = make("dense.compute");
++  auto *prefetch = make("dense.prefetch");
++  auto *ready = make("dense.ready");
++  auto *exit = make("dense.exit");
++  auto c = [&](int n) { return b.getInt32(n); };
++  auto *x = fn->getArg(reversed ? 1 : 0);
++  auto *y = fn->getArg(reversed ? 0 : 1);
++  unsigned g = fn->arg_size() - 3;
++  auto *gx = fn->getArg(g);
++  auto *n = b.CreateMul(gx, c(block));
++  auto *step = b.CreateCall(param, {c(1)});
++  auto *valid = b.CreateAnd(b.CreateICmpEQ(fn->getArg(g + 1), c(1)),
++                            b.CreateICmpEQ(fn->getArg(g + 2), c(1)));
++  valid = b.CreateAnd(valid, b.CreateICmpULE(gx, c(INT32_MAX / block)));
++  if (g == 3)
++    valid = b.CreateAnd(valid, b.CreateICmpSGE(fn->getArg(2), n));
++  // 64 cores, two 2 KiB slots. Avoid setup costs on grids shorter than
++  // two waves and keep incomplete tiles on the original masked path.
++  constexpr int cores = 64, wide = 512, narrow = 256;
++  auto *wideTiles = b.CreateUDiv(n, c(cores * wide));
++  valid = b.CreateAnd(valid, b.CreateICmpUGE(wideTiles, b.CreateMul(step, c(2))));
++  auto *whole = b.CreateICmpEQ(b.CreateAnd(n, c(cores * narrow - 1)), c(0));
++  valid = b.CreateAnd(valid, whole);
++  auto *px = b.CreatePtrToInt(x, b.getInt64Ty());
++  auto *py = b.CreatePtrToInt(y, b.getInt64Ty());
++  auto *size = b.CreateShl(b.CreateZExt(n, b.getInt64Ty()), 2);
++  auto *separate = b.CreateAnd(b.CreateICmpUGE(b.CreateSub(px, py), size),
++                                b.CreateICmpUGE(b.CreateSub(py, px), size));
++  b.CreateCondBr(b.CreateAnd(valid, separate), init, fallback);
++  b.SetInsertPoint(init);
++  // Two half-width transfers cost slightly more than one wide one. Prefer
++  // them when they eliminate a half-empty last wave on a short grid.
++  auto *tail = b.CreateURem(wideTiles, step);
++  auto *half = b.CreateAnd(b.CreateICmpNE(tail, c(0)),
++                           b.CreateICmpULE(b.CreateMul(tail, c(2)), step));
++  auto *shortGrid = b.CreateICmpULE(wideTiles, b.CreateMul(step, c(6)));
++  auto *odd = b.CreateICmpNE(b.CreateAnd(n, c(cores * wide - 1)), c(0));
++  auto *small = b.CreateOr(odd, b.CreateAnd(shortGrid, half));
++  auto *width = b.CreateSelect(small, c(narrow), c(wide));
++  auto *bytes = b.CreateMul(width, c(4));
++  auto *limit = b.CreateSelect(small, b.CreateUDiv(n, c(cores * narrow)),
++                               wideTiles);
++  auto *off = b.CreateMul(b.CreateCall(core), width);
++  auto *chunk = b.CreateMul(width, c(cores));
++  auto *slots = b.CreateAlloca(b.getFloatTy(), c(2 * wide), "dense.slots");
++  slots->setAlignment(llvm::Align(64));
++  auto *second = b.CreateGEP(b.getFloatTy(), slots, c(wide));
++  auto gm = [&](llvm::Value *p, llvm::Value *id) {
++    auto *idx = b.CreateAdd(b.CreateMul(id, chunk), off);
++    return b.CreateGEP(b.getFloatTy(), p, idx);
++  };
++  auto wait = [&]() { b.CreateCall(fence, {c(1)}); };
++  auto issue = [&](llvm::Value *id, llvm::Value *dst) {
++    b.CreateCall(read, {dst, gm(x, id), c(0), bytes});
++  };
++  auto *first = b.CreateCall(param, {c(0)});
++  issue(first, slots);
++  wait();
++  b.CreateBr(body);
++  b.SetInsertPoint(body);
++  auto *id = b.CreatePHI(b.getInt32Ty(), 2);
++  auto *cur = b.CreatePHI(b.getPtrTy(), 2);
++  auto *other = b.CreatePHI(b.getPtrTy(), 2);
++  id->addIncoming(first, init);
++  cur->addIncoming(slots, init);
++  other->addIncoming(second, init);
++  auto *next = b.CreateAdd(id, step);
++  auto *more = b.CreateICmpULT(next, limit);
++  b.CreateCondBr(more, prefetch, ready);
++  b.SetInsertPoint(prefetch);
++  issue(next, other);
++  b.CreateBr(ready);
++  b.SetInsertPoint(ready);
++  auto compute = m.getOrInsertFunction("__xpu_vsigmoidf_lm", b.getVoidTy(),
++                                        b.getPtrTy(), b.getInt32Ty(), b.getInt32Ty());
++  b.CreateCall(compute, {cur, width, c(multiplyInput)});
++  wait();
++  b.CreateCall(write, {gm(y, id), cur, c(0), bytes});
++  wait();
++  id->addIncoming(next, ready);
++  cur->addIncoming(other, ready);
++  other->addIncoming(cur, ready);
++  b.CreateCondBr(more, body, exit);
++  b.SetInsertPoint(exit);
++  b.CreateRetVoid();
++  return true;
++}
++
+ struct TritonXPULoopGrid
+     : public impl::TritonXPULoopGridBase<TritonXPULoopGrid> {
+ 
+diff --git a/third_party/xpu/python/test/unit/backends/test_dense_activation.py b/third_party/xpu/python/test/unit/backends/test_dense_activation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5984268a481fa3631c14f3c0320092eac12ac22b
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_dense_activation.py
+@@ -0,0 +1,93 @@
++"""KL3 dense activation planning, code generation and runtime fallbacks."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _activation(x, y, B: tl.constexpr, op: tl.constexpr):
++    i = tl.program_id(0) * B + tl.arange(0, B)
++    a = tl.load(x + i)
++    if op == 0:
++        out = tl.sigmoid(a)
++    elif op == 1:
++        out = a * tl.sigmoid(a)
++    elif op == 2:
++        out = tl.sigmoid(a) * a
++    elif op == 3:
++        out = a / (1. + tl.exp(-a))
++    else:
++        out = 1. / (2. + tl.exp(-a))
++    tl.store(y + i, out)
++
++
++@triton.jit
++def _masked(x, y, n, B: tl.constexpr, silu: tl.constexpr):
++    i = tl.program_id(0) * B + tl.arange(0, B)
++    a = tl.load(x + i, i < n, 0.)
++    result = 1. / (1. + tl.exp(-a))
++    if silu:
++        result *= a
++    tl.store(y + i, result, i < n)
++
++
++@pytest.fixture(autouse=True)
++def _kl3():
++    if triton.runtime.driver.active.get_current_target().arch != 3:
++        pytest.skip("KL3 only")
++
++
++@pytest.mark.parametrize("block", [1024, 2048, 4096, 8192, 16384, 32768, 65536])
++@pytest.mark.parametrize("op", [0, 1, 2])
++def test_dense_activation(block, op):
++    n = 1 << 20
++    x = torch.linspace(-30., 30., n, dtype=torch.float32).cuda()
++    expected = torch.sigmoid(x)
++    if op:
++        expected = expected * x
++    old = torch.empty_like(x)
++    new = torch.empty_like(x)
++    grid = (n // block,)
++    ref = _activation[grid](x, old, block, op, dense_activation=False, is_sdnn=False)
++    result = _activation[grid](x, new, block, op)
++    assert ref.metadata.dense_block == 0 and result.metadata.dense_block == block
++    assert result.hash != ref.hash
++    assert result.metadata.dense_silu == bool(op)
++    assert torch.equal(new.cpu(), old.cpu())
++    assert torch.equal(new.cpu(), expected.cpu())
++
++
++@pytest.mark.parametrize("n", [31, 393216, 786431, 786432, 802816, 983040, 1048576, 1048577, 4194304])
++@pytest.mark.parametrize("silu", [False, True])
++def test_dense_masked_boundaries(n, silu):
++    block = 8192
++    x = torch.linspace(-8., 8., n, dtype=torch.float32).cuda()
++    expected = torch.sigmoid(x)
++    if silu:
++        expected = expected * x
++    dst = torch.full((n + 16384,), 711., device=x.device, dtype=x.dtype)
++    y = dst[8192:8192 + n]
++    grid = (triton.cdiv(n, block),)
++    _masked[grid](x, y, n, block, silu, is_sdnn=False)
++    assert torch.equal(y.cpu(), expected.cpu())
++    assert (dst[:8192].cpu() == 711.).all()
++    assert (dst[-8192:].cpu() == 711.).all()
++    _masked[grid](x, x, n, block, silu, is_sdnn=False)
++    assert torch.equal(x.cpu(), expected.cpu())
++
++
++@pytest.mark.parametrize("op,kwargs", [(0, {"buffer_size_limit": 512}), (0, {"buffer_size_limit": 2048}),
++                                       (3, {}), (4, {})])
++def test_dense_keep_user_options_and_rounding(op, kwargs):
++    block = 8192
++    x = torch.linspace(-4., 4., 1048576, dtype=torch.float32).cuda()
++    y = torch.empty_like(x)
++    result = _activation[(128,)](x, y, block, op, is_sdnn=False, **kwargs)
++    assert result.metadata.dense_block == 0
++    expected = torch.sigmoid(x)
++    if op == 3:
++        expected = x / (1. + torch.exp(-x))
++    elif op == 4:
++        expected = 1. / (2. + torch.exp(-x))
++    torch.testing.assert_close(y.cpu(), expected.cpu(), rtol=3e-4, atol=3e-4)
+diff --git a/third_party/xpu/triton_xpu.cc b/third_party/xpu/triton_xpu.cc
+index 80cff75255a70631fdb23933064f3d73ab24bde9..494dcd9c21f85311a2cb9335e47ab0a0e50879b6 100644
+--- a/third_party/xpu/triton_xpu.cc
++++ b/third_party/xpu/triton_xpu.cc
+@@ -411,8 +411,14 @@ using ret = py::return_value_policy;
+ namespace mlir::triton {
+ void roundKL3SDNNToBF16(ModuleOp);
+ } // namespace mlir::triton
++namespace mlir::triton::xpu {
++std::tuple<int, bool, bool> planDenseActivation(ModuleOp);
++bool emitDenseActivation(llvm::Module &, int, bool, bool);
++}
+ 
+ void init_triton_xpu_llvm(py::module &&m) {
++  m.def("plan_dense_activation", &mlir::triton::xpu::planDenseActivation);
++  m.def("emit_dense_activation", &mlir::triton::xpu::emitDenseActivation);
+ 
+   m.def("get_kernel_name", [](llvm::Module &mod) {
+     // Only a defined function can be the kernel entry. SDNN also annotates

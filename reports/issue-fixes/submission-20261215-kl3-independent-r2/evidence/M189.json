@@ -1,0 +1,43 @@
+{
+  "id": "M189",
+  "validation": "原补丁只加 TritonTableGen，隔离冷编译仍报 CTAEncodingAttr.h.inc 缺失。修订后从空分析目标构建 10 个对象，核对 Ninja 依赖图，完整链接并加载 libtriton.so。未统计旧版竞态概率。",
+  "scope": "官方独立主机构建",
+  "note": "验证依赖图和冷构建。单次编译无法统计旧版并行竞态的概率。",
+  "cause": "TritonXPUAnalysis 未直接声明其传递引用的核心及 GPU TableGen 头生成依赖。",
+  "effect": "冷构建时可能先编译再生成所需头文件。",
+  "fix": "在 NewAnalysis/CMakeLists.txt 声明 TritonTableGen 及五个 TritonGPU 生成目标，使分析对象等待核心、布局和类型头。",
+  "state": "可提交",
+  "source": [
+    "/home/f/Documents/FlagTree/work/2026-12-15/issue-pr-summary/independent/builds/M189r/success.json",
+    "work/2026-12-15/issue-pr-summary/independent/host.json"
+  ],
+  "receipts": {
+    "work/2026-12-15/issue-pr-summary/final-review/host.json": "3ed04a3e50110acdc91ee1b478601c8a739d1c6068a80ece1ab33349b212cb34",
+    "work/2026-12-15/issue-pr-summary/final-review/host.py": "246f65aeff02feb42b298ef5c2be4eae88f39f888546178255b4bea2f641ae1e",
+    "work/2026-12-15/issue-pr-summary/verification/PublishP72/built.json": "f9d395206a967eeb2b2b2ae559981be15790ada6f0b43f801b4356c6ea71797a"
+  },
+  "variants": {
+    "base": {
+      "tree": "4cecdb3fa8956abdc5c6cda50491fd072f4429b7",
+      "lib": "6d0c650dfcef7b4138d63577fc3adfc7055ec999bee048cccbd230dae143c2de",
+      "bitcode": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae"
+    }
+  },
+  "patch_sha256": {
+    "M189.patch": "28fe9b086819cc26f0b4689826a5efe923cc34cf8c4652008fdaf7311881e343"
+  },
+  "original_title": "XPU 分析目标缺少 TritonTableGen 依赖，冷构建可能缺少 Dialect.h.inc",
+  "local_reference": {
+    "label": "INT32 原始指令段及对照",
+    "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+  },
+  "pr_verification": {
+    "status": "通过",
+    "local": "Ninja 图前后核对，分析目标冷编译 10 个对象并链接",
+    "device": "无设备项",
+    "scope": "修正冷构建依赖后独立验证 Ninja 图、冷分析目标、完整链接和库加载。无设备改动。",
+    "receipt": "evidence/pr-verification/M189/receipt.json",
+    "tree": "c5426a1b20a8891cc0211ea3f931c22f8d842115"
+  },
+  "historical_scope": "原 receipts、variants 及下列旧运行结果仅作历史对照。验收以 pr_verification 为准。"
+}

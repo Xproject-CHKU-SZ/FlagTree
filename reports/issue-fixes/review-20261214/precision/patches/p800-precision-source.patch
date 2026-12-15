@@ -1,0 +1,14 @@
+diff --git a/review-local/f06-all-models-20261119/model_probe.py b/review-local/f06-all-models-20261119/model_probe.py
+--- a/review-local/f06-all-models-20261119/model_probe.py
++++ b/review-local/f06-all-models-20261119/model_probe.py
+@@ -1986,7 +1986,9 @@
+     local_source_options={}
+     if not segmented and a.dtype=='float16':
+         source_tensor_model,source_prepare,source_boundary=build_tensor_boundary(native_fp32_adapter)
+-        source_tensors=dict(list(source_tensor_model.named_parameters())+list(source_tensor_model.named_buffers()))
++        # Preserve every registered name, including tied embeddings and output heads.
++        source_tensors=dict(list(source_tensor_model.named_parameters(remove_duplicate=False))+
++                            list(source_tensor_model.named_buffers(remove_duplicate=False)))
+         def precision_score(name):
+             rows=candidate_precision[name]['complete_outputs']
+             return (sum(not r['passed'] for r in rows),

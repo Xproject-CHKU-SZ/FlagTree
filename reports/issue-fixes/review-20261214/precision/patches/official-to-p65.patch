@@ -1,0 +1,116 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
+@@ -2,6 +2,7 @@
+ // TODO[dyq]: Pass Description
+ //===----------------------------------------------------------------------===//
+ 
++#include "PredicateDMALayout.h"
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "mlir/IR/BuiltinOps.h"
+ #include "mlir/IR/Diagnostics.h"
+@@ -5555,6 +5556,8 @@
+ 
+     // Hoist loop-invariant GM2LM[Mask] chains to FuncOp entry block.
+     hoistGm2lmCacheChains(m);
++    // The offset analysis may be disabled for this pipeline.
++    m.walk([](GM2LMOp transfer) { applyDensePredicateLayout(transfer); });
+   }
+ };
+ 
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp
+@@ -2,6 +2,7 @@
+ // TODO: Pass Description
+ //===----------------------------------------------------------------------===//
+ 
++#include "PredicateDMALayout.h"
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "triton/Analysis/NewAnalysis/Utility.h"
+ #include "triton/Dialect/Triton/IR/Dialect.h"
+@@ -1506,6 +1507,9 @@
+                    << *gm2lmOp << "\n");
+         ++gm2lmNoLoadConsumer;
+       }
++      // The exact i1 transfer stores a dense LM view even if the
++      // source GM addresses have a non-unit or zero stride.
++      applyDensePredicateLayout(gm2lmOp);
+       if (!handwritten) {
+         fixedStride = INT32_MIN;
+         rowLen = -1;
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h
+@@ -0,0 +1,36 @@
++#ifndef TRITON_XPU_TRANSFORMS_PREDICATEDMALAYOUT_H
++#define TRITON_XPU_TRANSFORMS_PREDICATEDMALAYOUT_H
++
++#include "mlir/IR/TypeUtilities.h"
++#include "triton/Analysis/NewAnalysis/Utility.h"
++#include "triton/Dialect/TritonXPU/IR/Dialect.h"
++
++namespace mlir::triton::xpu {
++
++// An i1 length selects individual GM pointers. The DMA writes the selected
++// values into consecutive LM slots, regardless of the GM pointer stride.
++inline bool applyDensePredicateLayout(GM2LMOp transfer) {
++  Value len = transfer.getLen();
++  if (!len || !getElementTypeOrSelf(len.getType()).isInteger(1))
++    return false;
++
++  transfer.setOffsetState(static_cast<int32_t>(OffsetState::Unknown));
++  // A subsequent prefix-mask pass can replace i1 lanes by an integer
++  // suffix length. Unit stride belongs to LM only. Keep GM addresses
++  // independent when the transfer is later lowered as a length.
++  transfer.setFixedStride(INT32_MIN);
++  transfer.setSVOpt(false);
++  for (Operation *user : transfer->getUsers()) {
++    auto load = dyn_cast<LoadOp>(user);
++    if (!load || load.getPtr() != transfer.getResult())
++      continue;
++    load.setStride(1);
++    load.setIsDiscrete(false);
++    load.setSVOpt(false);
++  }
++  return true;
++}
++
++} // namespace mlir::triton::xpu
++
++#endif // TRITON_XPU_TRANSFORMS_PREDICATEDMALAYOUT_H
+diff --git a/third_party/xpu/python/test/unit/language/test_predicate_dma.py b/third_party/xpu/python/test/unit/language/test_predicate_dma.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_predicate_dma.py
+@@ -0,0 +1,29 @@
++"""A predicated read packs LM even when the GM view skips physical columns."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _repeat_rows(src, dst, STRIDE: tl.constexpr, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
++    offset = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    col = offset % 32
++    batch = offset // 96
++    active = (offset < 192) & (col < WIDTH)
++    x = tl.load(src + batch * (WIDTH * STRIDE) + col * STRIDE, mask=active, other=0)
++    tl.store(dst + offset, x, mask=offset < 192)
++
++
++@pytest.mark.parametrize("step", [1, 2, 3, 4, 5, 8, 16])
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16, torch.int32, torch.int8, torch.bool])
++def test_masked_repeated_physical_stride(step, dtype):
++    data = torch.arange(2 * 17 * step).reshape(2, 17 * step)
++    data = (data % 7 > 2 if dtype == torch.bool else (data % 113 - 50).to(dtype))
++    expected = torch.zeros((2, 3, 32), dtype=dtype)
++    expected[:, :, :17] = data[:, None, ::step]
++    out = torch.ones(256, dtype=dtype, device="cuda")
++    _repeat_rows[(1,)](data.cuda(), out, step, 17, 512, num_warps=4, num_stages=1, is_sdnn=False)
++    actual = out.cpu()
++    assert torch.equal(actual[:192].reshape(2, 3, 32), expected)
++    assert torch.equal(actual[192:], torch.ones(64, dtype=dtype))

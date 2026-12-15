@@ -1,0 +1,97 @@
+{
+  "id": "M194",
+  "title": "TLE raw 晚链接混入两套目标库",
+  "original_title": "TLE raw 晚链接同时引入 Bigcore 与 SDNN 的设备库",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "XPU LLVM 19 外部库筛选",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M194",
+  "assessment": "新补",
+  "selected": "M194",
+  "issue": "drafts/M194/issue.md",
+  "pr_group": "M194",
+  "status": "已修复 XPU 目标库筛选，双版三精度设备回归通过",
+  "fix": "按当前目标筛选设备库，早期和晚期链接保持同一目标。",
+  "observation": "双版本三精度设备回归通过。保留可选库和其他链接入口。",
+  "files": [
+    "third_party/xpu/backend/compiler.py",
+    "third_party/xpu/test/tle_raw/raw_target_tanh.xpu",
+    "third_party/xpu/test/tle_raw/test_raw_target_tanh.py"
+  ],
+  "related": [
+    "M193",
+    "N04"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "设备和原始失败回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-raw69.json"
+    },
+    {
+      "label": "补丁清单及库选择契约",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p69n69.json"
+    },
+    {
+      "label": "P69 和 N69 完整设备回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-69.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 8,
+  "unavailable": [],
+  "pr": "drafts/M194/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + PR 草稿",
+  "type": "新增草稿",
+  "editorial": "**定位**　晚链接时同时引入 Bigcore 和 SDNN 的设备库（compiler.py）。\n\n**后果**　不属于当前目标的符号进入最终链接。\n\n**处理**　按当前目标筛选设备库，早期和晚期链接保持同一目标。\n\n**验证**　双版本三精度设备回归通过。保留可选库和其他链接入口。\n\n累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "早期链接已按目标筛选，record_raw_extern_libs 的第三个参数却仍传全部目标。原始独立 hvtanh 在 P65、P68、N63 和 N68 均无法编译，错误为 SDNN and Bigcore kernel cannot be in same module。",
+  "original_evidence": "官方 6380a8882 累计 P69 和工作区 N69，各自 16 组早期与晚期选择契约通过。P800 KL3，原始四组入口 0/4 到 4/4。独立新回归每版在 FP32、FP16、BF16 各由编译失败到 65,536 个输入通过。原向量加 8/8、SDNN 填充及共享缓冲 36/36 均通过。旧 hvtanh 的数值错误单列 M193。",
+  "latest_notes": [
+    "2026-12-15 跨精度复测，TLE 目标库与原生向量，M194。官方 6380a8882 累计 P69 和工作区 N69，各自 16 组早期与晚期选择契约通过。P800 KL3，原始四组入口 0/4 到 4/4。独立新回归每版在 FP32、FP16、BF16 各由编译失败到 65,536 个输入通过。原向量加 8/8、SDNN 填充及共享缓冲 36/36 均通过。旧 hvtanh 的数值错误单列 M193。 早期试验 178 的 kind=1 变为编译期整数，违反 raw 的张量参数约定。最终测试保留动态 i32 并在两版使用同一脚本，原始试验未计为通过。",
+    "2026-12-15 跨精度复测，晚链接修订后整套回归，M194。P69 和 N69 在相同 P800 KL3 上回放 P68 和 N68 的完整设备套件，v11 分别 345/345、348/348，v16 各 199/199，逐条名称、测试脚本和加载 wheel 哈希均匹配。仅作编译器回归，不替代正式任务。"
+  ],
+  "source_refs": [
+    {
+      "label": "设备和原始失败回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-raw69.json"
+    },
+    {
+      "label": "补丁清单及库选择契约",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p69n69.json"
+    },
+    {
+      "label": "P68 后的官方修订及回归",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-to-p69.patch"
+    },
+    {
+      "label": "N68 后的本地修订及回归",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n69.patch"
+    },
+    {
+      "label": "P69 和 N69 完整设备回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-69.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/backend/compiler.py",
+      "path": "third_party/xpu/backend/compiler.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/test/tle_raw/raw_target_tanh.xpu",
+      "path": "third_party/xpu/test/tle_raw/raw_target_tanh.xpu"
+    },
+    {
+      "label": "本地源码 third_party/xpu/test/tle_raw/test_raw_target_tanh.py",
+      "path": "third_party/xpu/test/tle_raw/test_raw_target_tanh.py"
+    }
+  ]
+}

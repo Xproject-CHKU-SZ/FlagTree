@@ -1,0 +1,112 @@
+{
+  "id": "M188",
+  "title": "旧 SDNN 依赖对 INT32 复制执行转换",
+  "original_title": "旧 SDNN 对象把 INT32 等宽复制编码为带转换的 DMA，首个加法报 700",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "KL3 SDNN 预编译对象与配套位码",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M188、M190 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M188",
+  "assessment": "新补",
+  "selected": "M188",
+  "issue": "drafts/M188/issue.md",
+  "pr_group": "M188",
+  "status": "本地依赖升级及官方累计版已通过，旧版依赖仍可复现",
+  "fix": "对齐安装、ABI 检查与构建清单，使用配套的 0.3.6.9.2 对象和位码。",
+  "observation": "P60、N60 的一维 INT32 复制与加法各 12/12，另有混合整数对照。",
+  "files": [
+    "python/setup_tools/utils/xpu.py",
+    "third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt",
+    "third_party/xpu/python/test/unit/language/test_sdnn_int_dma.py"
+  ],
+  "related": [
+    "U41",
+    "M178"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 11,
+  "unavailable": [],
+  "pr": "drafts/M188/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　旧对象包将等宽 INT32 搬运编码成带转换的 DMA（xpu.py · CMakeLists.txt）。\n\n**后果**　复制后第一次整数加法即出现错值。\n\n**处理**　对齐安装、ABI 检查与构建清单，使用配套的 0.3.6.9.2 对象和位码。\n\n**验证**　P60、N60 的一维 INT32 复制与加法各 12/12，另有混合整数对照。\n\nM188、M190 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "N52 使用 0.3.6.9.1。512 个 INT32 两路加法，两个独立进程都在嵌套输入时失败。再改用平铺、嵌套、关闭快速发射三个独立进程均失败，指令段均为 1c0ef028f507。调度后两端都是 i32。旧包在 LLVM 优化前有 6 处 dma_cfg 首参数为 5，写回另多出 1.0 的比例位型。新版对应参数均为零，优化后余 3 处差异。",
+  "original_evidence": "官方 6380a8882 加累计本地修订 P60，工作区 feaf3f969 加已有修订 N60，P800 KL3，SDNN 对象与配套位码 0.3.6.9.2。N56 的平铺、嵌套、慢路径指令段与 P55、P56 一致，均为 a553e028ae82，各三轮全过。SDNN 的机器码解码每份仍有 56 处警告，使用原始指令段哈希和 LLVM IR 核对。P60、N60 的一维 INT32 复制和加法各 12/12，另各有 12 项混合整数对照。",
+  "latest_notes": [
+    "2026-12-15 跨精度复核，整数传输、构建依赖与单位权重归约，M188。官方 6380a8882 加累计本地修订 P60，工作区 feaf3f969 加已有修订 N60，P800 KL3，SDNN 对象与配套位码 0.3.6.9.2。N56 的平铺、嵌套、慢路径指令段与 P55、P56 一致，均为 a553e028ae82，各三轮全过。SDNN 的机器码解码每份仍有 56 处警告，使用原始指令段哈希和 LLVM IR 核对。P60、N60 的一维 INT32 复制和加法各 12/12，另各有 12 项混合整数对照。"
+  ],
+  "source_refs": [
+    {
+      "label": "P60 与 N60 专项及原 TTIR 复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-60.json"
+    },
+    {
+      "label": "旧版、依赖升级和 INT64 反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-combo56.json"
+    },
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    },
+    {
+      "label": "工作区相对 N52 修改",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n60.patch"
+    },
+    {
+      "label": "官方 6380a8882 对应的累计修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p60.patch"
+    },
+    {
+      "label": "本地源码 python/setup_tools/utils/xpu.py",
+      "path": "python/setup_tools/utils/xpu.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt",
+      "path": "third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_sdnn_int_dma.py",
+      "path": "third_party/xpu/python/test/unit/language/test_sdnn_int_dma.py"
+    }
+  ]
+}

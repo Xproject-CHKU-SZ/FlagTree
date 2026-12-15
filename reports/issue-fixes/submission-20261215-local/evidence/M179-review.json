@@ -1,0 +1,235 @@
+{
+  "id": "M179",
+  "title": "同核不同引擎缺少统计完成依赖",
+  "original_title": "KL3 的 FP16 掩码行统计在重复执行时偶发整行错值",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "SDNN 行归约及数据复用",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M176、M179 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "M176",
+  "assessment": "新补",
+  "selected": "M179",
+  "issue": "drafts/M179/issue.md",
+  "pr_group": "M176",
+  "status": "已修复并写入工作区，完整归约仍为独立候选",
+  "fix": "按基本块、核心和引擎追踪前驱，为跨引擎依赖保留同步。",
+  "observation": "独立同步回归 6/12 → 12/12，行算子 30/30。与 M176 分开归因。",
+  "files": [
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp",
+    "work/2026-12-14/github-pr-review/fix/precision/device_repeat.py",
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp",
+    "third_party/xpu/python/test/unit/backends/test_xpu_sdnn_event_order.py"
+  ],
+  "related": [
+    "M172",
+    "M178",
+    "M176"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "三项统计及空行",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/statsout/statsout.json"
+    },
+    {
+      "label": "P35 回归反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p35/maskreg/receipt.json"
+    },
+    {
+      "label": "P48 54 项自动化回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p48/maskreg/receipt.json"
+    },
+    {
+      "label": "N48 54 项自动化回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-n48/maskreg/receipt.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 40,
+  "unavailable": [],
+  "pr": "drafts/M176/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　同一核心的不同引擎发出操作时共用了错误的前驱（SDNNRowContracts.cpp）。\n\n**后果**　FP16 掩码行统计重复运行偶发整行错值。\n\n**处理**　按基本块、核心和引擎追踪前驱，为跨引擎依赖保留同步。\n\n**验证**　独立同步回归 6/12 → 12/12，行算子 30/30。与 M176 分开归因。\n\nM176、M179 共用一份 PR 草稿。累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "29 行、511 列、16×512 行块、FP16 输入和 FP32 写回，N41 首轮宽度测试两个偏置错 509 和 511 项。同输入、同一设备 ELF 9b3dd4d74104，独立进程每配置 40 轮，P35、N41 的零偏置例分别错 2 和 3 轮，均只错首块末行，保护区未变。当前未归因到硬件。",
+  "original_evidence": "两个版本各 30 组配置和 1200 次运行。另有 FP32 和 BF16、4 行和 8 行块、509 和 512 列对照，未观测到相同错误。",
+  "latest_notes": [
+    "2026-12-15 跨精度复核，同核不同引擎的同步，M179。官方 c85deb785 累计修订 P47 与工作区 N47，P800 KL3。已确定一个独立的软件根因。编号 1 的核心同时发出 EW 填充及局部 DMA 写入，旧顺序证明删掉了二者间的 7 号通知和等待。P35、N41 每种加载方式各重复 100 次，FP16 的填零分别错 6、10 次，填一错 4、2 次，保留掩码去掉填充值均未错。保持同一核心、恢复通知后 P44 和 N44 的这四种读法均无错，另各过 1200 次块高和宽度重放。P48、N48 均验证完整 1500 次。对齐编译顺序后 15 个 ELF 与实发一致。不同掩码表达式的独立错值另列。只将顺序保护及 12 个自动测试纳入默认修复。",
+    "2026-12-15 跨精度复核，掩码样本的共享缓冲与复验，M179。同核依赖修复的默认 P47 完成 P800 KL3 旧专项 345/345。P48、N48 各过 12 类输入与读取配置共 1200 次、同掩码输出表达式 3 类共 300 次。分块高度和尾列重复每套另 1200 次正确。自动化回归完整覆盖三种输入与两种表达式，详见 M180。"
+  ],
+  "source_refs": [
+    {
+      "label": "实验版本及文件哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/welford.json"
+    },
+    {
+      "label": "P31 上追加的独立候选",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-welford.patch"
+    },
+    {
+      "label": "N36 上追加的独立候选",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-welford-41.patch"
+    },
+    {
+      "label": "版本、编译、实机与分层证据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-welford.json"
+    },
+    {
+      "label": "两套预编译组件与分析来源",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/vendor-link38.json"
+    },
+    {
+      "label": "重复执行对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-repeat41.json"
+    },
+    {
+      "label": "原图及写回观测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-34/variant-p35/original/original.json"
+    },
+    {
+      "label": "宽度及错值明细",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-39/variant-n41/widechecks/widechecks.json"
+    },
+    {
+      "label": "官方增量重复数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-41/variant-p35/repeat/repeat.json"
+    },
+    {
+      "label": "工作区隔离重复数据",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-41/variant-n41/repeat/repeat.json"
+    },
+    {
+      "label": "三项统计与空行原始结果",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-36/variant-p35/statsout/statsout.json"
+    },
+    {
+      "label": "默认累计修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p47n47.json"
+    },
+    {
+      "label": "P31 增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-event47.patch"
+    },
+    {
+      "label": "N36 增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-event47.patch"
+    },
+    {
+      "label": "编译、二进制对照和实卡回执",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-default47.json"
+    },
+    {
+      "label": "各读法、同核同步及完整产物",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-order47.json"
+    },
+    {
+      "label": "跨引擎回归",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_sdnn_event_order.py"
+    },
+    {
+      "label": "填充值反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-43/variant-p35/readmode/readmode.json"
+    },
+    {
+      "label": "官方候选回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-p48/readmode/readmode.json"
+    },
+    {
+      "label": "工作区候选回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/readmode/readmode.json"
+    },
+    {
+      "label": "p35 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p35/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "p44 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p44/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "p48 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p48/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "n48 完整设备 IR",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-n48/_row_stats-fp16-0-1.out.mlir"
+    },
+    {
+      "label": "P48 与 N48 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p48n48.json"
+    },
+    {
+      "label": "官方 P47 上的增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-welford-48.patch"
+    },
+    {
+      "label": "工作区 N47 上的增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-welford-48.patch"
+    },
+    {
+      "label": "含编译和实机原始结果哈希",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-current48.json"
+    },
+    {
+      "label": "P47 的 345 项实卡回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p47/suite/receipt.json"
+    },
+    {
+      "label": "宽度原始对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/widechecks/widechecks.json"
+    },
+    {
+      "label": "原图及写回对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-p48/original/original.json"
+    },
+    {
+      "label": "三项统计及空行",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-48/variant-n48/statsout/statsout.json"
+    },
+    {
+      "label": "P35 回归反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p35/maskreg/receipt.json"
+    },
+    {
+      "label": "P48 54 项自动化回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-p48/maskreg/receipt.json"
+    },
+    {
+      "label": "N48 54 项自动化回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-50/variant-n48/maskreg/receipt.json"
+    },
+    {
+      "label": "掩码源原降层",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p44/_row_stats-fp16-4-1.out.mlir"
+    },
+    {
+      "label": "掩码源候选降层",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/alignedseq/variant-p48/_row_stats-fp16-4-1.out.mlir"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp"
+    },
+    {
+      "label": "本地源码 work/2026-12-14/github-pr-review/fix/precision/device_repeat.py",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/device_repeat.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRowContracts.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/backends/test_xpu_sdnn_event_order.py",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_sdnn_event_order.py"
+    }
+  ]
+}

@@ -398,9 +398,11 @@ def split_output_allocations(graph_module, examples, lower, audit):
 
     nodes = list(graph_module.graph.nodes)
     output = nodes[-1]
-    if output.op != 'output' or type(output.args[0]) not in (tuple, list):
+    if output.op != 'output' or type(output.args[0]) not in (tuple, list, torch.fx.immutable_collections.immutable_list):
         return None
     outputs = output.args[0]
+    allocators = (torch.empty, torch.ops.aten.empty.memory_format)
+    strided = (torch.empty_strided, torch.ops.aten.empty_strided.default)
     positions = {}
     factories = {}
     for node in nodes[:-1]:
@@ -408,17 +410,28 @@ def split_output_allocations(graph_module, examples, lower, audit):
             continue
         if node.op == 'call_method' and node.target == 'contiguous' and len(node.args) == 1 and not node.kwargs:
             continue
-        if not (node.op == 'call_function' and node.target is torch.empty and set(node.users) == {output}
+        if not (node.op == 'call_function' and node.target in allocators + strided and set(node.users) == {output}
                 and not node.all_input_nodes and 'out' not in node.kwargs):
             return None
         # Explicit constant dtype/device keep allocations independent of ambient defaults.
         if not isinstance(node.kwargs.get('dtype'), torch.dtype) or node.kwargs.get('device') is None:
             return None
-        if len(node.args) != 1 or not isinstance(node.args[0], (tuple, list)):
+        # Keep the original allocator, stride, memory format and keyword form.
+        # An allocation is private only when it has no reader inside the graph.
+        is_strided = node.target in strided
+        size = node.args[0] if node.args else node.kwargs.get('size')
+        if node.target is torch.empty and type(size) is int:
+            size = node.args
+        elif len(node.args) > (2 if is_strided else 1):
             return None
-        if any(type(size) is not int or size < 0 for size in node.args[0]):
+        if not isinstance(size, (tuple, list)) or any(type(n) is not int or n < 0 for n in size):
             return None
-        factories[node] = (node.args, dict(node.kwargs))
+        if is_strided:
+            stride = node.args[1] if len(node.args) == 2 else node.kwargs.get('stride')
+            if (not isinstance(stride, (tuple, list)) or len(stride) != len(size)
+                    or any(type(n) is not int or n < 0 for n in stride)):
+                return None
+        factories[node] = (node.target, node.args, dict(node.kwargs))
     if not factories or not all(isinstance(node, torch.fx.Node) for node in outputs):
         return None
     initialized = []
@@ -438,7 +451,7 @@ def split_output_allocations(graph_module, examples, lower, audit):
     data_graph.recompile()
     audit_start = len(audit)
     compiled = lower(data_graph, examples)
-    original_type = type(outputs)
+    original_type = tuple if type(outputs) is tuple else list
     arity = len(outputs)
     layout = [(factories[node], slots) for node, slots in positions.items()]
     if len(audit) > audit_start:
@@ -452,8 +465,8 @@ def split_output_allocations(graph_module, examples, lower, audit):
         result = [None] * arity
         for index, value in zip(initialized, values):
             result[index] = value
-        for (argspec, kwargs), slots in layout:
-            buffer = torch.empty(*argspec, **kwargs)
+        for (factory, argspec, kwargs), slots in layout:
+            buffer = factory(*argspec, **kwargs)
             for index in slots:
                 result[index] = buffer
         return original_type(result)
@@ -793,12 +806,22 @@ def compile_native_inductor(graph, examples, *, on_p800, config_patches=None, ve
     checked_embedding = False
     if on_p800:
         from ._p800_model_schedule import preserve_masked_mean_sums
+        from ._operator_precision import protect_p800_rms
+        protect_p800_rms(captured)
         preserve_masked_mean_sums(captured)
+        if direct_launch:
+            from ._operator_precision import protect_p800_direct
+            config_patches = protect_p800_direct(captured, config_patches)
         if fp16_lm_audit is not None:
             # M58 is a distinct schedule of the same arithmetic graph. Never
             # reuse the stock AOT wrapper for this temporary codegen policy.
             from torch._functorch import config as aot_config
-            from ._p800_model_schedule import p800_lm_schedule
+            from ._p800_model_schedule import (p800_lm_schedule, prepare_attention_copies, prepare_attention_keys,
+                                               preserve_block_transpose)
+            if _fp16_replay_safe(captured.graph):
+                prepare_attention_copies(captured)
+                prepare_attention_keys(captured)
+                preserve_block_transpose(captured, dtypes=(torch.float16, torch.bfloat16))
             aot_scope = aot_config.patch(enable_autograd_cache=False, enable_remote_autograd_cache=False)
             lm_scope = p800_lm_schedule(buffer_bytes=1024, split_addmm=False, fp16_pointwise_only=True,
                                         buffer_audit=fp16_lm_audit)
@@ -1147,6 +1170,83 @@ def _fp16_replay_safe(graph):
     return (not any(n.op == 'call_module' for n in graph.nodes) and not uses_randomness(graph)
             and not has_implicit_replay_effect(graph)
             and not any(_calibration_writes(graph, recognize_functional_allocations=True)))
+
+
+def _fp16_residual_candidate(gm):
+    """Keep same-shape internal residual sums wide until their FP32 consumers.
+
+    Run on a private candidate. The FP32 reference policy permits changing
+    implicit storage of the sum, never an explicit cast or a public output.
+    """
+    if not _fp16_replay_safe(gm.graph):
+        return []
+    carries = {}
+    for n in reversed(list(gm.graph.nodes)):
+        if (not _is_call(n, (operator.add, torch.add, torch.ops.aten.add.Tensor))
+                or len(n.args) != 2 or n.kwargs or not n.users):
+            continue
+        out = _value(n)
+        if (not isinstance(out, torch.Tensor) or out.dtype != torch.float16
+                or out.layout != torch.strided or out.ndim < 2
+                or any(type(size) is not int for size in out.shape)):
+            continue
+        args = [_value(arg) for arg in n.args]
+        if any(not isinstance(t, torch.Tensor) or t.dtype != out.dtype or t.device != out.device
+               or t.layout != out.layout or any(type(size) is not int for size in t.shape)
+               or t.shape != out.shape for t in args):
+            continue
+        casts = []
+        observers = []
+        for user in n.users:
+            if user in carries:
+                continue
+            if user.op != 'call_method' or user.kwargs:
+                break
+            if user.target == 'float' and user.args == (n,):
+                # An identity float() after promotion can alias the add.
+                # Require fresh arithmetic results before any further use.
+                if not user.users or not all(
+                    not u.kwargs and (_is_call(u, (operator.mul, torch.mul, operator.pow, torch.pow, torch.square))
+                                      or u.op == 'call_method' and u.target in ('pow', 'square'))
+                    for u in user.users
+                ):
+                    break
+                observers.append(user)
+            elif (user.target == 'type_as' and len(user.args) == 2 and user.args[1] is n
+                  and user.args[0] is not n and isinstance(_value(user.args[0]), torch.Tensor)
+                  and _value(user.args[0]).device == out.device):
+                casts.append(user)
+            else:
+                break
+        else:
+            if observers:
+                carries[n] = (observers[0], casts)
+    if not carries:
+        return []
+    regions = []
+    for n, (observer, casts) in reversed(carries.items()):
+        for cast in casts:
+            cast.target = 'to'
+            cast.args = (cast.args[0], torch.float16)
+        if not any(arg in carries for arg in n.args):
+            source = n.args[0]
+            with gm.graph.inserting_before(n):
+                widened = gm.graph.call_method('float', (source,))
+            widened.meta = dict(source.meta)
+            for key in ('val', 'example_value'):
+                if key in widened.meta:
+                    widened.meta[key] = widened.meta[key].float()
+            widened.meta.pop('tensor_meta', None)
+            n.args = (widened, n.args[1])
+        for key in ('val', 'example_value', 'tensor_meta'):
+            n.meta.pop(key, None)
+            if key in observer.meta:
+                n.meta[key] = observer.meta[key]
+        regions.append(dict(kind='fp16_residual_accumulator', node=n.name,
+                            restored_casts=[t.name for t in casts]))
+    gm.graph.lint()
+    gm.recompile()
+    return regions
 
 
 def _fp16_island_sites(graph, examples, record=None):
@@ -1616,6 +1716,12 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
         if on_p800:
             from ._p800_wrapper_launch import whole_graph_compiler
             compile_fx = whole_graph_compiler(compile_fx)
+            if any(n.op == 'call_function' and str(n.target) in (
+                    'custom_ops.rms_layer_norm', 'custom_ops.rms_layer_norm.default') for n in gm.graph.nodes):
+                from ._operator_precision import protect_p800_rms
+                bindings = {id(t): t for t in (*gm.parameters(), *gm.buffers())}
+                gm = copy.deepcopy(gm, bindings)
+                protect_p800_rms(gm)
         direct = set(DEFAULT_P800_INDUCTOR_CANDIDATES)
         fp32_inputs = [x for x in example_inputs if isinstance(x, torch.Tensor) and x.is_floating_point()]
         default_direct = (on_p800 and requested is None and precision_policy == 'fp32_reference'
@@ -2140,6 +2246,18 @@ def inductor_backend(*, tolerance, environment_key, audit, precision_policy='fp3
                     regions = regions + fuse_linear_epilogues(scheduled)
                 graphs.append((name, scheduled))
                 record['candidate_regions'][name] = regions
+        # Only offer the new arithmetic when explicitly requested. As with
+        # every FP32-reference candidate, require complete output validation.
+        residual_route = 'inductor_fp16_residual'
+        if requested is not None and residual_route in requested:
+            residual = copy.deepcopy(gm)
+            changes = _fp16_residual_candidate(residual)
+            if changes:
+                protect_explicit_rounding(residual)
+                graphs.append((residual_route, residual))
+                record['candidate_regions'][residual_route] = changes
+            else:
+                record['rejected'].append(dict(route=residual_route, reason='no private FP16 residual stream'))
         if blocked_promotion:
             record['rejected'].append(dict(route='inductor_f06_fp32', reason='observable intermediate rounding',
                                            nodes=blocked_promotion))

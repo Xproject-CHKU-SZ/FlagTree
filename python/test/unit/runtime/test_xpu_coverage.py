@@ -146,17 +146,22 @@ def _nested(inputs, dst):
 
 
 @pytest.mark.parametrize("sdnn", [False, True])
-def test_nested_runtime_args(sdnn):
+@pytest.mark.parametrize("left,right", [
+    (torch.float32, torch.float32), (torch.float16, torch.float16), (torch.bfloat16, torch.bfloat16),
+    (torch.float32, torch.float16), (torch.float16, torch.float32),
+    (torch.float32, torch.bfloat16), (torch.bfloat16, torch.float32), (torch.int32, torch.int32),
+])
+def test_nested_runtime_args(sdnn, left, right):
     for j in range(3):
-        x = (torch.arange(512) % 33).float() + j
-        a = x.cuda()
-        b = (x + 2).cuda()
-        y = torch.full_like(a, -80)
+        x = (torch.arange(512) % 33) + j
+        a = x.to(left).cuda()
+        b = (x + 2).to(right).cuda()
+        y = torch.full_like(a, -80, dtype=torch.promote_types(left, right))
         with knobs.runtime.scope():
             knobs.runtime.disable_launch_fast_path = j == 1
             k = _nested[(2,)]((a, (b, 1)), y, is_sdnn=sdnn)
-        assert getattr(k.run, "_bound_operands", None) is None
-        assert torch.equal(y.cpu(), 2 * x + 2)
+        assert k.metadata.is_sdnn == sdnn and getattr(k.run, "_bound_operands", None) is None
+        assert torch.equal(y.cpu(), (2 * x + 2).to(y.dtype))
 
 
 @pytest.mark.parametrize("sdnn", [False, True])

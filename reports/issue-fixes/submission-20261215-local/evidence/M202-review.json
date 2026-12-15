@@ -1,0 +1,158 @@
+{
+  "id": "M202",
+  "title": "解释器忽略显式向零舍入",
+  "original_title": "XPU 解释器对显式向零舍入仍采用 NumPy 默认舍入",
+  "date": "2026-12-15",
+  "group": "全清单测试与环境兼容",
+  "component": "XPU / Python 解释器",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "M202、M203 共用一份 PR 草稿。该组有独立补丁。",
+  "target": "M202",
+  "assessment": "新补",
+  "selected": "M202",
+  "issue": "drafts/M202/issue.md",
+  "pr_group": "M202",
+  "status": "主机解释器已本地修复，双环境复核通过",
+  "fix": "只把绝对值增大的结果向零修正一档，分别处理溢出和非有限值。",
+  "observation": "两套主机环境各 21 项通过。与 M203 共用解释器回归。",
+  "files": [
+    "third_party/xpu/python/triton/runtime/interpreter.py",
+    "third_party/xpu/python/test/unit/language/test_interpreter_bits.py"
+  ],
+  "related": [
+    "M201"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "M202"
+  ],
+  "evidence": [
+    {
+      "label": "cpurows3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows3/result.json"
+    },
+    {
+      "label": "cpurows4 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows4/result.json"
+    },
+    {
+      "label": "cpurows5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows5/result.json"
+    },
+    {
+      "label": "双版本结果及源文件哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/interpreter-39.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 22,
+  "unavailable": [],
+  "pr": "drafts/M202/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　窄化时使用 NumPy 默认舍入，没有执行显式 RTZ（interpreter.py）。\n\n**后果**　处于相邻表示值之间的输入被写成远离零的结果。\n\n**处理**　只把绝对值增大的结果向零修正一档，分别处理溢出和非有限值。\n\n**验证**　两套主机环境各 21 项通过。与 M203 共用解释器回归。\n\nM202、M203 共用一份 PR 草稿。该组有独立补丁。",
+  "baseline": "官方 6380a8882 和本地解释器在显式 RTZ 下仍出错。官方 FP32→FP16 的 253948 个相邻值中有 95230 个位型不符。",
+  "original_evidence": "FP32、FP64 到 FP16 和 BF16 的相邻值，以及 FP64 到 FP32 的抽样、最大有限数和无穷通过。含隐式和显式写回，两环境各 21 项通过。",
+  "latest_notes": [
+    "2026-12-15 跨精度续验，XPU 解释执行与舍入回归，M202。官方 6380a8882 和本地解释器在显式 RTZ 下仍出错。官方 FP32→FP16 的 253948 个相邻值中有 95230 个位型不符。仅对向零舍入且绝对值增大的项向零移一个目标格式可表示值。位存储格式的有限溢出夹在最大有限值，保留非有限分类和有符号零。FP32、FP64 到 FP16 和 BF16 的相邻值，以及 FP64 到 FP32 的抽样、最大有限数和无穷通过。含隐式和显式写回，两环境各 21 项通过。 覆盖官方 P72 和工作区 N71 加独立解释器增量，F06 v24，主机解释执行。FP8 仅验证五种格式的有限编码回环及 NaN 分类。"
+  ],
+  "source_refs": [
+    {
+      "label": "XPU 解释执行与舍入回归逐项复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/next39r.json"
+    },
+    {
+      "label": "rnd0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd0/result.json"
+    },
+    {
+      "label": "rnd1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd1/result.json"
+    },
+    {
+      "label": "rnd5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd5/result.json"
+    },
+    {
+      "label": "rnd6 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd6/result.json"
+    },
+    {
+      "label": "rnd7 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/rnd7/result.json"
+    },
+    {
+      "label": "formats0 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats0/result.json"
+    },
+    {
+      "label": "formats1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats1/result.json"
+    },
+    {
+      "label": "formats2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats2/result.json"
+    },
+    {
+      "label": "formats3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/formats3/result.json"
+    },
+    {
+      "label": "cpurows1 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows1/result.json"
+    },
+    {
+      "label": "cpurows2 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows2/result.json"
+    },
+    {
+      "label": "cpurows3 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows3/result.json"
+    },
+    {
+      "label": "cpurows4 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows4/result.json"
+    },
+    {
+      "label": "cpurows5 原始输出",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/runs/cpurows5/result.json"
+    },
+    {
+      "label": "双版本结果及源文件哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/interpreter-39.json"
+    },
+    {
+      "label": "相邻舍入与完整位型回归",
+      "path": "third_party/xpu/python/test/unit/language/test_interpreter_bits.py"
+    },
+    {
+      "label": "原始核解释执行",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/cpurows.py"
+    },
+    {
+      "label": "写回前后对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/retest39/roundprobe.py"
+    },
+    {
+      "label": "official 解释器专用增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-interpreter-39.patch"
+    },
+    {
+      "label": "workspace 解释器专用增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-interpreter-39.patch"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/triton/runtime/interpreter.py",
+      "path": "third_party/xpu/python/triton/runtime/interpreter.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/test/unit/language/test_interpreter_bits.py",
+      "path": "third_party/xpu/python/test/unit/language/test_interpreter_bits.py"
+    }
+  ]
+}

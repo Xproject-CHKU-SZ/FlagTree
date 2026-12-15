@@ -1,0 +1,288 @@
+{
+  "id": "U38",
+  "title": "主机描述符直接读写未降层",
+  "original_title": "直接调用主机张量描述符的 load 与 store 未完整降层",
+  "date": "2026-12-15",
+  "group": "FlagTree 源码",
+  "component": "XPU 描述符降层",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "累计补丁只作定位，提交前需拆分并核对依赖。",
+  "target": "U38",
+  "assessment": "新补",
+  "selected": "U38",
+  "issue": "drafts/U38/issue.md",
+  "pr_group": "U38",
+  "status": "已在本地默认修复直接读写和受测边界",
+  "fix": "在非 TLE 路径展开描述符，同步生成发射参数和越界填充。",
+  "observation": "直接读写 0/12 → 12/12，边界 35/42 → 42/42。区别于 U13 的核内描述符。",
+  "files": [
+    "third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp",
+    "third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp",
+    "third_party/xpu/backend/driver.py",
+    "third_party/xpu/backend/compiler.py",
+    "third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp",
+    "third_party/xpu/triton_xpu.cc",
+    "python/test/unit/runtime/test_xpu_coverage.py"
+  ],
+  "related": [
+    "U33",
+    "U13",
+    "U26c",
+    "U40",
+    "U41"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 53,
+  "unavailable": [],
+  "pr": "drafts/U38/pr.md",
+  "compatible_files": [],
+  "draft": "Issue + PR 草稿",
+  "type": "新增草稿",
+  "editorial": "**定位**　宿主描述符未拆成指针和布局参数，驱动实参与内核签名不同步（描述符降层与 XPU 驱动）。\n\n**后果**　直接 load、store 及带步幅的边界访问失败。\n\n**处理**　在非 TLE 路径展开描述符，同步生成发射参数和越界填充。\n\n**验证**　直接读写 0/12 → 12/12，边界 35/42 → 42/42。区别于 U13 的核内描述符。\n\n累计补丁只作定位，提交前需拆分并核对依赖。",
+  "baseline": "2026-12-12，P800 KL3。官方 c85deb785 干净副本与叠加 U19 的副本，工作区 feaf3f969 加已有修改。最终版 Python v19、原生编译器 c5。仅工作区私有测试包另带旧 SDNN 两个接口适配。版本、补丁与 SHA-256 见 installed.json。",
+  "original_evidence": "官方与工作区直接读写各 0/12 → 12/12，跨维和边界各 35/42 → 42/42，每组 3 次改变宽度或视图，混合指针复制各 12/12，TLE 各 16/16。",
+  "latest_notes": [
+    "2026-12-15 跨精度复核，主机描述符与嵌套参数，U38。官方 6380a8882 累计 P54 遗漏了此前独立验证过的主机 TensorDescriptor 展开。P800 KL3 两路，直接读写和指针互拷共 24 项全部编译失败，首例残留 tt.descriptor_load。P55 在非 TLE 的 KL3 描述符路径默认展开，保持驱动参数与编译器一致，独立处理读写边界。FP32、FP16、BF16 各 0/8 → 8/8，工作区 N52 原有 24/24。含零与 NaN 填充、109→128、128→103、1→128、变化行距与偏移、1×128 与向量双向互拷。主机 v16 中 1859 项通过，437 个子测试通过，58 跳过。未把二维复制外推到其他秩和任意消费链。",
+    "2026-12-15 跨精度复核，整数传输、构建依赖与单位权重归约，U38。官方 6380a8882 加累计本地修订 P60，工作区 feaf3f969 加已有修订 N60，P800 KL3，SDNN 对象与配套位码 0.3.6.9.2。各 178/178 项设备专项，包含 24 项描述符、16 项嵌套、54 项三结果统计和 84 项整数。主机各 1859 项及 437 个子测试通过，58 跳过。P54 的 24 项全失败，P55 已补齐。两套新版本均保留独立边界与不同步幅、偏移和填充。"
+  ],
+  "source_refs": [
+    {
+      "label": "运行时实测汇总",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/verified.json"
+    },
+    {
+      "label": "官方 c85deb785 发射补丁与测试",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-default.patch"
+    },
+    {
+      "label": "本地发射增量",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-workspace.patch"
+    },
+    {
+      "label": "u33s0n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33s0n/data.json"
+    },
+    {
+      "label": "u33s4n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33s4n/data.json"
+    },
+    {
+      "label": "u33s0m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33s0m/data.json"
+    },
+    {
+      "label": "u33s4m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33s4m/data.json"
+    },
+    {
+      "label": "u33t4n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33t4n/data.json"
+    },
+    {
+      "label": "u33t4m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33t4m/data.json"
+    },
+    {
+      "label": "直接描述符原始日志",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33s0n/run.log.zst"
+    },
+    {
+      "label": "JIT 默认优化与覆盖边界",
+      "path": "reports/issue-fixes/review-20261212/U33-default.html"
+    },
+    {
+      "label": "U38 至 U42 审核",
+      "path": "reports/issue-fixes/review-20261212/U38-U42.html"
+    },
+    {
+      "label": "原生复核汇总",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/verified.json"
+    },
+    {
+      "label": "含 U19 的官方累计补丁",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U19-U42-default.patch"
+    },
+    {
+      "label": "不含 U19 的官方累计补丁",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U33-U42-default.patch"
+    },
+    {
+      "label": "工作区增量",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/U38-U42-workspace.patch"
+    },
+    {
+      "label": "版本清单",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/installed.json"
+    },
+    {
+      "label": "官方回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19g/data.json"
+    },
+    {
+      "label": "官方加 U19 回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19h/data.json"
+    },
+    {
+      "label": "工作区回归",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_tests19f/data.json"
+    },
+    {
+      "label": "初次改动",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_desc10n/data.json"
+    },
+    {
+      "label": "读写边界错",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges10n/data.json"
+    },
+    {
+      "label": "仅选择填充值",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges14n/data.json"
+    },
+    {
+      "label": "仅停用合并",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges15n/data.json"
+    },
+    {
+      "label": "联合修正",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges16n/data.json"
+    },
+    {
+      "label": "跨维拒绝",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19n/descriptor_check.json"
+    },
+    {
+      "label": "官方边界",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges19g/data.json"
+    },
+    {
+      "label": "工作区边界",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_edges19f/data.json"
+    },
+    {
+      "label": "宿主参数 LLVM",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/offline/ofgc/captured.ll"
+    },
+    {
+      "label": "官方原例",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/special.json"
+    },
+    {
+      "label": "工作区原例",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19f/special.json"
+    },
+    {
+      "label": "TLE 对照",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/coverage/runs/cv_suite19g/tle_check.json"
+    },
+    {
+      "label": "P54、P55、N52 逐案校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-descriptor55.json"
+    },
+    {
+      "label": "P55 文件与哈希",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p55n52.json"
+    },
+    {
+      "label": "相对 P54 的 6 文件差分",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-descriptor55.patch"
+    },
+    {
+      "label": "官方原生 6380a8882 的累计补丁",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p55.patch"
+    },
+    {
+      "label": "INT32 发射对照与指令段，解码器告警保留",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-80.json"
+    },
+    {
+      "label": "P55 主机回归",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/row16-host-p55/host.json"
+    },
+    {
+      "label": "P60 与 N60 专项及原 TTIR 复核",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-60.json"
+    },
+    {
+      "label": "旧版、依赖升级和 INT64 反例",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-combo56.json"
+    },
+    {
+      "label": "INT32 原始指令段及对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/i32-82.json"
+    },
+    {
+      "label": "独立重编译对象对照",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/config56-helper.json"
+    },
+    {
+      "label": "工作区落地校验",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/applied60.json"
+    },
+    {
+      "label": "P60 和 N60 版本清单",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/p60n60.json"
+    },
+    {
+      "label": "工作区相对 N52 修改",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-to-n60.patch"
+    },
+    {
+      "label": "官方 6380a8882 对应的累计修订",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/official-p60.patch"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp",
+      "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp",
+      "path": "third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/backend/driver.py",
+      "path": "third_party/xpu/backend/driver.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/backend/compiler.py",
+      "path": "third_party/xpu/backend/compiler.py"
+    },
+    {
+      "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp",
+      "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp"
+    },
+    {
+      "label": "本地源码 third_party/xpu/triton_xpu.cc",
+      "path": "third_party/xpu/triton_xpu.cc"
+    },
+    {
+      "label": "本地源码 python/test/unit/runtime/test_xpu_coverage.py",
+      "path": "python/test/unit/runtime/test_xpu_coverage.py"
+    }
+  ]
+}

@@ -461,5 +461,43 @@
     "related": [
       "M58"
     ]
+  },
+  {
+    "id": "SDK11",
+    "date": "2026-12-15",
+    "group": "XPU 工具包与预编译链路",
+    "historical_status": "",
+    "notes": [
+      "2026-12-15 跨精度复测，非方形因果注意力，SDK11。原始 P800 FP32、FP16、BF16 各 12 组被拒，数值异常分别为 1、2、2 组，已分开检查非有限值。脚本记录输入哈希和导入状态。BF16 比较只用于算子探查。"
+    ],
+    "refs": [
+      {
+        "label": "五组原始回执与对照",
+        "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-sdk11.json"
+      },
+      {
+        "label": "原生最小复现与两种对齐方式",
+        "path": "work/2026-12-14/github-pr-review/fix/precision/device_causal.py"
+      },
+      {
+        "label": "108 组逐项结果",
+        "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-154/variant-p65/causal/causal.json"
+      },
+      {
+        "label": "未加载 Triton、F06 的进程证明",
+        "path": "work/2026-12-14/github-pr-review/fix/precision/control/kl3-154/variant-p65/causal/imports.json"
+      }
+    ],
+    "fix_paths": [],
+    "title": "P800 内部高效因果注意力在查询长于键时拒绝执行或出现非有限值",
+    "component": "XPyTorch XMLIR eager _scaled_dot_product_efficient_attention",
+    "status": "独立原生复现，输出对照通过，厂商内部算子待修",
+    "baseline": "PyTorch 2.9.0+cu129，KL3，两个新进程均未导入 F06 或 Triton。FP32、FP16、BF16 各 36 组，头宽 32、64、80，两种输入布局。相同输入在 CPU FP64 分别按左上角和右下角因果掩码复算。无偏置、无 dropout、不求 LSE。",
+    "evidence": "65/33 与 205/23 的 36 组在 _efficient_attention_forward.cpp:340 返回 INVALID PARAMETER。17/1 的 5 组相对右下角因果参考异常，4 组含非有限数值。公开 SDPA 的 is_causal 和显式左上角掩码各 108/108。原 SDK07 属于头宽 512 与布尔掩码，单独跟踪。",
+    "solution": "仅作推理输出对照，按内部右下角约定将完全遮住的前导行补零，尾部等长查询交给原入口，108/108。公开接口沿用左上角因果语义。没有改写设备库、训练、随机数状态或辅助输出。单键异常的库内实现待查。",
+    "related": [
+      "M51",
+      "SDK07"
+    ]
   }
 ]

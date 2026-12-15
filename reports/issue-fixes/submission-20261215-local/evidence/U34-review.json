@@ -1,0 +1,135 @@
+{
+  "id": "U34",
+  "title": "网格代理复用过期的核",
+  "original_title": "已绑定网格的旧代理跳过后加的预钩子并保留已清理的核",
+  "date": "2026-12-14",
+  "group": "FlagTree 源码",
+  "component": "XPU JIT 网格调用",
+  "action": "新补候选",
+  "owner": "FlagTree",
+  "reason": "U33、U34、U35、U36 共用一份 PR 草稿。已按原版和 19 项组合分别整理增量。缓存键函数 24 组主机检查通过，完整 JIT、驱动和设备需在新组合上复验。",
+  "target": "U33",
+  "assessment": "新补",
+  "selected": "U34",
+  "issue": "drafts/U34/issue.md",
+  "pr_group": "U33",
+  "status": "本地已修复",
+  "fix": "去掉私有核表，每次读取当前设备缓存和预钩子。",
+  "observation": "预热后加钩子、清设备缓存、清核表三项由失败转通过。与 U33 共同复验。",
+  "files": [
+    "third_party/xpu/python/triton/runtime/jit.py:JITFunction._bind_grid",
+    "python/test/unit/runtime/test_xpu_jit_launch.py"
+  ],
+  "related": [
+    "U33"
+  ],
+  "linked_issue": "",
+  "linked_pr": "",
+  "links_scope": "无本次关联 PR",
+  "external": [],
+  "patches": [
+    "U33",
+    "P72"
+  ],
+  "evidence": [
+    {
+      "label": "u33r4m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r4m/data.json"
+    },
+    {
+      "label": "JIT 主机回归、回执和耗时",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-runtime.json"
+    },
+    {
+      "label": "工作区冷热键及配对主机微测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/bench6.json"
+    },
+    {
+      "label": "官方增量冷热键及配对主机微测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/bench8.json"
+    }
+  ],
+  "prior_files": [],
+  "ref_count": 16,
+  "unavailable": [],
+  "pr": "drafts/U33/pr.md",
+  "compatible_files": [
+    "compat/U33-group-plain.patch",
+    "compat/U33-group-after_19.patch"
+  ],
+  "draft": "Issue + 共用 PR",
+  "type": "新增草稿",
+  "editorial": "**定位**　代理私有缓存绕过设备缓存和后加的预钩子（jit.py）。\n\n**后果**　清空缓存或安装钩子后仍执行旧核。\n\n**处理**　去掉私有核表，每次读取当前设备缓存和预钩子。\n\n**验证**　预热后加钩子、清设备缓存、清核表三项由失败转通过。与 U33 共同复验。\n\nU33、U34、U35、U36 共用一份 PR 草稿。已按原版和 19 项组合分别整理增量。缓存键函数 24 组主机检查通过，完整 JIT、驱动和设备需在新组合上复验。",
+  "baseline": "P800 KL3，官方 c85deb785 原生与同版加 U19，工作区 feaf3f969 加原有改动的 loc5。运行时增量 v4，哈希以 installed.json 和逐次回执为准。",
+  "original_evidence": "预热后添加拒绝调用的预钩子、清空设备缓存及只清空核表，原两版各 3 项失败，新两版各 3 项通过。切流、不同张量视图和复用代理也已回归。",
+  "latest_notes": [
+    "#1330 的代理只在构造时检查预钩子，还会持有另一份已编译对象。早期模拟设备用例接触到先前的真实代理，相关中断回执排除。最终测试单独隔离模拟入口。",
+    "2026-12-14 跨精度复核，JIT 选核与编译选项，U34。原生官方 c85deb785 的 44 项新主机回归均未通过。官方组合 P6 加历史 U33-default 为 P7，工作区为 n5，两版各 28/44。再补 U36 的编译选项后，P8、n6 各 44/44。真实 JIT 网格代理配合主机模拟的绑定、编译与发射，覆盖代理创建后新增钩子、清空缓存、位置参数与关键字、返回列表与元组的动态网格。修订版四类签名共 8/8。只验证主机选核、签名与控制流，FP32、FP16、BF16、Int32 均为签名，实际硬件写回待测。"
+  ],
+  "source_refs": [
+    {
+      "label": "运行时实测汇总",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/verified.json"
+    },
+    {
+      "label": "官方 c85deb785 发射补丁与测试",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-default.patch"
+    },
+    {
+      "label": "本地发射增量",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/U33-workspace.patch"
+    },
+    {
+      "label": "u33r0n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r0n/data.json"
+    },
+    {
+      "label": "u33r0m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r0m/data.json"
+    },
+    {
+      "label": "u33r4n 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r4n/data.json"
+    },
+    {
+      "label": "u33r4m 原始结果",
+      "path": "work/2026-12-12/official-issue-pr/causes/u19/tune/u33/runs/u33r4m/data.json"
+    },
+    {
+      "label": "JIT 默认优化与覆盖边界",
+      "path": "reports/issue-fixes/review-20261212/U33-default.html"
+    },
+    {
+      "label": "JIT 主机回归、回执和耗时",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/verified-runtime.json"
+    },
+    {
+      "label": "U33 之后的官方选项增量",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/jit-options.patch"
+    },
+    {
+      "label": "工作区独立键修复",
+      "path": "reports/issue-fixes/review-20261214/precision/patches/workspace-jit-options.patch"
+    },
+    {
+      "label": "四种签名的 44 项回归",
+      "path": "third_party/xpu/python/test/unit/backends/test_xpu_jit_identity.py"
+    },
+    {
+      "label": "工作区冷热键及配对主机微测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/bench6.json"
+    },
+    {
+      "label": "官方增量冷热键及配对主机微测",
+      "path": "work/2026-12-14/github-pr-review/fix/precision/control/bench8.json"
+    },
+    {
+      "label": "本地源码 third_party/xpu/python/triton/runtime/jit.py",
+      "path": "third_party/xpu/python/triton/runtime/jit.py"
+    },
+    {
+      "label": "本地源码 python/test/unit/runtime/test_xpu_jit_launch.py",
+      "path": "python/test/unit/runtime/test_xpu_jit_launch.py"
+    }
+  ]
+}

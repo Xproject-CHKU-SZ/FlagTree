@@ -1,0 +1,48 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -2759,10 +2759,42 @@
+       // Replacing a masked address with lane zero still overwrites the
+       // prefilled LM slot. Guard the transfer itself using the original
+       // predicate, even if this core owns just one element.
+-      if (predMask && llMasks.size() != 1 && llMasks.size() != llGMPtrs.size())
++      // A column suffix (or predicate) can be shared by several rows.
++      // Reuse it only when both layouts cover the entire last dimension
++      // on this core. A divisor of the pointer count alone proves nothing.
++      auto expandColumns = [&](SmallVectorImpl<Value> &values) {
++        if (values.size() == 1 || values.size() == llGMPtrs.size())
++          return true;
++        auto address = dyn_cast<RankedTensorType>(ptrTy);
++        auto control = dyn_cast<RankedTensorType>(op.getLen().getType());
++        if (!address || !control || !address.hasStaticShape() ||
++            !control.hasStaticShape() || address.getRank() != 2 ||
++            control.getRank() != 2 || control.getDimSize(0) != 1 ||
++            address.getDimSize(1) != control.getDimSize(1) ||
++            values.empty() || values.size() != size_t(control.getDimSize(1)))
++          return false;
++        for (auto ty : {address, control}) {
++          auto layout = dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(
++              ty.getEncoding());
++          if (!layout || layout.getSizePerCore().back() != values.size() ||
++              layout.getCoresPerGroup().back() != 1 ||
++              layout.getGroupsPerCluster().back() != 1)
++            return false;
++        }
++        size_t cols = values.size();
++        if (llGMPtrs.size() % cols || llLMPtrs.size() < llGMPtrs.size())
++          return false;
++        // A block transfer would consume only the first row's suffix.
++        fixedStride = INT32_MIN;
++        values.reserve(llGMPtrs.size());
++        for (size_t i = cols; i < llGMPtrs.size(); ++i)
++          values.push_back(values[i % cols]);
++        return true;
++      };
++      if (predMask && !expandColumns(llMasks))
+         return rewriter.notifyMatchFailure(
+             op, "DMA predicate/pointer arity mismatch");
+-      if (mask && llLens.size() != 1 && llLens.size() != llGMPtrs.size())
++      if (mask && !expandColumns(llLens))
+         return rewriter.notifyMatchFailure(op,
+                                            "DMA length/pointer arity mismatch");
+       if (predMask)
