@@ -224,7 +224,21 @@ def get_cc_cmd(build_pch):
     if not build_pch:
         cc_cmd += [
             f"-L{os.path.join(torch_npu_path, 'lib')}",
+            # The launcher is generated per kernel and only calls into the
+            # torch libraries it happens to use. The linker drops a library
+            # whose symbols are unused (--as-needed is the default), so
+            # -ltorch_npu disappears from a launcher that allocates its
+            # workspace with ATen only. The c10 symbols such a launcher needs
+            # are then looked up in the global scope, where libtorch is not
+            # visible unless it was loaded with RTLD_GLOBAL. Keeping the
+            # libraries in the dependency list makes the launcher load
+            # whatever the torch build does.
+            "-Wl,--no-as-needed",
             f"-ltorch_npu",
+            f"-L{os.path.join(torch_path, 'lib')}",
+            "-lc10",
+            "-ltorch_cpu",
+            "-Wl,--as-needed",
         ]
     return cc_cmd
 
