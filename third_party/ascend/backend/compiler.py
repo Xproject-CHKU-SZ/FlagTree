@@ -303,6 +303,39 @@ def _downgrade_mlir_syntax(linalg: str) -> str:
     return pattern.sub(r"\1\2", linalg)
 
 
+_TENSOR_TYPE_RE = r"tensor<(?:[^<>]|<[^<>]*>)*>"
+_MEMREF_TYPE_RE = r"memref<(?:[^<>]|<[^<>]*>)*>"
+
+# `bufferization.to_buffer` was spelled `bufferization.to_memref` before LLVM 20
+# and carries the type of the source tensor in its assembly format since then:
+#
+#     LLVM >= 20:  %m = bufferization.to_buffer %t : tensor<1024xf32>
+#                  to memref<1024xf32>
+#     LLVM 19:     %m = bufferization.to_memref %t : memref<1024xf32>
+#
+# The two ops are the same operation under two names, so the newer spelling is
+# rewritten to the older one together with the removal of the source type.
+_TO_BUFFER_RE = re.compile(
+    r"bufferization\.to_buffer\b([ \t]+[^\n]*?:[ \t]*)" + _TENSOR_TYPE_RE + r"[ \t]+to[ \t]+(" +
+    _MEMREF_TYPE_RE + r")")
+
+
+def _downgrade_bufferization_to_buffer(linalg: str) -> str:
+    """
+    Rewrite `bufferization.to_buffer` into the `bufferization.to_memref` of LLVM 19.
+
+    The op was renamed in LLVM 20 and its custom assembly format gained the
+    type of the source tensor in the process. The bishengir toolchain of CANN
+    is built against LLVM 19 and rejects the newer spelling with
+
+        error: custom op 'bufferization.to_buffer' is unknown
+
+    The rename does not change the semantics of the op, it only casts a tensor
+    to the buffer that holds it, so the older spelling can be used instead.
+    """
+    return _TO_BUFFER_RE.sub(r"bufferization.to_memref\1\2", linalg)
+
+
 # `llvm.intr.assume` is a pure optimization hint. The bishengir toolchain of
 # CANN is built against LLVM 19, which does not know the op at all and rejects
 # it in every spelling:
@@ -340,7 +373,8 @@ def normalize_mlir_syntax(linalg: str, metadata, opt):
     module are not changed, only the optimization hints of `llvm.intr.assume`
     are dropped.
     """
-    linalg = _strip_llvm_intr_assume(_downgrade_mlir_syntax(linalg))
+    linalg = _strip_llvm_intr_assume(
+        _downgrade_bufferization_to_buffer(_downgrade_mlir_syntax(linalg)))
     with tempfile.TemporaryDirectory() as tmpdir:
         src_path = os.path.join(tmpdir, "kernel.ttadapter.mlir")
         out_path = os.path.join(tmpdir, "kernel.normalized.mlir")

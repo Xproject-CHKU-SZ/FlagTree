@@ -63,6 +63,11 @@ the original and what was changed during the port.
   rewritten into something CANN can parse.
   * `bufferization.to_tensor` lost its explicit result type in LLVM 20, so
     `_downgrade_mlir_syntax()` removes it.
+  * `bufferization.to_memref` was renamed to `bufferization.to_buffer` in
+    LLVM 20, and the new spelling also carries the type of the source
+    tensor. `_downgrade_bufferization_to_buffer()` turns it back into the
+    LLVM 19 spelling. The two ops are the same operation, the rename only
+    changed the name and the assembly format.
   * `llvm.intr.assume` cannot be parsed by LLVM 19 in any spelling, so
     `_strip_llvm_intr_assume()` drops the op. It is a pure optimization hint
     without a result, so removing it only gives up the hint.
