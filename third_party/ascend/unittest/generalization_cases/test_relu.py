@@ -23,7 +23,7 @@ import triton.language as tl
 import torch
 import pytest
 import test_common
-import triton.language.extra.ascend.libdevice as libdevice
+import triton.language.extra.cann.libdevice as libdevice
 from test_common import TestUtils
 import math
 

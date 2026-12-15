@@ -25,7 +25,7 @@ import pytest
 import test_common
 from test_common import TestUtils
 import math
-import triton.language.extra.ascend.libdevice as libdevice
+import triton.language.extra.cann.libdevice as libdevice
 
 
 def torch_pointwise(x0):

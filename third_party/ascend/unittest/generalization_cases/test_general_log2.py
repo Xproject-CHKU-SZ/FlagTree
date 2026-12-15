@@ -24,7 +24,7 @@ import triton
 import triton.language as tl
 import torch
 import torch_npu
-import triton.language.extra.ascend.libdevice as libdevice
+import triton.language.extra.cann.libdevice as libdevice
 import test_common
 from test_common import TestUtils
 import math
