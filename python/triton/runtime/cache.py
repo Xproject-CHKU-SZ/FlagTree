@@ -84,7 +84,7 @@ class FileCacheManager(CacheManager):
             return None
         child_paths = grp_data.get("child_paths", None)
         # Invalid group data.
-        if child_paths is None:
+        if not isinstance(child_paths, dict):
             return None
         result = {}
         for c, p in child_paths.items():
@@ -118,12 +118,19 @@ class FileCacheManager(CacheManager):
         temp_path = os.path.join(temp_dir, filename)
 
         mode = "wb" if binary else "w"
-        with open(temp_path, mode) as f:
-            f.write(data)
-        # Replace is guaranteed to be atomic on POSIX systems if it succeeds
-        # so filepath cannot see a partial write
-        os.replace(temp_path, filepath)
-        os.removedirs(temp_dir)
+        try:
+            with open(temp_path, mode) as f:
+                f.write(data)
+            # Replace is guaranteed to be atomic on POSIX systems if it succeeds
+            # so filepath cannot see a partial write
+            os.replace(temp_path, filepath)
+        finally:
+            try:
+                if os.path.exists(temp_path):
+                    os.unlink(temp_path)
+                os.rmdir(temp_dir)
+            except OSError:
+                pass
         return filepath
 
 
@@ -231,7 +238,7 @@ class RemoteCacheManager(CacheManager):
         result = None
 
         # Found group data.
-        if child_paths is not None:
+        if isinstance(child_paths, list):
             result = {}
             for child_path, data in self._backend.get(child_paths).items():
                 result[child_path] = self._materialize(child_path, data)
