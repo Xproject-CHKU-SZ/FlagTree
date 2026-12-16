@@ -1,0 +1,551 @@
+diff --git a/python/test/unit/runtime/test_xpu_coverage.py b/python/test/unit/runtime/test_xpu_coverage.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..482c7d5b5a8a20ae6f969d1e7f9974030d43f9e2
+--- /dev/null
++++ b/python/test/unit/runtime/test_xpu_coverage.py
+@@ -0,0 +1,105 @@
++"""KL3 descriptor ABI, signed unary minus and BF16 storage regression tests."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++from triton import knobs
++from triton.runtime import driver
++from triton.tools.tensor_descriptor import TensorDescriptor
++
++
++@pytest.fixture(autouse=True)
++def _kl3():
++    from triton.compiler.compiler import make_backend
++    active = driver.active
++    target = getattr(active, "get_current_target_inside", active.get_current_target)()
++    if target.arch != 3 or make_backend(target).binary_ext != "xpubin":
++        pytest.skip("KL3 storage lowering")
++
++
++@triton.jit
++def _copy(a, b):
++    row = tl.program_id(0)
++    b.store([row, 0], a.load([row, 0]))
++
++
++
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("sdnn", [False, True])
++@pytest.mark.parametrize("pad", ["zero", "nan"])
++def test_descriptor_independent_bounds(dtype, sdnn, pad):
++    # Reuse the specialization with new widths, values, base offsets and pitches.
++    for j, (width, pitch, out_width) in enumerate([(109, 151, 128), (128, 162, 103), (1, 135, 128)]):
++        src = (torch.arange(18 * pitch, dtype=torch.int32) % 37).to(dtype).reshape(18, pitch) + j
++        ref = torch.full_like(src, -17)
++        dst = ref.cuda()
++        ref[:16, 2:2 + out_width] = float("nan") if pad == "nan" else 0
++        valid = min(width, out_width)
++        ref[:16, 2:2 + valid] = src[:16, 1:1 + valid]
++        a = TensorDescriptor.from_tensor(src.cuda()[:16, 1:1 + width], [1, 128], pad)
++        b = TensorDescriptor.from_tensor(dst[:16, 2:2 + out_width], [1, 128])
++        with knobs.runtime.scope():
++            knobs.runtime.disable_launch_fast_path = j == 1
++            k = _copy[(16,)](a, b, is_sdnn=sdnn)
++        assert k.metadata.is_sdnn == sdnn and k.metadata.expanded_descriptors
++        torch.testing.assert_close(dst.cpu(), ref, atol=0, rtol=0, equal_nan=True)
++
++
++
++@triton.jit
++def _row_to_vector(a, b, read: tl.constexpr):
++    r = tl.program_id(0)
++    i = r * 128 + tl.arange(0, 128)
++    if read:
++        tl.store(b + i, tl.reshape(a.load([r, 0]), [128]))
++    else:
++        b.store([r, 0], tl.reshape(tl.load(a + i), [1, 128]))
++
++
++@pytest.mark.parametrize("sdnn", [False, True])
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("read", [False, True])
++def test_descriptor_single_row_copy(sdnn, dtype, read):
++    src = (torch.arange(18 * 151, dtype=torch.int32) % 41).to(dtype).reshape(18, 151)
++    ref = torch.full_like(src, -99.)
++    dst = ref.cuda()
++    x = src.cuda()
++    if read:
++        arg = TensorDescriptor.from_tensor(x[:16, 1:110], [1, 128])
++        ref.flatten()[:2048].view(16, 128)[:, :109] = src[:16, 1:110]
++        ref.flatten()[:2048].view(16, 128)[:, 109:] = 0
++        k = _row_to_vector[(16,)](arg, dst, True, is_sdnn=sdnn)
++    else:
++        arg = TensorDescriptor.from_tensor(dst[:16, 1:110], [1, 128])
++        ref[:16, 1:110] = src.flatten()[:2048].view(16, 128)[:, :109]
++        k = _row_to_vector[(16,)](x, arg, False, is_sdnn=sdnn)
++    assert k.metadata.is_sdnn == sdnn and k.metadata.expanded_descriptors
++    assert torch.equal(dst.cpu(), ref)
++
++
++
++@triton.jit
++def _nested(inputs, dst):
++    i = tl.program_id(0) * 256 + tl.arange(0, 256)
++    x = tl.load(inputs[0] + i)
++    y = tl.load(inputs[1][0] + i)
++    tl.store(dst + i, x + y)
++
++
++@pytest.mark.parametrize("sdnn", [False, True])
++@pytest.mark.parametrize("left,right", [
++    (torch.float32, torch.float32), (torch.float16, torch.float16), (torch.bfloat16, torch.bfloat16),
++    (torch.float32, torch.float16), (torch.float16, torch.float32),
++    (torch.float32, torch.bfloat16), (torch.bfloat16, torch.float32), (torch.int32, torch.int32),
++])
++def test_nested_runtime_args(sdnn, left, right):
++    for j in range(3):
++        x = (torch.arange(512) % 33) + j
++        a = x.to(left).cuda()
++        b = (x + 2).to(right).cuda()
++        y = torch.full_like(a, -80, dtype=torch.promote_types(left, right))
++        with knobs.runtime.scope():
++            knobs.runtime.disable_launch_fast_path = j == 1
++            k = _nested[(2,)]((a, (b, 1)), y, is_sdnn=sdnn)
++        assert k.metadata.is_sdnn == sdnn and getattr(k.run, "_bound_operands", None) is None
++        assert torch.equal(y.cpu(), (2 * x + 2).to(y.dtype))
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+index 7406404c58160ffa5a120ba290bfc829aa0c6a68..d7b3bdb8377396634e5f31ee1e350d4c7b8e16b3 100644
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -319,6 +319,9 @@ class XPUBackend(BaseBackend):
+         pm = ir.pass_manager(mod.context)
+         pm.enable_debug()
+         passes.common.add_inliner(pm)
++        if opt.arch == 3 and not XPUBackend.is_tle_kernel(mod) and xpu.mark_kl3_descriptors(mod):
++            passes.ttir.add_rewrite_tensor_descriptor_to_pointer(pm)
++            metadata["expanded_descriptors"] = True
+         passes.ttir.add_rewrite_tensor_pointer(pm)
+         passes.ttir.add_combine(pm)
+         passes.common.add_canonicalizer(pm)
+@@ -390,6 +393,10 @@ class XPUBackend(BaseBackend):
+         pm = ir.pass_manager(mod.context)
+         pm.enable_debug()
+         passes.ttir.add_loop_aware_cse(pm)
++        if metadata.get("expanded_descriptors"):
++            if xpu.prepare_kl3_storage(mod, metadata["is_sdnn"]):
++                metadata["kl3_storage"] = True
++                passes.common.add_canonicalizer(pm)
+         if metadata["is_tle"]:
+             if metadata["flagcx_implicit_args"]:
+                 xpu.passes.ttxpuir.add_params_for_distribution(pm)
+@@ -547,7 +554,7 @@ class XPUBackend(BaseBackend):
+             xpu.passes.ttxpuir.add_tritonxpu_legalize_pass(pm, XPUBackend.buffer_len, core_num, groups_per_cluster,
+                                                            is_use_mask_zero)
+             passes.common.add_canonicalizer(pm)
+-            if not TTXPU_F_OHTER_VALUE_SIM:
++            if not TTXPU_F_OHTER_VALUE_SIM and not metadata.get("expanded_descriptors"):
+                 xpu.passes.ttxpuir.add_tritonxpu_mask_pass(pm, opt.isClusterOneCoreActOnly, is_use_mask_zero)
+             passes.common.add_canonicalizer(pm)
+             passes.common.add_cse(pm)
+diff --git a/third_party/xpu/backend/driver.py b/third_party/xpu/backend/driver.py
+index db49c28b8c9b68c5d4d9d06bf1977f7b8c15051e..0d9bfe1066a9cf1f5680d0579d1520f4eeabb3b6 100644
+--- a/third_party/xpu/backend/driver.py
++++ b/third_party/xpu/backend/driver.py
+@@ -608,11 +608,8 @@ def make_launcher(signature, metadata):
+             rank = _tensordesc_rank(ty)
+             expanded_signature[exp_idx] = ty  # base pointer (void*)
+             exp_idx += 1
+-            # Only SDNN keeps the tensor_descriptor_base_type handle group (no
+-            # TensorDescType conversion in TritonSDNNToLLVM); the cluster path converts
+-            # TensorDescType to a single ptr<1>, collapsing the handle group into the
+-            # base pointer above -- unconditional expansion doubled the arg count (T-1).
+-            if is_sdnn:
++            # The pointer rewrite and SDNN both keep the descriptor fields.
++            if is_sdnn or getattr(metadata, "expanded_descriptors", False):
+                 for _ in range(2 * rank):
+                     expanded_signature[exp_idx] = "i64"  # handle shape, then strides
+                     exp_idx += 1
+@@ -709,6 +706,32 @@ def make_launcher(signature, metadata):
+                 hex_lines.append(hex_string)
+         return ",\n    ".join(hex_lines)
+ 
++    # Expose the existing typed _launch to a bound dense launcher. Only
++    # integer scalars and live tensor addresses have a fixed packet ABI.
++    packet_code, packet_export = "", ""
++    word_types = {"i1": "b", "i32": "i", "i64": "l"}
++    if (xpu_arch == 3 and 1 <= len(signature) <= 23
++            and all(ty.startswith("*") or ty in word_types for ty in signature.values())):
++        types = "".join("p" if ty.startswith("*") else word_types[ty] for ty in signature.values())
++        args = ", ".join(f"(void *)(uintptr_t)v[{i}], sizes[{i}]" if ty.startswith("*")
++                         else f"({ty_to_cpp(ty)})v[{i}]" for i, ty in signature.items())
++        packet_code = f"""
++struct DenseLaunchABI {{
++  const char *types;
++  void (*issue)(const int *, uintptr_t, uintptr_t, const int64_t *, const int64_t *);
++}};
++static void issue_dense(const int *g, uintptr_t stream, uintptr_t fn, const int64_t *v, const int64_t *sizes) {{
++  _launch(g[0], g[1], g[2], g[3], g[4], g[5], (XPUStream)stream, (XPUFunc)fn, {args});
++}}
++static DenseLaunchABI dense_abi = {{"{types}", issue_dense}};
++"""
++        packet_export = """
++  PyObject *capsule = PyCapsule_New(&dense_abi, "triton.xpu.dense_launch.v1", NULL);
++  if (!capsule || PyModule_AddObject(m, "_dense_launch_abi", capsule) < 0) {
++    Py_XDECREF(capsule); Py_DECREF(m); return NULL;
++  }
++"""
++
+     # generate glue code
+     src = f"""
+ #include <xpu/runtime.h>
+@@ -800,6 +823,34 @@ static inline DevicePtrInfo getPointer(PyObject *obj, int idx) {{
+   // than leaving the field indeterminate for them.
+   ptr_info.numel = 0;
+   ptr_info.valid = true;
++  // A bound descriptor already knows its dense element count. Keep the
++  // complete launch ABI while avoiding two Python tensor calls per pointer.
++  if ({int(xpu_arch == 3 and not is_sdnn)} && PyTuple_CheckExact(obj)) {{
++    PyObject *address, *count;
++    if (!PyArg_UnpackTuple(obj, "XPU pointer and numel", 2, 2, &address, &count)) {{
++      ptr_info.valid = false;
++      return ptr_info;
++    }}
++    if (!PyLong_CheckExact(address) || !PyLong_CheckExact(count)) {{
++      PyErr_SetString(PyExc_TypeError, "XPU pointer and numel must be integers");
++      ptr_info.valid = false;
++      return ptr_info;
++    }}
++    ptr_info.dev_ptr = (void *)(uintptr_t)PyLong_AsUnsignedLongLong(address);
++    if (PyErr_Occurred()) {{
++      ptr_info.valid = false;
++      return ptr_info;
++    }}
++    ptr_info.numel = PyLong_AsLongLong(count);
++    if (PyErr_Occurred()) {{
++      ptr_info.valid = false;
++    }} else if (ptr_info.numel < 0 || (!ptr_info.dev_ptr && ptr_info.numel != 0) ||
++               xpu{xpu_arch}PointerCheck(ptr_info.dev_ptr) == kINVALID) {{
++      PyErr_Format(PyExc_ValueError, "Invalid XPU pointer or element count at argument %d", idx);
++      ptr_info.valid = false;
++    }}
++    return ptr_info;
++  }}
+   if (PyLong_Check(obj)) {{
+     ptr_info.dev_ptr = PyLong_AsVoidPtr(obj);
+     return ptr_info;
+@@ -848,6 +899,7 @@ static inline DevicePtrInfo getPointer(PyObject *obj, int idx) {{
+   return ptr_info;
+ }}
+ 
++{packet_code}
+ static PyObject* launch(PyObject* self, PyObject* args) {{
+   int gridX, gridY, gridZ;
+   uint64_t _stream;
+@@ -921,6 +973,7 @@ PyMODINIT_FUNC PyInit___triton_launcher_xpu(void) {{
+   if(m == NULL) {{
+     return NULL;
+   }}
++  {packet_export}
+   PyModule_AddFunctions(m, ModuleMethods);
+   return m;
+ }}
+@@ -973,6 +1026,7 @@ def _print_triton_launcher_info(fn_name, signature, constants, args):
+ class XPULauncher(object):
+ 
+     def __init__(self, src, metadata):
++        self.supports_sized_pointers = metadata.xpu_arch == 3 and not metadata.is_sdnn
+         self._fn_name = _get_launcher_fn_name(src)
+         self._signature = dict(src.signature) if hasattr(src, 'signature') else {}
+         self._constants = dict(src.constants) if hasattr(src, 'constants') else {}
+@@ -981,11 +1035,8 @@ class XPULauncher(object):
+         arg_types = tuple(self._signature.values())
+         self._runtime_arg_paths = find_paths_if(arg_types, lambda _, ty: ty != "constexpr")
+         signature = {i: get_iterable_path(arg_types, path) for i, path in enumerate(self._runtime_arg_paths)}
+-        # Must match make_launcher's descriptor expansion (T-1): the cluster (non-SDNN)
+-        # path converts TensorDescType to a single ptr<1>, so only rank .shape (i32) +
+-        # rank .strides (i64) follow the base pointer -- the old unconditional SDNN-style
+-        # expansion doubled the args and zeroed the trailing grid params.
+         self._is_sdnn = bool(getattr(metadata, "is_sdnn", False))
++        self._expanded_descriptors = self._is_sdnn or getattr(metadata, "expanded_descriptors", False)
+         self._implicit_dist = bool(getattr(metadata, "flagcx_implicit_args", False))
+         src = make_launcher(signature, metadata)
+         mod = compile_module_from_src(src, "__triton_launcher_xpu", metadata.xpu_arch)
+@@ -997,6 +1048,27 @@ class XPULauncher(object):
+                                  and self._runtime_arg_paths == [(i, ) for i in range(self._num_operands)]
+                                  and not any(ty.startswith("tensordesc") for ty in signature.values()))
+ 
++        # Only ordinary named operands have a one-to-one launch ABI. Select
++        # their live values by name, preserving order and dropping constexprs.
++        from operator import itemgetter
++        self._bound_operands = None
++        if (not getattr(self, "_implicit_dist", False) and
++                all(isinstance(k, str) and isinstance(t, str) and not t.startswith(("tensordesc", "*tensordesc"))
++                    for k, t in self._signature.items())):
++            names = tuple(k for k, t in self._signature.items() if t != "constexpr")
++            if len(names) > 1:
++                self._bound_operands = itemgetter(*names)
++            elif names:
++                self._bound_operands = lambda values: (values[names[0]], )
++            else:
++                self._bound_operands = lambda values: ()
++
++    def launch_bound(self, x, y, z, stream, function, metadata, values):
++        select = self._bound_operands
++        if select is None or _PRINT_TRITON_FUNC:
++            return self(x, y, z, stream, function, metadata, None, None, None, *values.values())
++        return self.launch(x, y, z, stream, function, metadata, None, None, None, *select(values))
++
+     def __call__(self, *args):
+         if _PRINT_TRITON_FUNC:
+             _print_triton_launcher_info(self._fn_name, self._signature, self._constants, args)
+@@ -1022,10 +1094,7 @@ class XPULauncher(object):
+             arg = kernel_args[path[0]] if len(path) == 1 else get_iterable_path(kernel_args, path)
+             if TensorDescriptor is not None and isinstance(arg, TensorDescriptor):
+                 expanded.append(arg.base)  # tensor with data_ptr/numel
+-                # Must match make_launcher's expansion: only SDNN adds the handle group
+-                # (i64 shape/strides + padding flag); on the cluster path it is already
+-                # folded into the base pointer.
+-                if self._is_sdnn:
++                if self._expanded_descriptors:
+                     expanded.extend(arg.shape)  # handle shape, i64
+                     expanded.extend(arg.strides)  # handle strides, i64
+                     expanded.append(arg.padding == "nan")
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
+index 2e2c13f285c151b57cf0a5185374a1642a8e1c4f..5b34297fad01fe679b9878d3368dad31e067a7ec 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
+@@ -7,6 +7,7 @@ add_triton_library(TritonXPUTransforms
+   DtypeConvert.cpp
+   InsertDeviceInit.cpp
+   Legalize.cpp
++  KL3Storage.cpp
+   TLEDtypeConvert.cpp
+   TLELegalize.cpp
+   TLECoreTiling.cpp
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d019a96e674c7011a94e2770280a3291769982e
+--- /dev/null
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
+@@ -0,0 +1,206 @@
++// Keep the KL3 storage ABI independent of compute-type promotion.
++#include "mlir/Dialect/Arith/IR/Arith.h"
++#include "mlir/IR/BuiltinOps.h"
++#include "triton/Dialect/Triton/IR/Dialect.h"
++#include "llvm/ADT/STLExtras.h"
++
++namespace mlir::triton {
++namespace {
++constexpr StringLiteral kDescRead = "flagtree.descriptor_read";
++
++constexpr StringLiteral kDescWrite = "flagtree.descriptor_write";
++
++// A one-row descriptor and a contiguous vector have identical lane order.
++// Keep the row throughout a direct copy. This avoids asking the cluster
++// layout pass for a cross-rank reshape or promoting BF16 just for a view.
++bool keepDescriptorRow(StoreOp store) {
++  auto view = store.getValue().getDefiningOp<ReshapeOp>();
++  if (!view || !view->hasOneUse() || view.getAllowReorder())
++    return false;
++  auto load = view.getSrc().getDefiningOp<LoadOp>();
++  if (!load || !load->hasOneUse())
++    return false;
++  auto from = dyn_cast<RankedTensorType>(load.getType());
++  auto to = dyn_cast<RankedTensorType>(view.getType());
++  if (!from || !to || from.getEncoding() || to.getEncoding())
++    return false;
++  if (from.getRank() == 2 && from.getDimSize(0) == 1 && to.getRank() == 1 &&
++      load->hasAttr(kDescRead) && !store.getMask()) {
++    OpBuilder b(store);
++    store.getPtrMutable().set(ExpandDimsOp::create(b, store.getLoc(), store.getPtr(), 0));
++  } else if (from.getRank() == 1 && to.getRank() == 2 && to.getDimSize(0) == 1 &&
++             store->hasAttr(kDescWrite) && !load.getMask()) {
++    OpBuilder b(load);
++    load.getPtrMutable().set(ExpandDimsOp::create(b, load.getLoc(), load.getPtr(), 0));
++    load.getResult().setType(to);
++  } else {
++    return false;
++  }
++  store.getValueMutable().set(load.getResult());
++  view.erase();
++  return true;
++}
++
++Type withElement(Type type, Type element) {
++  if (auto tensor = dyn_cast<RankedTensorType>(type))
++    return tensor.clone(element);
++  return element;
++}
++
++// A storage-only kernel must not round or flush a BF16 payload. Reuse the
++// supported f16 DMA and fill instructions with the exact bits of the constant.
++// In particular, never introduce a pointer bitcast into a split address chain.
++DenseFPElementsAttr splat(Value v) {
++  auto c = v.getDefiningOp<arith::ConstantOp>();
++  if (!c)
++    return {};
++  auto attr = dyn_cast<DenseFPElementsAttr>(c.getValue());
++  return attr && attr.isSplat() && attr.getElementType().isBF16() ? attr : DenseFPElementsAttr();
++}
++
++bool isPadding(Value v) {
++  if (!v || splat(v))
++    return true;
++  auto sel = v.getDefiningOp<arith::SelectOp>();
++  return sel && splat(sel.getTrueValue()) && splat(sel.getFalseValue());
++}
++
++Value payload(OpBuilder &b, Value v) {
++  if (auto c = splat(v)) {
++    auto type = cast<RankedTensorType>(v.getType()).clone(b.getF16Type());
++    auto bits = c.getSplatValue<APFloat>().bitcastToAPInt();
++    APFloat raw(APFloat::IEEEhalf(), bits);
++    return arith::ConstantOp::create(b, v.getLoc(), DenseElementsAttr::get(type, raw));
++  }
++  auto sel = v.getDefiningOp<arith::SelectOp>();
++  auto yes = payload(b, sel.getTrueValue());
++  auto no = payload(b, sel.getFalseValue());
++  return arith::SelectOp::create(b, sel.getLoc(), sel.getCondition(), yes, no);
++}
++
++bool lowerStorageGroup(FuncOp fn, SmallVector<Value> pointers) {
++  SmallVector<LoadOp> loads;
++  SmallVector<StoreOp> stores;
++  // Prove all uses before changing any type. A dot, reduction, atomic, call
++  // or other computation leaves the original lowering untouched.
++  for (size_t i = 0; i < pointers.size(); ++i) {
++    for (OpOperand &use : pointers[i].getUses()) {
++      Operation *op = use.getOwner();
++      if (use.getOperandNumber() != 0 || op->getBlock() != &fn.front())
++        return false;
++      if (isa<SplatOp, AddPtrOp, BroadcastOp, ExpandDimsOp>(op)) {
++        pointers.push_back(op->getResult(0));
++      } else if (auto ld = dyn_cast<LoadOp>(op)) {
++        if (!ld->hasAttr(kDescRead) || !isPadding(ld.getOther()))
++          return false;
++        loads.push_back(ld);
++      } else if (auto st = dyn_cast<StoreOp>(op)) {
++        stores.push_back(st);
++      } else {
++        return false;
++      }
++    }
++  }
++  if (stores.empty())
++    return false;
++  for (auto ld : loads)
++    for (auto *user : ld->getUsers())
++      if (!isa<StoreOp>(user) || !llvm::is_contained(stores, cast<StoreOp>(user)))
++        return false;
++  for (auto st : stores) {
++    auto v = st.getValue();
++    if (!splat(v) && !llvm::is_contained(loads, v.getDefiningOp<LoadOp>()))
++      return false;
++  }
++
++  OpBuilder b(fn);
++  auto word = b.getF16Type();
++  auto ptr = PointerType::get(word, 1);
++  for (Value v : pointers)
++    v.setType(withElement(v.getType(), ptr));
++  auto params = llvm::to_vector(fn.front().getArgumentTypes());
++  fn.setType(b.getFunctionType(params, fn.getFunctionType().getResults()));
++  for (auto ld : loads) {
++    b.setInsertionPoint(ld);
++    if (Value other = ld.getOther())
++      ld.getOtherMutable().assign(payload(b, other));
++    ld.getResult().setType(withElement(ld.getType(), word));
++  }
++  for (auto st : stores) {
++    if (splat(st.getValue())) {
++      b.setInsertionPoint(st);
++      st.getValueMutable().set(payload(b, st.getValue()));
++    }
++  }
++  return true;
++}
++
++bool lowerStorage(FuncOp fn) {
++  if (!fn.isPublic() || !llvm::hasSingleElement(fn.getBody()))
++    return false;
++  SmallVector<Value> pointers;
++  for (auto arg : fn.getArguments()) {
++    auto ptr = dyn_cast<PointerType>(arg.getType());
++    if (ptr && ptr.getAddressSpace() == 1 && ptr.getPointeeType().isBF16())
++      pointers.push_back(arg);
++  }
++  // A descriptor copy can join two parameters. Prove those chains
++  // together first. An unrelated arithmetic argument must not prevent an
++  // independent constant store from preserving its BF16 payload.
++  if (lowerStorageGroup(fn, pointers))
++    return true;
++  if (pointers.size() < 2)
++    return false;
++  bool changed = false;
++  for (Value arg : pointers)
++    changed |= lowerStorageGroup(fn, {arg});
++  return changed;
++}
++} // namespace
++
++// Only the host descriptor ABI needs expanding. TLE is handled separately.
++bool markKL3Descriptors(ModuleOp mod) {
++  bool host = llvm::any_of(mod.getOps<FuncOp>(), [](FuncOp fn) {
++    return fn.isPublic() && llvm::any_of(fn.getArgumentTypes(), [](Type t) {
++      return isa<TensorDescType>(t);
++    });
++  });
++  if (!host)
++    return false;
++  bool found = false;
++  mod.walk([&](Operation *op) {
++    if (isa<DescriptorLoadOp>(op))
++      op->setAttr(kDescRead, UnitAttr::get(mod.getContext()));
++    if (isa<DescriptorStoreOp>(op))
++      op->setAttr(kDescWrite, UnitAttr::get(mod.getContext()));
++    found |= isa<DescriptorLoadOp, DescriptorStoreOp>(op);
++  });
++  return found;
++}
++
++bool prepareKL3Storage(ModuleOp mod, bool sdnn) {
++  bool changed = false;
++  mod.walk([&](StoreOp store) {
++    changed |= keepDescriptorRow(store);
++    store->removeAttr(kDescWrite);
++  });
++  if (sdnn) {
++    for (auto fn : mod.getOps<FuncOp>())
++      changed |= lowerStorage(fn);
++  }
++  mod.walk([&](LoadOp ld) {
++    if (!ld->removeAttr(kDescRead) || sdnn || !ld.getMask() || !ld.getOther())
++      return;
++    // A descriptor can read a short row and write a full one. Use the
++    // predicate to guard memory and select the actual padding independently.
++    auto fill = ld.getOther();
++    ld.getOtherMutable().clear();
++    OpBuilder b(ld);
++    b.setInsertionPointAfter(ld);
++    auto value = arith::SelectOp::create(b, ld.getLoc(), ld.getMask(), ld.getResult(), fill);
++    ld.getResult().replaceAllUsesExcept(value.getResult(), value);
++    changed = true;
++  });
++  return changed;
++}
++} // namespace mlir::triton
+diff --git a/third_party/xpu/triton_xpu.cc b/third_party/xpu/triton_xpu.cc
+index c0820c85ed34a572f2c15fe86e460ad47bfc3970..3e7c7ddc706d7034b2e877b59fcd520c8e881fef 100644
+--- a/third_party/xpu/triton_xpu.cc
++++ b/third_party/xpu/triton_xpu.cc
+@@ -509,7 +509,14 @@ extern void defineGetLutInfo(py::module &m);
+ // `undefined symbol: flagtree_private_abi_is_registered`.
+ extern "C" bool flagtree_private_abi_is_registered(const char *name);
+ 
++namespace mlir::triton {
++bool markKL3Descriptors(ModuleOp);
++bool prepareKL3Storage(ModuleOp, bool);
++} // namespace mlir::triton
++
+ void init_triton_xpu(py::module &&m) {
++  m.def("mark_kl3_descriptors", &mlir::triton::markKL3Descriptors);
++  m.def("prepare_kl3_storage", &mlir::triton::prepareKL3Storage);
+   m.doc() = "Python bindings to the XPU Triton backend";
+ 
+   auto passes = m.def_submodule("passes");

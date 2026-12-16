@@ -1,0 +1,68 @@
+diff --git a/python/setup_tools/utils/xpu.py b/python/setup_tools/utils/xpu.py
+index 4397887e6e93a267a3f9448e0e0c3999a5ed0800..ad32578a55ceb7285b31d58f89a6fed1d9fa0a6b 100644
+--- a/python/setup_tools/utils/xpu.py
++++ b/python/setup_tools/utils/xpu.py
+@@ -503,6 +503,17 @@ def _prune_stale_sdnn_objects(dst_root, package_root):
+                     os.remove(dst_file)
+ 
+ 
++def _copy_sdnn_file(src, dst):
++    """Do not hide a new object behind an archive timestamp older than libtriton."""
++    if os.path.isfile(dst) and Path(src).read_bytes() == Path(dst).read_bytes():
++        return dst
++    # Keep unchanged objects untouched and make a changed object visible to Ninja.
++    with tempfile.TemporaryDirectory(dir=os.path.dirname(dst)) as folder:
++        staged = shutil.copy(src, folder)
++        os.replace(staged, dst)
++    return dst
++
++
+ def install_sdnn_objects(cached_path, flagtree_dir):
+     """Copy prebuilt SDNN objects from cache to third_party/xpu/."""
+     dst_root = os.path.join(flagtree_dir, "third_party", "xpu")
+@@ -512,9 +523,9 @@ def install_sdnn_objects(cached_path, flagtree_dir):
+         src = os.path.join(str(cached_path), item)
+         dst = os.path.join(dst_root, item)
+         if os.path.isdir(src):
+-            shutil.copytree(src, dst, dirs_exist_ok=True)
++            shutil.copytree(src, dst, dirs_exist_ok=True, copy_function=_copy_sdnn_file)
+         else:
+-            shutil.copy(src, dst)
++            _copy_sdnn_file(src, dst)
+     _prune_stale_sdnn_objects(dst_root, cached_path)
+ 
+     # The prebuilt tarball lays libTritonXPUAnalysisSDNN.a under lib/Analysis/SDNN,
+@@ -529,7 +540,7 @@ def install_sdnn_objects(cached_path, flagtree_dir):
+     if sdnn_src is not None:
+         sdnn_dst_dir = os.path.join(dst_root, "lib", "Analysis", "NewAnalysis", "SDNN")
+         os.makedirs(sdnn_dst_dir, exist_ok=True)
+-        shutil.copy(sdnn_src, os.path.join(sdnn_dst_dir, sdnn_lib_name))
++        _copy_sdnn_file(sdnn_src, os.path.join(sdnn_dst_dir, sdnn_lib_name))
+     else:
+         print(f"[XPU] warning: {sdnn_lib_name} not found under {dst_root}")
+ 
+diff --git a/third_party/xpu/lib/Conversion/TritonSDNNToLLVM/CMakeLists.txt b/third_party/xpu/lib/Conversion/TritonSDNNToLLVM/CMakeLists.txt
+index 248d4b97a4ba14a949825349c8aa2af643252133..0415785965e3a49009707c3b4cf3cf24b4d1fa94 100644
+--- a/third_party/xpu/lib/Conversion/TritonSDNNToLLVM/CMakeLists.txt
++++ b/third_party/xpu/lib/Conversion/TritonSDNNToLLVM/CMakeLists.txt
+@@ -1,3 +1,20 @@
++# A stale prebuilt with the by-reference ABI links on Linux but fails on
++# Python import. Check the object also when invoking CMake without setup.py.
++set(sdnn_lowering "${CMAKE_CURRENT_SOURCE_DIR}/TritonSDNNToLLVM.cpp.o")
++if(CMAKE_NM AND EXISTS "${sdnn_lowering}")
++  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sdnn_lowering}")
++  execute_process(COMMAND "${CMAKE_NM}" -u -C "${sdnn_lowering}"
++                  OUTPUT_VARIABLE sdnn_imports RESULT_VARIABLE sdnn_nm_status)
++  if(NOT sdnn_nm_status EQUAL 0)
++    message(FATAL_ERROR "Cannot read SDNN object ${sdnn_lowering}")
++  endif()
++  if(sdnn_imports MATCHES "mlir::LLVM::XPU::createDeviceCall[(][^\n]*mlir::ValueRange&")
++    message(FATAL_ERROR
++      "Stale SDNN createDeviceCall ABI in ${sdnn_lowering}. "
++      "Reinstall the xpu-sdnn-objects version pinned in python/setup_tools/utils/xpu.py.")
++  endif()
++endif()
++
+ add_xpu_sdnn_object(TritonSDNNToLLVM
+   ${CMAKE_CURRENT_SOURCE_DIR}/TritonSDNNToLLVM.cpp.o
+   ${CMAKE_CURRENT_SOURCE_DIR}/TritonSDNNToLLVMPass.cpp.o

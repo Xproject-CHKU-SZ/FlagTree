@@ -1,0 +1,204 @@
+diff --git a/third_party/xpu/backend/tle_supported.py b/third_party/xpu/backend/tle_supported.py
+index 20d575d3bda3e3c08de56ba3e70f4b5c180be644..8d73e527d767833e82234cca8368e151b195f9b7 100644
+--- a/third_party/xpu/backend/tle_supported.py
++++ b/third_party/xpu/backend/tle_supported.py
+@@ -13,6 +13,7 @@ TLE_SUPPORTED_PRIMITIVES = [
+ 
+     ## TLE-Struct DSA
+     "dsa.alloc",
++    "dsa.local_ptr",
+     "dsa.copy",
+     "dsa.to_buffer",
+     "dsa.subview",
+diff --git a/third_party/xpu/python/test/unit/backends/test_xpu_dsa_local_ptr.py b/third_party/xpu/python/test/unit/backends/test_xpu_dsa_local_ptr.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b655d346c7e2f8beb82c1ce4efeb5114da232fb4
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_xpu_dsa_local_ptr.py
+@@ -0,0 +1,129 @@
++"""The local cluster API must not reinterpret opaque SDNN memory."""
++import pytest
++import torch
++
++import triton
++import triton.language as tl
++import triton.experimental.tle.language as tle
++from triton.tools.tensor_descriptor import TensorDescriptor
++from triton._C import libtriton
++from triton.backends.compiler import GPUTarget
++from triton.compiler.compiler import ASTSource
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu"), reason="XPU build required")
++
++
++@triton.jit
++def _gpu_buffer(src, dst, R: tl.constexpr, C: tl.constexpr, DT: tl.constexpr):
++    rows = tl.broadcast_to(tl.arange(0, R)[:, None], (R, C))
++    cols = tl.broadcast_to(tl.arange(0, C)[None, :], (R, C))
++    tile = tle.gpu.alloc([R, C], DT, scope=tle.gpu.lmem)
++    ptr = tle.gpu.local_ptr(tile, (rows, cols))
++    row = tl.program_id(0) * R
++    tle.gpu.copy(src, tile, [R, C], [row, 0])
++    v = tl.load(ptr)
++    tl.store(ptr, v + v)
++    tle.gpu.copy(tile, dst, [R, C], [row, 0])
++
++
++@triton.jit
++def _dsa_buffer(src, dst, R: tl.constexpr, C: tl.constexpr, DT: tl.constexpr):
++    rows = tl.broadcast_to(tl.arange(0, R)[:, None], (R, C))
++    cols = tl.broadcast_to(tl.arange(0, C)[None, :], (R, C))
++    tile = tle.dsa.alloc([R, C], DT, scope=tle.dsa.local)
++    ptr = tle.dsa.local_ptr(tile, (rows, cols))
++    row = tl.program_id(0) * R
++    tle.gpu.copy(src, tile, [R, C], [row, 0])
++    v = tl.load(ptr)
++    tl.store(ptr, v + v)
++    tle.gpu.copy(tile, dst, [R, C], [row, 0])
++
++
++@triton.jit
++def _sdnn_buffer(src, dst, DT: tl.constexpr, PTR: tl.constexpr):
++    r = tl.arange(0, 16)[:, None]
++    c = tl.arange(0, 128)[None, :]
++    i = r * 128 + c
++    buf = tle.dsa.alloc([16, 128], DT, tle.dsa.UNI_SRAM)
++    tle.dsa.copy(src + i, buf)
++    if PTR:
++        p = tle.dsa.local_ptr(buf, (tl.broadcast_to(r, (16, 128)), tl.broadcast_to(c, (16, 128))))
++        tl.store(dst + i, tl.load(p))
++    else:
++        tle.dsa.copy(buf, dst + i)
++
++
++def _compile(fn, types, constants, sdnn):
++    obj = triton.compile(ASTSource(fn, types, constexprs=constants), target=GPUTarget("cuda", 3, 1),
++                         options={"is_sdnn": sdnn, "num_stages": 1, "num_warps": 8})
++    assert obj.metadata.is_sdnn == sdnn
++    assert obj.asm["xpubin"]
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16", "i32"])
++@pytest.mark.parametrize("columns", [16, 128])
++@pytest.mark.parametrize("use_dsa", [False, True])
++def test_cluster_local_pointer(dtype, columns, use_dsa):
++    desc = f"tensordesc<{dtype}[64, {columns}]>"
++    ty = {"fp32": tl.float32, "fp16": tl.float16, "bf16": tl.bfloat16, "i32": tl.int32}[dtype]
++    _compile(_dsa_buffer if use_dsa else _gpu_buffer, {"src": desc, "dst": desc},
++             {"R": 64, "C": columns, "DT": ty}, False)
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16"])
++def test_sdnn_buffer_stays_opaque(dtype):
++    types = {"src": "*" + dtype, "dst": "*" + dtype}
++    ty = {"fp32": tl.float32, "fp16": tl.float16, "bf16": tl.bfloat16}[dtype]
++    _compile(_sdnn_buffer, types, {"DT": ty, "PTR": False}, True)
++    with pytest.raises(triton.compiler.errors.CompilationError) as exc:
++        _compile(_sdnn_buffer, types, {"DT": ty, "PTR": True}, True)
++    assert "SDNN buffers" in (str(exc.value) + str(exc.value.__cause__))
++
++
++@triton.jit
++def _invalid_alloc(MODE: tl.constexpr):
++    if MODE == 0:
++        tle.dsa.alloc([16, 16], tl.float32, tle.dsa.UNI_SRAM, scope=tle.dsa.local)
++    elif MODE == 1:
++        tle.dsa.alloc([16, 16], tl.float32, num_buffers=2, scope=tle.dsa.local)
++    else:
++        tle.dsa.alloc([16, 16], tl.float32, scope=tle.gpu.smem)
++
++
++@pytest.mark.parametrize("mode", [0, 1, 2])
++def test_reject_mixed_allocations(mode):
++    with pytest.raises(triton.compiler.errors.CompilationError) as exc:
++        _compile(_invalid_alloc, {}, {"MODE": mode}, False)
++    expected = "cannot be combined" if mode < 2 else "DSA local pointers require scope=tle.dsa.local"
++    assert expected in (str(exc.value) + str(exc.value.__cause__))
++
++
++def test_dsa_exports():
++    from triton.backends.xpu.tle_supported import TLE_SUPPORTED_PRIMITIVES
++    assert "dsa.local_ptr" in TLE_SUPPORTED_PRIMITIVES
++    for name in ("exp", "exp2", "log", "log2", "rsqrt", "local", "local_ptr"):
++        assert name in tle.dsa.__all__ and hasattr(tle.dsa, name)
++
++
++@pytest.mark.parametrize("dtype,ty", [(torch.float32, tl.float32), (torch.float16, tl.float16),
++                                      (torch.bfloat16, tl.bfloat16), (torch.int32, tl.int32)])
++@pytest.mark.parametrize("columns", [16, 128])
++@pytest.mark.parametrize("use_dsa", [False, True])
++def test_cluster_roundtrip(dtype, ty, columns, use_dsa):
++    host = (torch.arange(128 * columns) % 97).reshape(128, columns).to(dtype)
++    src = host.cuda()
++    out = torch.full_like(src, -1)
++    desc = [TensorDescriptor.from_tensor(t, block_shape=[64, columns]) for t in (src, out)]
++    kernel = _dsa_buffer if use_dsa else _gpu_buffer
++    kernel[(2, )](*desc, 64, columns, ty, is_sdnn=False, num_warps=8, num_stages=1)
++    assert torch.equal(out.cpu(), host + host)
++
++
++@pytest.mark.parametrize("dtype,ty", [(torch.float32, tl.float32), (torch.float16, tl.float16),
++                                      (torch.bfloat16, tl.bfloat16)])
++def test_sdnn_roundtrip(dtype, ty):
++    host = (torch.arange(16 * 128) % 97).reshape(16, 128).to(dtype)
++    src = host.cuda()
++    out = torch.full_like(src, -1)
++    _sdnn_buffer[(1, )](src, out, ty, False, is_sdnn=True, num_warps=8, num_stages=1)
++    assert torch.equal(out.cpu(), host)
+diff --git a/third_party/xpu/python/triton/experimental/tle/language/dsa/__init__.py b/third_party/xpu/python/triton/experimental/tle/language/dsa/__init__.py
+index 9cf722b0a3ac62f505808277fb7be15019a05f94..0cfbf4d8fc41833682c2779b26f022f4412d98fa 100644
+--- a/third_party/xpu/python/triton/experimental/tle/language/dsa/__init__.py
++++ b/third_party/xpu/python/triton/experimental/tle/language/dsa/__init__.py
+@@ -11,16 +11,51 @@
+ # kernel copied from flagtree that calls it fails on the missing attribute,
+ # which is the intended outcome.
+ from .math import exp, exp2, log, log2, rsqrt
+-from .semantic import alloc, copy, fill, subview, to_buffer, to_tensor
++from .semantic import alloc as _sdnn_alloc, copy, fill, subview, to_buffer, to_tensor
+ from .spaces import L1D, L1W, TM, UNI_SRAM
+ from .types import address_space, buffer, buffer_type
+ 
++from triton.language.core import _unwrap_if_constexpr, builtin as _builtin
++from .. import gpu as _gpu
++
++# The portable DSA local scope denotes per-core memory on XPU. The SDNN
++# address spaces continue to use the opaque buffer API.
++local = _gpu.lmem
++_sdnn_buffer = buffer
++
++
++@_builtin
++def alloc(shape, dtype, mem_addr_space=None, num_buffers=None, _semantic=None, _generator=None, *, scope=None,
++          layout=None):
++    """Allocate in a named SDNN address space or an explicitly selected cluster scope."""
++    if scope is not None:
++        if _unwrap_if_constexpr(scope) != local:
++            raise ValueError("DSA local pointers require scope=tle.dsa.local")
++        if mem_addr_space is not None or num_buffers is not None:
++            raise ValueError("cluster scope cannot be combined with SDNN mem_addr_space or num_buffers")
++        return _gpu.alloc(shape, dtype, layout=layout, scope=scope, _semantic=_semantic, _generator=_generator)
++    if mem_addr_space is None or layout is not None:
++        raise ValueError("specify an SDNN mem_addr_space or use scope=tle.dsa.local for cluster storage")
++    return _sdnn_alloc(shape, dtype, mem_addr_space, num_buffers, _semantic=_semantic, _generator=_generator)
++
++
++@_builtin
++def local_ptr(buffer, indices=None, _semantic=None, _generator=None):
++    """Index a cluster buffer allocated with scope=tle.dsa.local or tle.gpu.alloc."""
++    if isinstance(buffer, _sdnn_buffer):
++        raise TypeError("SDNN buffers use dsa.subview, dsa.copy and dsa.to_tensor. "
++                        "Use dsa.alloc(..., scope=tle.dsa.local) for load/store pointers.")
++    return _gpu.local_ptr(buffer, indices, _semantic=_semantic, _generator=_generator)
++
++
+ __all__ = [
+     "UNI_SRAM",
+     "L1D",
+     "L1W",
+     "TM",
+     "alloc",
++    "local",
++    "local_ptr",
+     "copy",
+     "fill",
+     "subview",

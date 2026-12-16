@@ -1,0 +1,631 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
+index 5bd3231bfea3f80d3ed71f79d3b671cfc52c2b7d..0bcce39c2aea1bc0874210b768f4409c79f32f2a 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
+@@ -1,11 +1,94 @@
+ // KL3 SDNN DMA drops the low 16 bits on an f32 -> bf16 transfer.
+ #include "mlir/Dialect/Arith/IR/Arith.h"
++#include "mlir/Dialect/Math/IR/Math.h"
+ #include "mlir/IR/BuiltinOps.h"
+ #include "mlir/IR/IRMapping.h"
+ #include "triton/Dialect/Triton/IR/Dialect.h"
+ 
+ namespace mlir::triton {
+ 
++static bool isBF16Fill(Value value) {
++  auto c = value.getDefiningOp<arith::ConstantOp>();
++  if (!c)
++    return false;
++  if (auto fp = dyn_cast<FloatAttr>(c.getValue()))
++    return fp.getType().isBF16();
++  auto tensor = dyn_cast<DenseFPElementsAttr>(c.getValue());
++  return tensor && tensor.isSplat() && tensor.getElementType().isBF16();
++}
++
++static Value asFillBits(OpBuilder &b, Value value) {
++  auto attr = value.getDefiningOp<arith::ConstantOp>().getValue();
++  auto fp = dyn_cast<FloatAttr>(attr);
++  APFloat literal =
++      fp ? fp.getValue()
++         : cast<DenseFPElementsAttr>(attr).getSplatValue<APFloat>();
++  APFloat raw(APFloat::IEEEhalf(), literal.bitcastToAPInt());
++  if (fp)
++    return arith::ConstantOp::create(b, value.getLoc(),
++                                     b.getFloatAttr(b.getF16Type(), raw));
++  auto type = cast<RankedTensorType>(value.getType()).clone(b.getF16Type());
++  return arith::ConstantOp::create(b, value.getLoc(),
++                                   DenseElementsAttr::get(type, raw));
++}
++
++// KL3 SDNN fill consumes a raw half-word. A BF16 scalar would either be
++// accepted as zero (losing its sign) or rejected by the device lowering.
++// Prove the whole address chain before changing storage, independently for
++// each output. Arithmetic and non-fill users must keep their original type.
++static bool lowerBF16Fills(FuncOp fn) {
++  if (!fn.isPublic() || !llvm::hasSingleElement(fn.getBody()))
++    return false;
++  OpBuilder b(fn);
++  bool changed = false;
++  for (BlockArgument arg : fn.getArguments()) {
++    auto ptr = dyn_cast<PointerType>(arg.getType());
++    if (!ptr || !ptr.getPointeeType().isBF16() || ptr.getAddressSpace() != 1)
++      continue;
++    SmallVector<Value> chain{arg};
++    SmallVector<StoreOp> stores;
++    bool safe = true;
++    for (size_t i = 0; i != chain.size() && safe; ++i) {
++      for (OpOperand &use : chain[i].getUses()) {
++        Operation *op = use.getOwner();
++        if (use.getOperandNumber() != 0 || !fn->isProperAncestor(op)) {
++          safe = false;
++          break;
++        }
++        if (isa<SplatOp, AddPtrOp, BroadcastOp, ExpandDimsOp>(op)) {
++          chain.push_back(op->getResult(0));
++          continue;
++        }
++        auto st = dyn_cast<StoreOp>(op);
++        if (!st || !isBF16Fill(st.getValue())) {
++          safe = false;
++          break;
++        }
++        stores.push_back(st);
++      }
++    }
++    if (!safe || stores.empty())
++      continue;
++    auto word = b.getF16Type();
++    auto address = PointerType::get(word, ptr.getAddressSpace());
++    for (Value v : chain) {
++      if (auto tensor = dyn_cast<RankedTensorType>(v.getType()))
++        v.setType(tensor.clone(address));
++      else
++        v.setType(address);
++    }
++    for (auto st : stores) {
++      b.setInsertionPoint(st);
++      st.getValueMutable().set(asFillBits(b, st.getValue()));
++    }
++    changed = true;
++  }
++  if (changed)
++    fn.setType(b.getFunctionType(fn.front().getArgumentTypes(),
++                                 fn.getFunctionType().getResults()));
++  return changed;
++}
++
+ // A BF16 load shared between a wide accumulator and a BF16 binary
+ // expression is promoted by the KL3 converter. Its binary result can retain
+ // the old type. Make the promotion explicit and keep the original rounding
+@@ -44,8 +127,293 @@ static void normalizeSharedBF16(ModuleOp module) {
+   }
+ }
+ 
++// The KL3 SDNN select combiner cannot swap a literal true branch once
++// a row guard has become a scalar EW op. Normalize the guard before lowering.
++// Invert the ordered/unordered bit as well, so NaNs select the same arm.
++static void canonicalizeRowGuards(ModuleOp module) {
++  module.walk([&](arith::SelectOp op) {
++    auto cmp = op.getCondition().getDefiningOp<arith::CmpFOp>();
++    auto type = dyn_cast<RankedTensorType>(op.getType());
++    if (!cmp || !type || !type.hasStaticShape() || type.getNumElements() != 1 ||
++        !type.getElementType().isIntOrFloat() ||
++        !op.getTrueValue().getDefiningOp<arith::ConstantOp>() ||
++        (op.getFalseValue() != cmp.getLhs() &&
++         op.getFalseValue() != cmp.getRhs()))
++      return;
++    using P = arith::CmpFPredicate;
++    P inverse;
++    switch (cmp.getPredicate()) {
++    case P::OEQ:
++      inverse = P::UNE;
++      break;
++    case P::OGT:
++      inverse = P::ULE;
++      break;
++    case P::OGE:
++      inverse = P::ULT;
++      break;
++    case P::OLT:
++      inverse = P::UGE;
++      break;
++    case P::OLE:
++      inverse = P::UGT;
++      break;
++    case P::ONE:
++      inverse = P::UEQ;
++      break;
++    case P::ORD:
++      inverse = P::UNO;
++      break;
++    case P::UEQ:
++      inverse = P::ONE;
++      break;
++    case P::UGT:
++      inverse = P::OLE;
++      break;
++    case P::UGE:
++      inverse = P::OLT;
++      break;
++    case P::ULT:
++      inverse = P::OGE;
++      break;
++    case P::ULE:
++      inverse = P::OGT;
++      break;
++    case P::UNE:
++      inverse = P::OEQ;
++      break;
++    case P::UNO:
++      inverse = P::ORD;
++      break;
++    default:
++      return;
++    }
++    OpBuilder b(op);
++    auto test = cast<arith::CmpFOp>(b.clone(*cmp.getOperation()));
++    test.setPredicate(inverse);
++    Value a = op.getTrueValue(), bVal = op.getFalseValue();
++    op.setOperand(0, test.getResult());
++    op.setOperand(1, bVal);
++    op.setOperand(2, a);
++    if (cmp->use_empty())
++      cmp.erase();
++  });
++}
++
++// Keep a broadcast row scale on the same SDNN scalar fallback as sqrt.
++// The KL3 math path can consume the wrong lanes for a transposed row.
++static void normalizeRowRsqrt(ModuleOp module) {
++  SmallVector<math::RsqrtOp> ops;
++  module.walk([&](math::RsqrtOp op) {
++    auto t = dyn_cast<RankedTensorType>(op.getType());
++    if (!t || !t.hasStaticShape() || t.getRank() != 2 ||
++        t.getDimSize(1) != 1 || !t.getElementType().isF32() ||
++        !op->hasOneUse() ||
++        !isa<mlir::triton::BroadcastOp>(*op->getUsers().begin()))
++      return;
++    ops.push_back(op);
++  });
++  for (auto op : ops) {
++    OpBuilder b(op);
++    auto t = cast<RankedTensorType>(op.getType());
++    auto loc = op.getLoc();
++    auto one = arith::ConstantOp::create(
++        b, loc, t, DenseElementsAttr::get(t, b.getF32FloatAttr(1.0)));
++    auto root = math::SqrtOp::create(b, loc, op.getOperand());
++    auto scale = arith::DivFOp::create(b, loc, one, root);
++    op.replaceAllUsesWith(scale.getResult());
++    op.erase();
++  }
++}
++
++// Match the point-sample form of a masked Welford combine. In particular,
++// do not change reductions merging arbitrary moments or non-unit weights.
++namespace {
++bool isFloatConstant(Value value, double expected) {
++  auto op = value.getDefiningOp<arith::ConstantOp>();
++  if (!op)
++    return false;
++  if (auto fp = dyn_cast<FloatAttr>(op.getValue()))
++    return fp.getValueAsDouble() == expected;
++  auto dense = dyn_cast<DenseFPElementsAttr>(op.getValue());
++  return dense && dense.isSplat() &&
++         dense.getSplatValue<APFloat>().convertToDouble() == expected;
++}
++bool isPointCombine(ReduceOp reduce) {
++  if (reduce.getNumOperands() != 3 || reduce.getAxis() != 1)
++    return false;
++  auto ty = dyn_cast<RankedTensorType>(reduce.getOperand(0).getType());
++  if (!ty || ty.getRank() != 2 || !ty.hasStaticShape() ||
++      ty.getDimSize(0) < 1 || ty.getDimSize(1) < 2 ||
++      ty.getDimSize(1) > (1 << 24) || !ty.getElementType().isF32() ||
++      ty.getEncoding() || reduce.getOperand(1).getType() != ty ||
++      reduce.getOperand(2).getType() != ty ||
++      !isFloatConstant(reduce.getOperand(1), 0))
++    return false;
++  auto x = reduce.getOperand(0).getDefiningOp<arith::SelectOp>();
++  auto w = reduce.getOperand(2).getDefiningOp<arith::SelectOp>();
++  if (!x || !w || x.getCondition() != w.getCondition() ||
++      !isFloatConstant(x.getFalseValue(), 0) ||
++      !isFloatConstant(w.getTrueValue(), 1) ||
++      !isFloatConstant(w.getFalseValue(), 0))
++    return false;
++  Block &block = reduce.getCombineOp().front();
++  if (block.getNumArguments() != 6 || block.getOperations().size() != 13)
++    return false;
++  auto it = block.begin();
++  auto next = [&](StringRef name, Value a, Value b) -> Value {
++    Operation *op = &*it++;
++    if (op->getName().getStringRef() != name || !a || !b ||
++        op->getOperand(0) != a || op->getOperand(1) != b)
++      return {};
++    return op->getResult(0);
++  };
++  auto args = block.getArguments();
++  Value d = next(arith::SubFOp::getOperationName(), args[3], args[0]);
++  Value n = next(arith::AddFOp::getOperationName(), args[2], args[5]);
++  auto cmp = dyn_cast<arith::CmpFOp>(&*it++);
++  if (!d || !n || !cmp || cmp.getPredicate() != arith::CmpFPredicate::OEQ ||
++      cmp.getLhs() != n || !isFloatConstant(cmp.getRhs(), 0))
++    return false;
++  Value r = next(arith::DivFOp::getOperationName(), args[5], n);
++  auto select = dyn_cast<arith::SelectOp>(&*it++);
++  if (!select || select.getCondition() != cmp.getResult() ||
++      !isFloatConstant(select.getTrueValue(), 0) || select.getFalseValue() != r)
++    return false;
++  auto mul = [&](Value a, Value b) {
++    return next(arith::MulFOp::getOperationName(), a, b);
++  };
++  auto add = [&](Value a, Value b) {
++    return next(arith::AddFOp::getOperationName(), a, b);
++  };
++  Value ratio = select.getResult();
++  Value mean = add(args[0], mul(d, ratio));
++  Value m2 = add(args[1], args[4]);
++  Value delta = mul(mul(mul(d, d), args[2]), ratio);
++  m2 = add(m2, delta);
++  auto ret = dyn_cast<ReduceReturnOp>(&*it);
++  return ret && mean && m2 && ret->getNumOperands() == 3 &&
++         ret->getOperand(0) == mean && ret->getOperand(1) == m2 &&
++         ret->getOperand(2) == n;
++}
++} // namespace
++
++// A zero in a masked lane is observable when a consumer changes its
++// layout or reads it under another predicate. Prove the whole use chain
++// before forwarding the centered value produced by the reduction.
++static bool onlyStoredUnder(Value value, Value mask) {
++  if (!value.hasOneUse())
++    return false;
++  Operation *user = *value.getUsers().begin();
++  if (auto st = dyn_cast<StoreOp>(user))
++    return st.getValue() == value && st.getMask() == mask;
++  if (!isa<arith::MulFOp, arith::AddFOp, arith::SubFOp, arith::DivFOp,
++           arith::TruncFOp, arith::ExtFOp>(user))
++    return false;
++  return onlyStoredUnder(user->getResult(0), mask);
++}
++
++// SDNN only implements scalar reductions. Keep the mask at both reductions,
++// clamp only the empty divisor and return its true (zero) count to consumers.
++static void lowerRowMoments(ModuleOp module) {
++  SmallVector<ReduceOp> work;
++  module.walk([&](ReduceOp op) {
++    if (isPointCombine(op))
++      work.push_back(op);
++  });
++  for (ReduceOp op : work) {
++    OpBuilder b(op);
++    auto loc = op.getLoc();
++    auto sum = [&](Value x) -> Value {
++      auto reduce = ReduceOp::create(b, loc, ValueRange{x}, 1);
++      OpBuilder::InsertionGuard guard(b);
++      auto *block = b.createBlock(&reduce.getCombineOp(), {},
++                                  {b.getF32Type(), b.getF32Type()}, {loc, loc});
++      auto added = arith::AddFOp::create(b, loc, block->getArgument(0),
++                                         block->getArgument(1));
++      ReduceReturnOp::create(b, loc, ValueRange{added.getResult()});
++      return reduce->getResult(0);
++    };
++    auto row = [&](Value v) -> Value {
++      return ExpandDimsOp::create(b, loc, v, 1);
++    };
++    Value x = op.getOperand(0);
++    auto ty = cast<RankedTensorType>(x.getType());
++    // Scale by a power of two before the first sum. The naive unscaled
++    // mean overflows even on rows of identical finite high-exponent values.
++    double scale = 1;
++    for (int64_t n = 1; n < ty.getDimSize(1); n *= 2)
++      scale *= 0.5;
++    auto splat = [&](RankedTensorType t, double value) -> Value {
++      return arith::ConstantOp::create(
++          b, loc, DenseElementsAttr::get(t, b.getF32FloatAttr(value)));
++    };
++    Value total = sum(arith::MulFOp::create(b, loc, x, splat(ty, scale)));
++    // A mask used only by a column reduction can be selected in the
++    // transposed layout while its row/column limits are still logical.
++    // Keep it in the same elementwise path as the samples before reducing.
++    // All entries are zero or one. A power of two is exact through the
++    // entire sum (the bound above limits it to 2^24 unit samples).
++    Value weights =
++        arith::MulFOp::create(b, loc, op.getOperand(2), splat(ty, scale));
++    auto rowType = cast<RankedTensorType>(total.getType());
++    Value count =
++        arith::MulFOp::create(b, loc, sum(weights), splat(rowType, 1. / scale));
++    Value denom = arith::MaxNumFOp::create(b, loc, count, splat(rowType, 1));
++    Value scaled = arith::MulFOp::create(b, loc, denom, splat(rowType, scale));
++    Value initial = arith::DivFOp::create(b, loc, total, scaled);
++    auto values = x.getDefiningOp<arith::SelectOp>();
++    Value mask = values.getCondition();
++    auto broadcast = [&](Value v) -> Value {
++      return BroadcastOp::create(b, loc, ty, row(v));
++    };
++    auto sub = [&](Value tensor, Value offset) -> Value {
++      Value delta = arith::SubFOp::create(b, loc, tensor, broadcast(offset));
++      return arith::SelectOp::create(b, loc, mask, delta, op.getOperand(1));
++    };
++    Value shifted = sub(x, initial);
++    Value correction = arith::DivFOp::create(b, loc, sum(shifted), denom);
++    Value d = sub(shifted, correction);
++    Value m2 = sum(arith::MulFOp::create(b, loc, d, d));
++    // Reuse a compensated deviation only for the identical sample under
++    // the same mask. Unmasked consumers must retain their original lanes.
++    SmallVector<arith::SubFOp> users;
++    for (auto expand : op->getResult(0).getUsers())
++      if (isa<ExpandDimsOp>(expand))
++        for (auto bc : expand->getResult(0).getUsers())
++          if (isa<BroadcastOp>(bc) && bc->getResult(0).getType() == ty)
++            for (auto consumer : bc->getResult(0).getUsers())
++              if (auto s = dyn_cast<arith::SubFOp>(consumer))
++                if (s.getRhs() == bc->getResult(0) &&
++                    (s.getLhs() == x || s.getLhs() == values.getTrueValue()) &&
++                    cast<ExpandDimsOp>(expand).getAxis() == 1)
++                  users.push_back(s);
++    for (auto s : users) {
++      // Keep the output subtraction independent of the masked sum.
++      // SDNN may otherwise update that source in place before reducing.
++      Value source = s.getLhs();
++      if (source == x && onlyStoredUnder(s.getResult(), mask))
++        source = values.getTrueValue();
++      Value shifted =
++          arith::SubFOp::create(b, loc, source, broadcast(initial));
++      Value delta =
++          arith::SubFOp::create(b, loc, shifted, broadcast(correction));
++      s.getResult().replaceAllUsesWith(delta);
++      s.erase();
++    }
++    Value mean = arith::AddFOp::create(b, loc, initial, correction);
++    op->replaceAllUsesWith(ValueRange{mean, m2, count});
++    op.erase();
++  }
++}
++
+ void roundKL3SDNNToBF16(ModuleOp module) {
++  lowerRowMoments(module);
++  normalizeRowRsqrt(module);
++  canonicalizeRowGuards(module);
+   normalizeSharedBF16(module);
++  for (auto fn : module.getOps<FuncOp>())
++    lowerBF16Fills(fn);
+   module.walk([&](arith::TruncFOp trunc) {
+     auto type = dyn_cast<RankedTensorType>(trunc.getIn().getType());
+     if (!type || !type.getElementType().isF32() ||
+diff --git a/third_party/xpu/python/src/ir.cc b/third_party/xpu/python/src/ir.cc
+index 767a0b67837018dbc532215e20ad090a296cff12..6897f07e74683ce8427b0fb2f4c0a94f5365b8f3 100644
+--- a/third_party/xpu/python/src/ir.cc
++++ b/third_party/xpu/python/src/ir.cc
+@@ -1173,8 +1173,13 @@ void init_triton_ir(py::module &&m) {
+       .def("get_bf16",
+            [](TritonOpBuilder &self, float v) -> Value {
+              auto type = self.getBuilder().getBF16Type();
+-             return self.create<arith::ConstantFloatOp>(
+-                 type, APFloat(type.getFloatSemantics(), std::to_string(v)));
++             // Formatting a float as decimal with six fractional digits
++             // loses small literals before the first BF16 rounding.
++             APFloat value(v);
++             bool inexact;
++             value.convert(type.getFloatSemantics(), APFloat::rmNearestTiesToEven,
++                           &inexact);
++             return self.create<arith::ConstantFloatOp>(type, value);
+            })
+       .def("get_fp16",
+            [](TritonOpBuilder &self, float v) -> Value {
+diff --git a/third_party/xpu/python/test/unit/backends/test_xpu_sdnn_row_select.py b/third_party/xpu/python/test/unit/backends/test_xpu_sdnn_row_select.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..73f07231536427a564cad279b55f513f40381df6
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_xpu_sdnn_row_select.py
+@@ -0,0 +1,61 @@
++"""The SDNN scalar compare lowering must swap both the test and its operands."""
++import pytest
++import triton
++import triton.language as tl
++from triton._C import libtriton
++from triton.backends.compiler import GPUTarget
++from triton.compiler.compiler import ASTSource
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu"), reason="XPU build required")
++INVERSE = dict(oeq="une", ogt="ule", oge="ult", olt="uge", ole="ugt", one="ueq", ord="uno")
++INVERSE.update({v: k for k, v in INVERSE.items()})
++
++
++@pytest.mark.parametrize("kind", ["f32", "f16", "bf16"])
++@pytest.mark.parametrize("pred,inv", INVERSE.items())
++def test_inverse_predicate(tmp_path, monkeypatch, kind, pred, inv):
++    from triton.backends.xpu.compiler import XPUBackend
++    text = f"""module {{
++  tt.func public @guard(%x: tensor<1x1x{kind}>) -> tensor<1x1x{kind}> {{
++    %zero = arith.constant dense<0.0> : tensor<1x1x{kind}>
++    %one = arith.constant dense<1.0> : tensor<1x1x{kind}>
++    %eq = arith.cmpf {pred}, %x, %zero : tensor<1x1x{kind}>
++    %denom = arith.select %eq, %one, %x : tensor<1x1xi1>, tensor<1x1x{kind}>
++    tt.return %denom : tensor<1x1x{kind}>
++  }}
++}}
++"""
++    path = tmp_path / "guard.ttir"
++    path.write_text(text)
++    ctx = libtriton.ir.context()
++    libtriton.ir.load_dialects(ctx)
++    XPUBackend(GPUTarget("cuda", 3, 1)).load_dialects(ctx)
++    mod = libtriton.ir.parse_mlir_module(str(path), ctx)
++    mod.context = ctx
++    libtriton.xpu.round_kl3_sdnn_to_bf16(mod)
++    assert mod.verify()
++    monkeypatch.setenv("TRITON_REPRODUCER_PATH", str(tmp_path / "check"))
++    pm = libtriton.ir.pass_manager(ctx)
++    libtriton.passes.common.add_cse(pm)
++    pm.run(mod, "guard")
++    ir = (tmp_path / "check.guard.repro.mlir").read_text()
++    assert f"arith.cmpf {inv}," in ir
++    line = next(x for x in ir.splitlines() if "arith.select" in x)
++    assert line.split(",")[1].strip() == "%arg0"
++
++
++@triton.jit
++def _one_sum(src, dst, N: tl.constexpr):
++    col = tl.arange(0, N)
++    idx = tl.program_id(0) * N + col[None, :]
++    x = tl.load(src + idx).to(tl.float32)
++    s = tl.sum(x, 1, keep_dims=True)
++    y = tl.where(s == 0., 1., s)
++    tl.store(dst + idx, x / y)
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16"])
++def test_row_guard_binary(dtype):
++    src = ASTSource(_one_sum, {"src": "*" + dtype, "dst": "*fp32"}, constexprs={"N": 256})
++    k = triton.compile(src, target=GPUTarget("cuda", 3, 1), options={"is_sdnn": True, "num_warps": 8, "num_stages": 1})
++    assert k.metadata.is_sdnn and k.asm["xpubin"]
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py b/third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..17b080b813148b4db888b90d56bf3bb4aed0e3e6
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_bf16_fill.py
+@@ -0,0 +1,58 @@
++"""KL3 must transport BF16 fill values as words, including on partially filled tiles."""
++import pytest
++import torch
++
++import triton
++import triton.language as tl
++from triton._C import libtriton
++
++
++@triton.jit
++def _fill(dst, V: tl.constexpr, DT: tl.constexpr, B: tl.constexpr, MODE: tl.constexpr):
++    lane = tl.arange(0, B)
++    i = tl.program_id(0) * B + lane
++    x = tl.full((B,), V, DT)
++    if MODE == 0:
++        tl.store(dst + i, x)
++    elif MODE == 1:
++        tl.store(dst + i, x, i < B * 2 - 13)
++    else:
++        tl.store(dst + i, x, lane < B - 7)
++
++
++@triton.jit
++def _independent_fill(dst, a, other, V: tl.constexpr, B: tl.constexpr):
++    i = tl.program_id(0) * B + tl.arange(0, B)
++    x = tl.load(a + i).to(tl.float32)
++    tl.store(other + i, x * 2.)
++    tl.store(dst + i, tl.full((B,), V, tl.bfloat16))
++
++
++@pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(), reason="requires a visible XPU")
++@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
++@pytest.mark.parametrize("mode", [0, 1, 2])
++def test_sdnn_fill_bits(dtype, mode):
++    block = 256
++    lane = torch.arange(2 * block)
++    mask = [lane < 2 * block, lane < 2 * block - 13, (lane % block) < block - 7][mode]
++    for value in (0., -0., 1., 2., -7., 1.e-9, -1.e-9, 1.00390625, 1.01171875, 0.):
++        reference = torch.full((2 * block + 32,), 39., dtype=dtype)
++        dst = reference.cuda()
++        reference[:2 * block][mask] = value
++        k = _fill[(2,)](dst, value, getattr(tl, str(dtype).split(".")[-1]), block, mode, is_sdnn=True)
++        assert k.metadata.is_sdnn
++        assert torch.equal(dst.cpu().view(torch.uint8), reference.view(torch.uint8))
++
++
++@pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(), reason="requires a visible XPU")
++@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
++def test_sdnn_fill_keeps_independent_math(dtype):
++    x = torch.linspace(-3., 3., 512, dtype=dtype)
++    out = torch.empty_like(x, device="cuda")
++    dst = torch.empty_like(out, dtype=torch.bfloat16)
++    for value in (-0., 2., -7.):
++        k = _independent_fill[(2,)](dst, x.cuda(), out, value, 256, is_sdnn=True)
++        assert k.metadata.is_sdnn
++        ref = torch.full((512,), value, dtype=torch.bfloat16)
++        assert torch.equal(dst.cpu().view(torch.uint8), ref.view(torch.uint8))
++        assert torch.equal(out.cpu(), x * 2)
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py b/third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1728a4a8143ef30d0201e6223efc3ac403378f06
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_masked_welford.py
+@@ -0,0 +1,81 @@
++"""Check the three outputs of a masked, unit-weight Welford reduction on KL3."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++from triton._C import libtriton
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(),
++                                reason="requires a visible XPU")
++
++
++@triton.jit
++def _merge(a, m2a, n, b, m2b, k):
++    delta = b - a
++    count = n + k
++    ratio = tl.where(count == 0., 0., k / count)
++    return a + delta * ratio, m2a + m2b + delta * delta * n * ratio, count
++
++
++@triton.jit
++def _row_moments(xp, yp, zp, cp, M: tl.constexpr, N: tl.constexpr, B: tl.constexpr, R: tl.constexpr,
++                 NORMALIZE: tl.constexpr):
++    row = tl.program_id(0) * R + tl.arange(0, R)
++    col = tl.arange(0, B)
++    mask = (row[:, None] < M) & (col[None, :] < N)
++    idx = row[:, None] * B + col[None, :]
++    x = tl.load(xp + idx, mask, other=0.).to(tl.float32)
++    values = tl.where(mask, x, 0.)
++    weights = tl.where(mask, 1., 0.)
++    var0 = tl.full((R, B), 0., tl.float32)
++    mean, m2, count = tl.reduce((values, var0, weights), 1, _merge)
++    if NORMALIZE != 0:
++        if NORMALIZE == 2:
++            d = values - mean[:, None]
++        else:
++            d = x - mean[:, None]
++        tl.store(yp + idx, d * tl.rsqrt(m2[:, None] / count[:, None] + 0.001), mask)
++    else:
++        tl.store(yp + row, mean)
++        tl.store(zp + row, m2)
++        tl.store(cp + row, count)
++
++
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("height,width,rows,block", [(3, 255, 1, 256), (17, 205, 8, 256), (13, 256, 8, 256),
++                                                     (9, 257, 4, 512), (29, 511, 16, 512),
++                                                     (5, 2048, 1, 2048)])
++@pytest.mark.parametrize("normalize", [0, 1, 2])
++def test_sdnn_masked_unit_moments(dtype, height, width, rows, block, normalize):
++    grid = triton.cdiv(height, rows) + 1
++    capacity = grid * rows
++    g = torch.Generator().manual_seed(517)
++    for bias in (0, 128):
++        x = (torch.randn((capacity, block), generator=g) + bias).to(dtype)
++        ref = x[:height, :width].double()
++        args = [x.cuda()]
++        buffers = [torch.full((capacity * block + 128,), -997., dtype=torch.float32, device="cuda")
++                   for _ in range(3)]
++        _row_moments[(grid,)](*args, *buffers, height, width, block, rows, normalize,
++                               is_sdnn=True, num_warps=8, num_stages=1)
++        mean = ref.mean(dim=1, keepdim=True)
++        centered = ref - mean
++        m2 = centered.square().sum(dim=1)
++        y, z, count = (t.cpu() for t in buffers)
++        if normalize:
++            out = y[:capacity * block].view(capacity, block)
++            assert (out[height:] == -997.).all() and (out[:height, width:] == -997.).all()
++            assert (y[capacity * block:] == -997.).all()
++            expected = centered * torch.rsqrt(m2[:, None] / width + 0.001)
++            values = args[0][:height, :width].contiguous().float()
++            delta = values - values.mean(1, keepdim=True)
++            eager = delta * torch.rsqrt(delta.square().mean(1, keepdim=True) + 0.001)
++            torch.testing.assert_close(out[:height, :width].double(), expected, rtol=3e-4, atol=3e-4)
++            torch.testing.assert_close(out[:height, :width], eager.cpu(), rtol=3e-4, atol=3e-4)
++        else:
++            torch.testing.assert_close(y[:height].double(), mean.flatten(), rtol=3e-4, atol=3e-4)
++            torch.testing.assert_close(z[:height].double(), m2, rtol=3e-4, atol=3e-4)
++            assert count[:height].tolist() == [width] * height
++            for t in (y, z, count):
++                assert (t[height:capacity] == 0).all()
++                assert (t[capacity:] == -997.).all()

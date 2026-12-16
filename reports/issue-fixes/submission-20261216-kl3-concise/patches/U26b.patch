@@ -1,0 +1,178 @@
+diff --git a/third_party/xpu/lib/Analysis/VectorizabilityAnalysis.cpp b/third_party/xpu/lib/Analysis/VectorizabilityAnalysis.cpp
+--- a/third_party/xpu/lib/Analysis/VectorizabilityAnalysis.cpp
++++ b/third_party/xpu/lib/Analysis/VectorizabilityAnalysis.cpp
+@@ -163,7 +163,7 @@
+   // An SM buffer additionally has to have an index `tle_vload` can address, or
+   // the read stays on the scalar SM path.
+   if (auto loadOp = dyn_cast<triton::LoadOp>(op)) {
+-    if (!allowTleVec)
++    if (!allowTleVec || loadOp.getMask())
+       return VecTyCoverage::None;
+     auto lp = triton::xpu::getTLELocalPtrThroughCvt(loadOp.getPtr());
+     Value smOff;
+@@ -395,7 +395,7 @@
+       // plus a guard on the pointer's producer, mirroring
+       // processOpVecTyCoverage.
+       .Case<triton::LoadOp>([&](triton::LoadOp loadOp) {
+-        if (!this->tleVec)
++        if (!this->tleVec || loadOp.getMask())
+           return;
+         auto lp = triton::xpu::getTLELocalPtrThroughCvt(loadOp.getPtr());
+         Value smOff;
+@@ -996,7 +996,7 @@
+       // to agree on which instances are rewritable.
+       .Case<triton::LoadOp>([&](triton::LoadOp loadOp) {
+         Value result = loadOp.getResult();
+-        if (!this->tleVec) {
++        if (!this->tleVec || loadOp.getMask()) {
+           pin(result, VState::Scalar);
+           return;
+         }
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -5281,6 +5281,46 @@
+     unsigned numElems = llPtrs.size();
+ 
+     SmallVector<Value> loadedVals;
++
++    // A masked LM read must not access the address of an inactive lane.
++    // Keep the load in the true block, with the requested fallback on the
++    // false edge. Unmasked and global-memory loads retain their own lowering.
++    auto localPtr = tleLocalPtrThroughLayout(op.getPtr());
++    if (adaptor.getMask() && localPtr && !isTLESmemBuffer(localPtr.getBuffer())) {
++      auto predicates = unpackLLElements(loc, adaptor.getMask(), rewriter);
++      SmallVector<Value> other;
++      if (adaptor.getOther())
++        other = unpackLLElements(loc, adaptor.getOther(), rewriter);
++      if (isa<VectorType>(elemTy) || predicates.size() != numElems ||
++          (!other.empty() && other.size() != numElems))
++        return rewriter.notifyMatchFailure(op, "incompatible masked local load layout");
++
++      for (unsigned i = 0; i < numElems; ++i) {
++        Value fallback = other.empty()
++            ? rewriter.create<LLVM::UndefOp>(loc, llvmElemTy).getResult()
++            : other[i];
++        Block *start = rewriter.getInsertionBlock();
++        Block *done = rewriter.splitBlock(start, rewriter.getInsertionPoint());
++        Value result = done->addArgument(llvmElemTy, loc);
++        Block *active = rewriter.createBlock(done);
++        rewriter.setInsertionPointToEnd(start);
++        rewriter.create<LLVM::CondBrOp>(loc, predicates[i], active, ValueRange{},
++                                         done, ValueRange{fallback});
++        rewriter.setInsertionPointToEnd(active);
++        Value v;
++        if (op->hasAttr("xpu.lm_bf16")) {
++          Value bits = zext(i32_ty, bitcast(load(f16_ty, llPtrs[i]), i16_ty));
++          v = bitcast(shl(bits, i32_val(16)), llvmElemTy);
++        } else {
++          v = load(llvmElemTy, llPtrs[i]);
++        }
++        rewriter.create<LLVM::BrOp>(loc, ValueRange{v}, done);
++        rewriter.setInsertionPointToStart(done);
++        loadedVals.push_back(result);
++      }
++      rewriter.replaceOp(op, packLLElements(loc, typeConverter, loadedVals, rewriter, llvmResultTy));
++      return success();
++    }
+ 
+     // ---- vectorized SM gather (xpu.sm_gather) -> one vgathers per vector ----
+     // The vectorizer kept this SM-buffer load a vector tt.load (marker set in
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
+@@ -939,8 +939,21 @@
+       // size matches the pointer count (the load packs one value per pointer).
+       // A tt.store's value is produced by compute and is already tiled; its
+       // pointer operand is this (now-encoded) local_ptr, so nothing to set.
+-      for (triton::LoadOp ld : loads)
++      for (triton::LoadOp ld : loads) {
+         setEnc(ld.getResult());
++        if (!ld.getMask())
++          continue;
++        // Keep each lane's predicate and fallback in the local pointer layout.
++        OpBuilder builder(ld);
++        for (OpOperand &operand : ld->getOpOperands().drop_front()) {
++          Value v = operand.get();
++          auto ty = dyn_cast<RankedTensorType>(v.getType());
++          if (!ty || ty.getEncoding() == layout)
++            continue;
++          auto dst = RankedTensorType::get(ty.getShape(), ty.getElementType(), layout);
++          operand.set(builder.create<triton::xpu::ConvertLayoutOp>(ld.getLoc(), dst, v));
++        }
++      }
+       // In-place reuse (feedsStore): retype the store value(s) to the now-
+       // encoded ptr layout so the tt.store verifier still sees value-type ==
+       // ptr-type. The terminal `convert_layout #cluster -> default` that fed
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp
+@@ -2509,9 +2509,9 @@
+         cur = stripReshapes(extFOp.getIn());
+       }
+       auto loadOp = dyn_cast_or_null<triton::LoadOp>(cur.getDefiningOp());
+-      if (!loadOp) {
++      if (!loadOp || loadOp.getMask()) {
+         LLVM_DEBUG(llvm::dbgs()
+-                   << "[TLE Broadcast Source] not a tt.load after the "
++                   << "[TLE Broadcast Source] not an unmasked tt.load after the "
+                       "reshapes: "
+                    << (cur.getDefiningOp()
+                            ? cur.getDefiningOp()->getName().getStringRef()
+diff --git a/third_party/xpu/test/test_masked_local_load.py b/third_party/xpu/test/test_masked_local_load.py
+new file mode 100644
+--- /dev/null
++++ b/third_party/xpu/test/test_masked_local_load.py
+@@ -0,0 +1,52 @@
++import pytest
++import torch
++import triton
++import triton.language as tl
++import triton.experimental.tle.language as tle
++from triton.tools.tensor_descriptor import TensorDescriptor
++
++
++@triton.jit
++def _masked_tile(src, dst, n, R: tl.constexpr, C: tl.constexpr, DT: tl.constexpr, MODE: tl.constexpr):
++    source = tle.gpu.alloc([R, C], dtype=DT, scope=tle.gpu.lmem)
++    result = tle.gpu.alloc([R, C], dtype=tl.float32, scope=tle.gpu.lmem)
++    rows = tl.broadcast_to(tl.arange(0, R)[:, None], (R, C))
++    cols = tl.broadcast_to(tl.arange(0, C)[None, :], (R, C))
++    tle.gpu.copy(src, source, [R, C], [0, 0])
++    source_ptr = tle.gpu.local_ptr(source, (rows, cols))
++    result_ptr = tle.gpu.local_ptr(result, (rows, cols))
++    keep = cols < n
++    if MODE >= 1:
++        keep = keep & (cols % 3 != 1)
++    if MODE == 2:
++        keep = keep & (rows % 2 == 0)
++    values = tl.load(source_ptr, keep, other=-7.0)
++    tl.store(result_ptr, values.to(tl.float32))
++    tle.gpu.copy(result, dst, [R, C], [0, 0])
++
++
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("n,mode,scalar", [(0, 0, False), (128, 0, False), (37, 0, False),
++                                          (117, 1, False), (117, 1, True), (128, 2, False)])
++def test_masked_local_load(dtype, n, mode, scalar):
++    if triton.runtime.driver.active.get_current_target().arch != 3:
++        pytest.skip("requires P800 KL3")
++    rows, cols = 64, 128
++    host = (torch.arange(rows * cols).reshape(rows, cols) % 17 + 1).to(dtype)
++    src = host.cuda()
++    guarded = torch.full((rows + 2, cols), -137.0, dtype=torch.float32, device="cuda")
++    tile = [rows, cols]
++    _masked_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
++                       TensorDescriptor.from_tensor(guarded[1:-1], tile), n, rows, cols,
++                       getattr(tl, str(dtype).split(".")[-1]), mode,
++                       isCloseVectorization=scalar, num_warps=4, num_stages=1)
++    r, c = torch.arange(rows)[:, None], torch.arange(cols)[None, :]
++    keep = c < n
++    if mode >= 1:
++        keep = keep & (c % 3 != 1)
++    if mode == 2:
++        keep = keep & (r % 2 == 0)
++    expected = torch.where(keep, host.float(), -7.0)
++    got = guarded.cpu()
++    assert torch.equal(got[1:-1], expected)
++    assert (got[[0, -1]] == -137.0).all()

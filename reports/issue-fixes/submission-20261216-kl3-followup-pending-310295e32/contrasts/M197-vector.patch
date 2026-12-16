@@ -1,0 +1,24 @@
+diff --git a/third_party/xpu/lib/Analysis/TileAnalysis.cpp b/third_party/xpu/lib/Analysis/TileAnalysis.cpp
+index e2d3e98c86cd925feaec2f1ff1f7a25529cb2ff0..4c3fba5d2c546d8b9dd3d802bf05b9cadc5fa1f9 100644
+--- a/third_party/xpu/lib/Analysis/TileAnalysis.cpp
++++ b/third_party/xpu/lib/Analysis/TileAnalysis.cpp
+@@ -298,9 +298,16 @@ Fit vectorFitsValue(Value value, FitQuery query, unsigned wantWidth) {
+   case FitQuery::WholeVectors:
+     // `wantWidth == 0` is unreachable today (it is 512 / elemWidth for an
+     // int-or-float element type), the guard only keeps the division defined.
+-    return (wantWidth != 0 && numElems != 0 && numElems % wantWidth == 0)
+-               ? Fit::Yes
+-               : Fit::No;
++    if (!wantWidth || !numElems || numElems % wantWidth)
++      return Fit::No;
++    // Vectorize packs the trailing dimension. Two short rows may fill
++    // one register in aggregate but cannot each supply a complete vector.
++    if (auto tensor = dyn_cast<RankedTensorType>(value.getType())) {
++      if (!tensor.getRank() || tensor.isDynamicDim(tensor.getRank() - 1) ||
++          tensor.getShape().back() % wantWidth)
++        return Fit::No;
++    }
++    return Fit::Yes;
+   case FitQuery::SingleElem:
+     return numElems == 1 ? Fit::Yes : Fit::No;
+   case FitQuery::AtLeastWidth:

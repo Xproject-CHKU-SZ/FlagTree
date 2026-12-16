@@ -1,0 +1,562 @@
+diff --git a/python/test/unit/runtime/test_xpu_signed_constant.py b/python/test/unit/runtime/test_xpu_signed_constant.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0701b4de11de26bf3070f392fbef8cea576c011a
+--- /dev/null
++++ b/python/test/unit/runtime/test_xpu_signed_constant.py
+@@ -0,0 +1,35 @@
++"""An XPU scalar -0.0 must survive both compile-time splats and warm JIT lookup."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++from triton import knobs
++from triton.runtime import driver
++
++
++@triton.jit
++def _signed_constant(dst, value: tl.constexpr, dtype: tl.constexpr):
++    i = tl.program_id(0) * 256 + tl.arange(0, 256)
++    tl.store(dst + i, tl.full((256,), value, dtype))
++
++
++@pytest.mark.parametrize("dtype,sdnn", [(torch.float32, False), (torch.float16, False), (torch.bfloat16, False),
++                                        (torch.int32, False), (torch.float32, True), (torch.float16, True)])
++@pytest.mark.parametrize("first", [0., -0.])
++def test_float_zero_sign(dtype, sdnn, first):
++    from triton.compiler.compiler import make_backend
++    active = driver.active
++    target = getattr(active, "get_current_target_inside", active.get_current_target)()
++    if make_backend(target).binary_ext != "xpubin":
++        pytest.skip("XPU scalar constant lowering")
++    _signed_constant.device_caches.clear()
++    proxy = _signed_constant[(2,)]
++    dt = getattr(tl, str(dtype).split(".")[-1])
++    for i, value in enumerate((first, -first, first, -first, 2, -7, 0)):
++        dst = torch.full((512,), -99, dtype=dtype, device="cuda")
++        with knobs.runtime.scope():
++            knobs.runtime.disable_launch_fast_path = i in (2, 3)
++            kernel = proxy(dst, value, dt, is_sdnn=sdnn)
++        assert repr(kernel.src.constants[(1,)]) == repr(value)
++        ref = torch.full((512,), value, dtype=dtype)
++        assert torch.equal(dst.cpu().view(torch.uint8), ref.view(torch.uint8))
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+index 5b219b493b1bbc1112b2f3d7a40bc824af18ff28..494255606e3c084156177cc3cee507fe35c805ee 100644
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -387,6 +387,15 @@ class XPUBackend(BaseBackend):
+         TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
+         TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
+ 
++        exp_window = opt.exp_range
++        if opt.arch == 3 and not metadata["is_tle"]:
++            xpu.preserve_kl3_words(mod)
++            if metadata["is_sdnn"]:
++                lo, hi = parse_floating_range_string(exp_window) or (None, None)
++                broad = lo is None or hi is None or hi - lo > 31 or not lo <= 0 <= hi
++                if xpu.normalize_kl3_exponentials(mod, broad):
++                    exp_window = "-1.75:1.5"
++
+         if opt.arch == 3 and metadata["is_sdnn"] and not metadata["is_tle"]:
+             xpu.round_kl3_sdnn_to_bf16(mod)
+ 
+@@ -510,8 +519,8 @@ class XPUBackend(BaseBackend):
+             xpu.passes.ttsdnnir.add_tritonsdnn_bufferize_pass(pm, opt.arch)
+             xpu.passes.ttsdnnir.add_tritonsdnn_mx_scale_layout_pass(pm)
+             xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
+-            if opt.exp_range != ":0":
+-                res = parse_floating_range_string(opt.exp_range)
++            if exp_window != ":0":
++                res = parse_floating_range_string(exp_window)
+                 xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
+             else:
+                 xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
+index e7d233864b37d05617c948f551a851ed8685cc58..ecb29cec146116a109b80a776799479f3dd4ba52 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
+@@ -8,6 +8,7 @@ add_triton_library(TritonXPUTransforms
+   SDNNRounding.cpp
+   InsertDeviceInit.cpp
+   Legalize.cpp
++  KL3Elementwise.cpp
+   KL3Storage.cpp
+   TLEDtypeConvert.cpp
+   TLELegalize.cpp
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Elementwise.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Elementwise.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8639f70e4eb5d05743991ecc097cec2d6b508424
+--- /dev/null
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Elementwise.cpp
+@@ -0,0 +1,280 @@
++// KL3 element-wise operations whose public storage semantics must survive
++// type conversion. Run on TTIR, before either vendor conversion pipeline.
++#include "mlir/Dialect/Arith/IR/Arith.h"
++#include "mlir/Dialect/Math/IR/Math.h"
++#include "mlir/IR/BuiltinOps.h"
++#include "triton/Dialect/Triton/IR/Dialect.h"
++#include "llvm/ADT/STLExtras.h"
++
++namespace mlir::triton {
++namespace {
++
++Value flip(OpBuilder &b, Location loc, Value input) {
++  auto type = cast<RankedTensorType>(input.getType());
++  unsigned width = type.getElementTypeBitWidth();
++  auto bits = type.clone(b.getIntegerType(width));
++  auto sign = arith::ConstantOp::create(
++      b, loc, DenseElementsAttr::get(bits, APInt::getSignMask(width)));
++  auto word = triton::BitcastOp::create(b, loc, bits, input);
++  auto value = arith::XOrIOp::create(b, loc, word, sign);
++  return triton::BitcastOp::create(b, loc, type, value);
++}
++
++bool negativeConstant(Value v, bool one) {
++  auto c = v.getDefiningOp<arith::ConstantOp>();
++  if (!c)
++    return false;
++  auto attribute = dyn_cast<DenseFPElementsAttr>(c.getValue());
++  if (!attribute || !attribute.isSplat())
++    return false;
++  auto number = attribute.getSplatValue<APFloat>();
++  return one ? number.isExactlyValue(-1.)
++             : number.isNegative() && number.isZero();
++}
++
++// The marker alone is insufficient after a commutative rewrite or CSE.
++Value timesNegativeOne(arith::MulFOp op) {
++  if (!op)
++    return {};
++  if (negativeConstant(op.getRhs(), true))
++    return op.getLhs();
++  if (negativeConstant(op.getLhs(), true))
++    return op.getRhs();
++  return {};
++}
++
++Value minusSource(Value value) {
++  auto *op = value.getDefiningOp();
++  if (!op || !op->hasAttr("flagtree.unary_minus"))
++    return {};
++  if (auto trunc = dyn_cast<arith::TruncFOp>(op)) {
++    auto mul = trunc.getIn().getDefiningOp<arith::MulFOp>();
++    auto promoted = timesNegativeOne(mul);
++    if (!promoted)
++      return {};
++    auto ext = promoted.getDefiningOp<arith::ExtFOp>();
++    if (ext && ext.getIn().getType() == value.getType())
++      return ext.getIn();
++    return {};
++  }
++  if (auto sub = dyn_cast<arith::SubFOp>(op))
++    return negativeConstant(sub.getLhs(), false) ? sub.getRhs() : Value();
++  if (auto mul = dyn_cast<arith::MulFOp>(op))
++    return timesNegativeOne(mul);
++  return {};
++}
++
++// BF16 registers widen in both KL3 pipelines. For raw load -> bitcast
++// and bitcast -> store chains use a 16-bit carrier throughout, including
++// all address users. Never retype an argument that also carries arithmetic.
++bool rawWords(FuncOp fn) {
++  if (!fn.isPublic() || !llvm::hasSingleElement(fn.getBody()))
++    return false;
++  SmallVector<Value> ptrs;
++  SmallVector<LoadOp> loads;
++  SmallVector<StoreOp> stores;
++  SmallVector<Operation *> erase;
++  for (auto arg : fn.getArguments()) {
++    auto p = dyn_cast<PointerType>(arg.getType());
++    if (p && p.getAddressSpace() == 1 && p.getPointeeType().isBF16())
++      ptrs.push_back(arg);
++  }
++  for (size_t i = 0; i < ptrs.size(); ++i) {
++    for (auto &use : ptrs[i].getUses()) {
++      Operation *op = use.getOwner();
++      if (use.getOperandNumber() != 0 || op->getBlock() != &fn.front())
++        return false;
++      if (isa<SplatOp, AddPtrOp, BroadcastOp, ExpandDimsOp>(op))
++        ptrs.push_back(op->getResult(0));
++      else if (auto load = dyn_cast<LoadOp>(op)) {
++        if (!isa<RankedTensorType>(load.getType()))
++          return false;
++        if (Value other = load.getOther()) {
++          auto c = other.getDefiningOp<arith::ConstantOp>();
++          if (!c || !isa<DenseFPElementsAttr>(c.getValue()) ||
++              !cast<DenseFPElementsAttr>(c.getValue()).isSplat())
++            return false;
++        }
++        loads.push_back(load);
++      } else if (auto store = dyn_cast<StoreOp>(op))
++        stores.push_back(store);
++      else
++        return false;
++    }
++  }
++  if (loads.empty() && stores.empty())
++    return false;
++  auto wordType = [](Type type) {
++    auto t = dyn_cast<RankedTensorType>(type);
++    return t && t.getElementType().isInteger(16);
++  };
++  for (auto store : stores) {
++    Value v = store.getValue();
++    if (auto bit = v.getDefiningOp<triton::BitcastOp>()) {
++      if (!wordType(bit.getSrc().getType()) || !bit->hasOneUse())
++        return false;
++      continue;
++    }
++    Value src = minusSource(v);
++    if (!src || !llvm::is_contained(loads, src.getDefiningOp<LoadOp>()))
++      return false;
++    while (v != src) {
++      auto *op = v.getDefiningOp();
++      if (!op || !op->hasOneUse())
++        return false;
++      erase.push_back(op);
++      if (auto mul = dyn_cast<arith::MulFOp>(op))
++        v = timesNegativeOne(mul);
++      else
++        v = op->getOperand(isa<arith::SubFOp>(op) ? 1 : 0);
++    }
++  }
++  for (auto load : loads)
++    for (auto *user : load->getUsers()) {
++      if (llvm::is_contained(erase, user))
++        continue;
++      auto bit = dyn_cast<triton::BitcastOp>(user);
++      if (!bit || !wordType(bit.getType()))
++        return false;
++    }
++  OpBuilder b(fn);
++  auto half = b.getF16Type();
++  auto raw = PointerType::get(half, 1);
++  for (Value v : ptrs) {
++    if (auto t = dyn_cast<RankedTensorType>(v.getType()))
++      v.setType(t.clone(raw));
++    else
++      v.setType(raw);
++  }
++  fn.setType(b.getFunctionType(llvm::to_vector(fn.front().getArgumentTypes()),
++                               fn.getFunctionType().getResults()));
++  for (auto store : stores) {
++    auto v = store.getValue();
++    if (auto bit = v.getDefiningOp<triton::BitcastOp>()) {
++      v.setType(cast<RankedTensorType>(v.getType()).clone(half));
++      continue;
++    }
++    // Save the operand before replacing the input carrier type.
++    store.getValueMutable().set(minusSource(v));
++  }
++  for (auto *op : erase)
++    op->erase();
++  for (auto load : loads) {
++    auto type = cast<RankedTensorType>(load.getType()).clone(half);
++    if (Value other = load.getOther()) {
++      b.setInsertionPoint(load);
++      auto c = cast<DenseFPElementsAttr>(
++          other.getDefiningOp<arith::ConstantOp>().getValue());
++      APFloat bits(APFloat::IEEEhalf(),
++                   c.getSplatValue<APFloat>().bitcastToAPInt());
++      auto payload = arith::ConstantOp::create(
++          b, load.getLoc(), DenseElementsAttr::get(type, bits));
++      load.getOtherMutable().assign(payload);
++    }
++    load.getResult().setType(type);
++  }
++  for (auto store : stores) {
++    if (!store.getValue().getDefiningOp<LoadOp>())
++      continue;
++    b.setInsertionPoint(store);
++    store.getValueMutable().set(flip(b, store.getLoc(), store.getValue()));
++  }
++  return true;
++}
++
++bool stored(Value v) {
++  if (v.use_empty())
++    return false;
++  for (auto *op : v.getUsers()) {
++    if (isa<StoreOp>(op))
++      continue;
++    if (!isa<arith::TruncFOp, arith::ExtFOp>(op) || !stored(op->getResult(0)))
++      return false;
++  }
++  return true;
++}
++} // namespace
++
++// Imported TTIR may use arith.bitcast instead of tt.bitcast around IEEE
++// arithmetic. Canonicalize tensors before recognizing raw BF16 word paths.
++// A later rewrite would allow promotion of the BF16 argument to FP32.
++static void canonicalizeTensorBitcasts(ModuleOp mod) {
++  SmallVector<arith::BitcastOp> casts;
++  mod.walk([&](arith::BitcastOp op) {
++    auto src = dyn_cast<RankedTensorType>(op.getIn().getType());
++    auto dst = dyn_cast<RankedTensorType>(op.getType());
++    if (src && dst && src.getShape() == dst.getShape() &&
++        src.getEncoding() == dst.getEncoding() &&
++        src.getElementType().isIntOrFloat() &&
++        dst.getElementType().isIntOrFloat() &&
++        src.getElementTypeBitWidth() == dst.getElementTypeBitWidth())
++      casts.push_back(op);
++  });
++  for (auto op : casts) {
++    OpBuilder b(op);
++    auto cast =
++        triton::BitcastOp::create(b, op.getLoc(), op.getType(), op.getIn());
++    cast->setAttrs(op->getAttrDictionary());
++    op.getResult().replaceAllUsesWith(cast.getResult());
++    op.erase();
++  }
++}
++
++void preserveKL3Words(ModuleOp mod) {
++  canonicalizeTensorBitcasts(mod);
++  for (auto fn : mod.getOps<FuncOp>())
++    rawWords(fn);
++  mod.walk([&](StoreOp store) {
++    auto v = store.getValue();
++    auto t = dyn_cast<RankedTensorType>(v.getType());
++    if (!t || (!t.getElementType().isF32() && !t.getElementType().isF16()))
++      return;
++    if (Value src = minusSource(v)) {
++      OpBuilder b(store);
++      store.getValueMutable().set(flip(b, store.getLoc(), src));
++    }
++  });
++  mod.walk([](Operation *op) { op->removeAttr("flagtree.unary_minus"); });
++}
++
++// The vendor window option applies to natural exp only. Converting the
++// argument before exponentiation lets exp2 share that same window. For an
++// unrestricted stored exponential evaluate a smaller argument and square
++// back; the 1024-knot table cannot directly span FP32 with sufficient accuracy.
++bool normalizeKL3Exponentials(ModuleOp mod, bool broad) {
++  SmallVector<Operation *> exps;
++  bool allStores = true;
++  mod.walk([&](Operation *op) {
++    if (!isa<math::Exp2Op, math::ExpOp>(op))
++      return;
++    auto t = dyn_cast<RankedTensorType>(op->getResult(0).getType());
++    if (!t || !t.getElementType().isF32() || !stored(op->getResult(0)))
++      allStores = false;
++    else
++      exps.push_back(op);
++  });
++  if (exps.empty() || (broad && !allStores))
++    return false;
++  bool normalize = broad && allStores;
++  for (auto *op : exps) {
++    if (!normalize && !isa<math::Exp2Op>(op))
++      continue;
++    OpBuilder b(op);
++    Location loc = op->getLoc();
++    auto type = cast<RankedTensorType>(op->getResult(0).getType());
++    float scale = isa<math::Exp2Op>(op) ? 0.6931471805599453f : 1.f;
++    if (normalize)
++      scale /= 64.f;
++    auto factor = arith::ConstantOp::create(
++        b, loc, DenseElementsAttr::get(type, b.getF32FloatAttr(scale)));
++    Value input = arith::MulFOp::create(b, loc, op->getOperand(0), factor);
++    Value y = math::ExpOp::create(b, loc, input);
++    if (normalize)
++      for (unsigned i = 0; i < 6; ++i)
++        y = arith::MulFOp::create(b, loc, y, y);
++    op->getResult(0).replaceAllUsesWith(y);
++    op->erase();
++  }
++  return normalize;
++}
++} // namespace mlir::triton
+diff --git a/third_party/xpu/python/test/unit/backends/test_xpu_tensor_bitcast.py b/third_party/xpu/python/test/unit/backends/test_xpu_tensor_bitcast.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a801a609455e7b1f97ae475fe879502f217f961
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_xpu_tensor_bitcast.py
+@@ -0,0 +1,43 @@
++"""Tensor arith.bitcast in imported TTIR has the same semantics as tt.bitcast."""
++import pytest
++import triton
++from triton._C import libtriton
++from triton.backends.compiler import GPUTarget
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu"), reason="XPU build required")
++
++
++def _input(dtype, bits, n, op):
++    arrow = "to" if op == "arith.bitcast" else "->"
++    sign = -(1 << (bits - 1))
++    return f"""module {{
++  tt.func public @flip(%x: !tt.ptr<{dtype}>, %y: !tt.ptr<{dtype}>) {{
++    %r = tt.make_range {{end = {n} : i32, start = 0 : i32}} : tensor<{n}xi32>
++    %a = tt.splat %x : !tt.ptr<{dtype}> -> tensor<{n}x!tt.ptr<{dtype}>>
++    %b = tt.splat %y : !tt.ptr<{dtype}> -> tensor<{n}x!tt.ptr<{dtype}>>
++    %p = tt.addptr %a, %r : tensor<{n}x!tt.ptr<{dtype}>>, tensor<{n}xi32>
++    %q = tt.addptr %b, %r : tensor<{n}x!tt.ptr<{dtype}>>, tensor<{n}xi32>
++    %v = tt.load %p : tensor<{n}x!tt.ptr<{dtype}>>
++    %s = arith.constant dense<{sign}> : tensor<{n}xi{bits}>
++    %w = {op} %v : tensor<{n}x{dtype}> {arrow} tensor<{n}xi{bits}>
++    %k = arith.xori %s, %w : tensor<{n}xi{bits}>
++    %out = {op} %k : tensor<{n}xi{bits}> {arrow} tensor<{n}x{dtype}>
++    tt.store %q, %out : tensor<{n}x!tt.ptr<{dtype}>>
++    tt.return
++  }}
++}}
++"""
++
++
++@pytest.mark.parametrize("dtype,bits", [("f32", 32), ("f16", 16), ("bf16", 16)])
++@pytest.mark.parametrize("n", [128, 1024])
++def test_tensor_bitcast(tmp_path, dtype, bits, n):
++    binaries = []
++    for op in ("arith.bitcast", "tt.bitcast"):
++        path = tmp_path / "flip.ttir"
++        path.write_text(_input(dtype, bits, n, op))
++        k = triton.compile(str(path), target=GPUTarget("cuda", 3, 1),
++                           options={"is_sdnn": False, "num_warps": 8, "num_stages": 1})
++        assert not k.metadata.is_sdnn and k.asm["xpubin"]
++        binaries.append(bytes(k.asm["xpubin"]))
++    assert binaries[0] == binaries[1]
+diff --git a/third_party/xpu/python/test/unit/language/test_kl3_elementwise_words.py b/third_party/xpu/python/test/unit/language/test_kl3_elementwise_words.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3dc573e2c09c30ebb0fef8c3167743c1d68fa813
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_kl3_elementwise_words.py
+@@ -0,0 +1,74 @@
++"""KL3 public unary minus is an exact bit operation, including masked tails."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def sign_word_kernel(x, y, n, B: tl.constexpr, WIDTH: tl.constexpr):
++    i = tl.program_id(0) * B + tl.arange(0, B)
++    a = tl.load(x + i, i < n, 0.)
++    if WIDTH == 16:
++        b = (a.to(tl.int16, bitcast=True) ^ (-32768)).to(tl.int16).to(a.dtype, bitcast=True)
++    elif WIDTH == 32:
++        b = (a.to(tl.int32, bitcast=True) ^ (-2147483648)).to(a.dtype, bitcast=True)
++    else:
++        b = -a
++    tl.store(y + i, b, i < n)
++
++
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
++@pytest.mark.parametrize("sdnn", [False, True])
++@pytest.mark.parametrize("block,tail,explicit", [(256, 13, False), (8192, 13, False), (1024, 0, True),
++                                                 (1024, 0, False)])
++def test_sign_word_exact(dtype, sdnn, block, tail, explicit):
++    if triton.runtime.driver.active.get_current_target().arch != 3:
++        pytest.skip("requires KL3")
++    if dtype == torch.float32:
++        high = torch.arange(65536, dtype=torch.int64)[:, None] << 16
++        words = (high | torch.tensor([0, 1, 0x7fff, 0x8000, 0x8001, 0xffff])).int().flatten()
++        width = 32
++    else:
++        words = torch.arange(65536, dtype=torch.int32).short()
++        width = 16
++    x = words.view(dtype).cuda()
++    y = torch.full_like(x, -992.)
++    n = words.numel() - tail
++    result = sign_word_kernel[(triton.cdiv(n, block), )](x, y, n, block, width if explicit else 0, is_sdnn=sdnn,
++                                                         num_warps=8, num_stages=1)
++    assert bool(result.metadata.is_sdnn) == sdnn
++    got = y.cpu()
++    assert torch.equal(x.cpu().view(words.dtype), words)
++    assert torch.equal(got[:n].view(words.dtype), words[:n] ^ (-(1 << (width - 1))))
++    assert (got[n:] == -992.).all()
++
++
++@triton.jit
++def stored_power_kernel(x, y, BASE2: tl.constexpr):
++    i = tl.program_id(0) * 256 + tl.arange(0, 256)
++    a = tl.load(x + i).to(tl.float32)
++    if BASE2:
++        b = tl.math.exp2(a)
++    else:
++        b = tl.exp(a)
++    tl.store(y + i, b)
++
++
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
++@pytest.mark.parametrize("window", [":0", "-10:5", "-80:80"])
++@pytest.mark.parametrize("base2", [False, True])
++def test_sdnn_stored_power_window(dtype, window, base2):
++    if triton.runtime.driver.active.get_current_target().arch != 3:
++        pytest.skip("requires KL3")
++    lo, hi = (-80., 80.) if window == "-80:80" else (-10., 5.)
++    raw = torch.linspace(lo, hi, 3072).to(dtype)
++    raw[:4] = torch.tensor([-1., 0., 1., 5.], dtype=dtype)
++    x = raw.cuda()
++    y = torch.full_like(x, -992., dtype=torch.float32)
++    compiled = stored_power_kernel[(12, )](x, y, base2, is_sdnn=True, num_stages=1, num_warps=8, exp_range=window)
++    assert compiled.metadata.is_sdnn
++    fn = torch.exp2 if base2 else torch.exp
++    assert torch.equal(x.cpu(), raw)
++    torch.testing.assert_close(y.cpu(), fn(x.float()).cpu(), atol=3e-4, rtol=3e-4)
++    torch.testing.assert_close(y.cpu().double(), fn(raw.double()), atol=3e-4, rtol=3e-4)
+diff --git a/third_party/xpu/python/triton/language/semantic.py b/third_party/xpu/python/triton/language/semantic.py
+index 9b21e243807d13e0326584bc2d95413717ffcf83..97ef166ab2a79cd54d32e1168ac379eed00df0f9 100644
+--- a/third_party/xpu/python/triton/language/semantic.py
++++ b/third_party/xpu/python/triton/language/semantic.py
+@@ -1,4 +1,5 @@
+ from __future__ import annotations  # remove after python 3.11
++import math
+ import os
+ import warnings
+ 
+@@ -484,6 +485,20 @@ class TritonSemantic(Generic[TensorTy]):
+         input_sca_ty = input.type.scalar
+         if input_sca_ty.is_ptr():
+             raise ValueError("wrong type argument to unary minus (" + input_sca_ty.__repr__() + ")")
++        if getattr(self.builder.options, "arch", None) == 3 and input_sca_ty.name in ("fp16", "bf16", "fp32"):
++            # Cluster subtraction from -0 preserves both signs of zero. The
++            # SDNN subtract unit normalizes zero, so use a signed multiply.
++            opts = self.builder.options
++            if opts.is_sdnn or getattr(opts, "resource_kind", None) == "sdnn":
++                work_ty = tl.float32 if input_sca_ty == tl.bfloat16 else input_sca_ty
++                negated = self.mul(self.cast(input, work_ty), self.scalar_constant(-1., work_ty), True)
++                result = self.cast(negated, input_sca_ty)
++            else:
++                result = self.sub(self.scalar_constant(-0., input_sca_ty), input, True)
++            # A visible negation is a bit operation. Keep the distinction
++            # from user-authored multiply and subtraction through TTIR.
++            result.handle.set_attr("flagtree.unary_minus", self.builder.get_unit_attr())
++            return result
+         _0 = self.tensor(self.builder.get_null_value(input_sca_ty.to_ir(self.builder)), input_sca_ty)
+         return self.sub(_0, input, True)
+ 
+@@ -610,7 +625,11 @@ class TritonSemantic(Generic[TensorTy]):
+         # scalar
+         if dtype is None:
+             raise ValueError("dtype must be specified when value is not a tensor")
+-        if value == 0:
++        # The generic null builder emits +0. Preserve the sign of an explicit
++        # floating-point -0 where a typed constant builder exists.
++        negative_zero = (isinstance(value, float) and value == 0 and math.copysign(1., value) < 0
++                         and dtype.name in ("fp16", "bf16", "fp32", "fp64"))
++        if value == 0 and not negative_zero:
+             value = self.builder.get_null_value(dtype.to_ir(self.builder))
+         else:
+             get_value_fn = getattr(self.builder, f"get_{dtype.name}")
+diff --git a/third_party/xpu/triton_xpu.cc b/third_party/xpu/triton_xpu.cc
+index 844ed84d70b6a1e24aa6ccdbc625d82150eed868..00d12d028c7478117095500a8ce4020d44f49457 100644
+--- a/third_party/xpu/triton_xpu.cc
++++ b/third_party/xpu/triton_xpu.cc
+@@ -518,7 +518,14 @@ bool markKL3Descriptors(ModuleOp);
+ bool prepareKL3Storage(ModuleOp, bool);
+ } // namespace mlir::triton
+ 
++namespace mlir::triton {
++void preserveKL3Words(ModuleOp);
++bool normalizeKL3Exponentials(ModuleOp, bool);
++} // namespace mlir::triton
++
+ void init_triton_xpu(py::module &&m) {
++  m.def("preserve_kl3_words", &mlir::triton::preserveKL3Words);
++  m.def("normalize_kl3_exponentials", &mlir::triton::normalizeKL3Exponentials);
+   m.def("mark_kl3_descriptors", &mlir::triton::markKL3Descriptors);
+   m.def("prepare_kl3_storage", &mlir::triton::prepareKL3Storage);
+   m.doc() = "Python bindings to the XPU Triton backend";

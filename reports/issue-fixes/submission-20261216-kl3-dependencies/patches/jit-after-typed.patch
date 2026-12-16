@@ -1,0 +1,1126 @@
+diff --git a/python/test/unit/runtime/test_xpu_callable_grid_cache.py b/python/test/unit/runtime/test_xpu_callable_grid_cache.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..22bf3f4df14e480960005d05d032dceab720a377
+--- /dev/null
++++ b/python/test/unit/runtime/test_xpu_callable_grid_cache.py
+@@ -0,0 +1,109 @@
++"""XPU grid values must participate in caching without retaining callbacks."""
++import gc
++import weakref
++
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@pytest.fixture(autouse=True)
++def require_xpu():
++    from triton.compiler.compiler import make_backend
++    from triton.runtime import driver
++    get_target = getattr(driver.active, "get_current_target_inside", driver.active.get_current_target)
++    target = get_target()
++    if make_backend(target).binary_ext != "xpubin":
++        pytest.skip("XPU grid is a compilation option")
++    torch.set_num_threads(1)
++
++
++def tensors(n=128):
++    host = torch.arange(n, dtype=torch.float32).pin_memory()
++    x = host.cuda(non_blocking=True)
++    y = torch.empty_like(x)
++    torch.cuda.synchronize()
++    return host, x, y
++
++
++def check(y, expected):
++    torch.cuda.synchronize()
++    torch.testing.assert_close(y.cpu(), expected, rtol=0, atol=0)
++
++
++def copy_kernel():
++    @triton.jit
++    def kernel(x, y, n, BLOCK: tl.constexpr = 32):
++        i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++        value = tl.load(x + i, i < n, other=0)
++        tl.store(y + i, value + 1, i < n)
++    return kernel
++
++
++def kernels(kernel):
++    return kernel.device_caches[torch.cuda.current_device()][0]
++
++
++@pytest.mark.parametrize("as_list", [False, True])
++def test_fresh_callbacks_reuse_kernel_and_are_not_retained(as_list):
++    expected, x, y = tensors()
++    kernel = copy_kernel()
++    refs = []
++    for _ in range(5):
++        grid = lambda meta: [triton.cdiv(meta["n"], meta["BLOCK"])] if as_list else (
++            triton.cdiv(meta["n"], meta["BLOCK"]),)
++        refs.append(weakref.ref(grid))
++        kernel[grid](x, y, n=x.numel())
++        check(y, expected + 1)
++    del grid
++    gc.collect()
++    assert len(kernels(kernel)) == 1
++    assert not kernel._bound_launchers
++    assert all(ref() is None for ref in refs)
++    assert all("<function" not in key for key in kernels(kernel))
++
++
++def test_changed_callable_result_invalidates_compilation_grid():
++    expected, x, y = tensors()
++    kernel = copy_kernel()
++    shape = {"blocks": 4}
++    grid = lambda meta: (shape["blocks"],)
++    for blocks in (4, 5, 4):
++        shape["blocks"] = blocks
++        y.fill_(-1)
++        compiled = kernel[grid](x, y, x.numel())
++        check(y, expected + 1)
++        assert tuple(compiled.metadata.grid) == (blocks,)
++    assert len(kernels(kernel)) == 2
++
++
++def test_static_and_callable_grid_share_cached_compilation():
++    expected, x, y = tensors()
++    kernel = copy_kernel()
++    kernel[(4,)](x, y, x.numel())
++    kernel[lambda meta: (triton.cdiv(meta["n"], meta["BLOCK"]),)](x, y, x.numel())
++    check(y, expected + 1)
++    assert len(kernels(kernel)) == 1
++
++
++def test_warmup_binds_grid_defaults_without_launching():
++    expected, x, y = tensors()
++    kernel = copy_kernel()
++    y.fill_(-1)
++    kernel.warmup(x, y, n=x.numel(), grid=lambda meta: (triton.cdiv(meta["n"], meta["BLOCK"]),))
++    check(y, torch.full_like(expected, -1))
++    kernel[(4,)](x, y, x.numel())
++    check(y, expected + 1)
++    assert len(kernels(kernel)) == 1
++
++
++def test_autotune_grid_uses_each_config_and_reuses_winner():
++    expected, x, y = tensors(320)
++    kernel = copy_kernel()
++    tuned = triton.autotune(configs=[triton.Config({"BLOCK": 32}), triton.Config({"BLOCK": 64})],
++                            key=["n"])(kernel)
++    for _ in range(3):
++        tuned[lambda meta: (triton.cdiv(meta["n"], meta["BLOCK"]),)](x, y, x.numel())
++        check(y, expected + 1)
++    assert len(kernels(kernel)) == 2
+diff --git a/python/test/unit/runtime/test_xpu_jit_launch.py b/python/test/unit/runtime/test_xpu_jit_launch.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..447fa8e63cf7ec9e16bd32efbd44a7b46fe78273
+--- /dev/null
++++ b/python/test/unit/runtime/test_xpu_jit_launch.py
+@@ -0,0 +1,594 @@
++"""Regression coverage for XPU JIT launch dispatch. Run with the XPU backend and an idle device."""
++import gc
++import weakref
++import json
++from types import SimpleNamespace
++from concurrent.futures import ThreadPoolExecutor
++import pytest
++import torch
++import triton
++import triton.language as tl
++from triton import knobs
++from triton.runtime import driver
++
++
++@pytest.fixture(autouse=True)
++def require_xpu():
++    from triton.compiler.compiler import make_backend
++    active = driver.active
++    target = getattr(active, "get_current_target_inside", active.get_current_target)()
++    if make_backend(target).binary_ext != "xpubin":
++        pytest.skip("XPU launch ABI")
++    torch.set_num_threads(1)
++
++
++def _metadata(grid, metadata, args):
++    return {"grid": grid, "scale": args["scale"], "out_ptr": args["dst"].data_ptr()}
++
++
++@triton.jit(launch_metadata=_metadata)
++def _affine(src, BLOCK: tl.constexpr, dst, n, scale=2., SHIFT: tl.constexpr = 1):
++    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    x = tl.load(src + i, i < n, 0.)
++    tl.store(dst + i, x * scale + SHIFT, i < n)
++
++
++@triton.jit
++def _copy(x, y, BLOCK: tl.constexpr = 256):
++    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    tl.store(y + i, tl.load(x + i))
++
++
++def _tensors(dtype=torch.float32, offset=0):
++    ref = torch.arange(-256, 256, dtype=torch.float32).to(dtype)
++    storage = torch.full((544,), -777., device="cuda", dtype=dtype)
++    x = torch.cat((torch.zeros(offset, dtype=dtype), ref)).cuda()[offset:]
++    return ref, x, storage[offset:offset + 512], storage
++
++
++def _check(x, expected):
++    torch.cuda.synchronize()
++    torch.testing.assert_close(x.cpu(), expected, atol=0, rtol=0)
++
++
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16, torch.int32])
++@pytest.mark.parametrize("offset", [0, 1, 3, 16])
++def test_live_tensor_and_alignment(dtype, offset):
++    ref, x, dst, storage = _tensors(dtype, offset)
++    fn = _copy[(2,)]
++    first = fn(x, dst, num_warps=8, num_stages=1, is_sdnn=False)
++    _check(dst, ref)
++    before = torch.full_like(storage.cpu(), -777.)
++    before[offset:offset + 512] = ref
++    _check(storage, before)
++    x2 = torch.cat((torch.zeros(offset, dtype=dtype), ref.flip(0))).cuda()[offset:]
++    assert x.data_ptr() != x2.data_ptr()
++    second = fn(x=x2, y=dst, BLOCK=256, num_warps=8, num_stages=1, is_sdnn=False)
++    assert first is second
++    _check(dst, ref.flip(0))
++    weak = weakref.ref(x2)
++    del x2
++    gc.collect()
++    assert weak() is None
++
++
++@pytest.mark.parametrize("route", ["tuple", "list", "lambda", "run", "named", "mixed", "retained", "off"])
++@pytest.mark.parametrize("scale", [2., -3.])
++def test_launch_argument_binding(route, scale):
++    ref, x, dst, storage = _tensors()
++    n = 509
++    meta = dict(num_warps=8, is_sdnn=False, num_stages=1)
++    launcher = _affine[(2,)]
++    k = launcher(x, 256, dst, n, **meta)
++    dst.fill_(-777.)
++    if route == "run":
++        result = _affine.run(x, 256, dst, n, scale, grid=(2,), warmup=False, **meta)
++    elif route == "named":
++        result = launcher(dst=dst, scale=scale, n=n, BLOCK=256, src=x, SHIFT=1, **meta)
++    elif route == "mixed":
++        result = launcher(x, 256, dst, n=n, scale=scale, is_sdnn=False, num_stages=1, num_warps=8)
++    elif route == "off":
++        with knobs.runtime.scope():
++            knobs.runtime.disable_launch_fast_path = True
++            result = launcher(x, 256, dst, n, scale, **meta)
++    elif route == "retained":
++        result = launcher(x, 256, dst, n, scale, **meta)
++    else:
++        grid = {"tuple": (2,), "list": [2], "lambda": lambda a: (triton.cdiv(a["n"], a["BLOCK"]),)}[route]
++        result = _affine[grid](x, 256, dst, n, scale, **meta)
++    assert result is not None
++    if route not in ("list", "lambda", "mixed"):
++        assert result is k
++    expected = torch.full_like(storage.cpu(), -777.)
++    expected[:n] = ref[:n] * scale + 1
++    _check(storage, expected)
++
++
++@pytest.mark.parametrize("hooks", ["enter", "exit", "both", "custom", "exception"])
++def test_hooks_after_warmup(hooks, monkeypatch):
++    ref, x, dst, _ = _tensors()
++    launch = _affine[(2,)]
++    k = launch(x, 256, dst, 512)
++    calls = []
++
++    def enter(data):
++        calls.append(("enter", data.get()))
++        if hooks == "exception":
++            raise ValueError("stop before launch")
++
++    def leave(data):
++        calls.append(("exit", data.get()))
++
++    rt = knobs.runtime
++    with monkeypatch.context() as patch:
++        patch.setattr(rt, "launch_enter_hook", knobs.HookChain())
++        patch.setattr(rt, "launch_exit_hook", knobs.HookChain(reversed=True))
++        if hooks == "custom":
++            patch.setattr(rt, "launch_enter_hook", enter)
++        elif hooks in ("enter", "both", "exception"):
++            rt.launch_enter_hook.add(enter)
++        if hooks in ("exit", "both"):
++            rt.launch_exit_hook.add(leave)
++        dst.fill_(-777.)
++        if hooks == "exception":
++            with pytest.raises(ValueError, match="stop before launch"):
++                launch(x, 256, dst, 512, -2.)
++            _check(dst, torch.full_like(ref, -777.))
++        else:
++            assert launch(x, 256, dst, 512, -2.) is k
++            _check(dst, ref * -2. + 1)
++        assert [tag for tag, _ in calls] == (["enter", "exit"] if hooks == "both" else
++                                              ["exit"] if hooks == "exit" else ["enter"])
++        for _, payload in calls:
++            assert tuple(payload["grid"]) == (2,) and payload["scale"] == -2.
++            assert payload["out_ptr"] == dst.data_ptr()
++    assert launch(x, 256, dst, 512) is k
++    _check(dst, ref * 2. + 1)
++
++
++def test_late_pre_hook(monkeypatch):
++    ref, x, y, _ = _tensors()
++    proxy = _copy[(2,)]
++    old = proxy(x, y)
++    hits = []
++
++    def pre(*args, **kwargs):
++        hits.append((args, kwargs))
++        raise RuntimeError("pre-hook fired")
++
++    monkeypatch.setattr(_copy, "pre_run_hooks", [pre])
++    with pytest.raises(RuntimeError, match="pre-hook fired"):
++        proxy(x, y)
++    assert len(hits) == 1
++    monkeypatch.setattr(_copy, "pre_run_hooks", [])
++    assert old is proxy(x, y)
++    _check(y, ref)
++
++
++@triton.constexpr_function
++def _constant_tag(value):
++    if type(value) is bool:
++        return 11
++    if type(value) is int:
++        return 22
++    if type(value) is tuple:
++        return 33 if type(value[0]) is int else 44
++    return 55 if str(value).startswith("-") else 66
++
++
++@triton.jit
++def _tagged_fill(dst, value: tl.constexpr):
++    tag: tl.constexpr = _constant_tag(value)
++    i = tl.arange(0, 256)
++    tl.store(dst + i, tl.full((256,), tag, tl.float32))
++
++
++@pytest.mark.parametrize("a,b", [(1., 1), (True, 1), (1, True), (1, 1.), (0., -0.), (-0., 0.),
++                                 ((1,), (1.,))])
++def test_constexpr_types_and_signed_zero(a, b):
++    _tagged_fill.device_caches.clear()
++    y = torch.empty((256,), device="cuda", dtype=torch.float32)
++    proxy = _tagged_fill[(1,)]
++    first = proxy(y, a, is_sdnn=False)
++    _check(y, torch.full((256,), float(_constant_tag(a))))
++    second = proxy(y, b, is_sdnn=False)
++    _check(y, torch.full((256,), float(_constant_tag(b))))
++    assert first.hash != second.hash
++    assert proxy(y, a, is_sdnn=False) is first
++    _check(y, torch.full((256,), float(_constant_tag(a))))
++
++
++@pytest.mark.parametrize("clear", ["all", "kernel"])
++def test_eviction_of_warm_entry(clear):
++    ref, x, y, _ = _tensors()
++    proxy = _copy[(2,)]
++    old = proxy(x, y)
++    if clear == "all":
++        _copy.device_caches.clear()
++    else:
++        _copy.device_caches[driver.active.get_current_device()][0].clear()
++    new = proxy(x, y)
++    assert new is not old
++    assert new is proxy(x, y)
++    _check(y, ref)
++
++
++@pytest.mark.parametrize("bad", ["option", "duplicate", "missing", "stream", "warmup", "grid"])
++def test_invalid_hot_calls_still_raise(bad):
++    ref, x, y, _ = _tensors()
++    proxy = _copy[(2,)]
++    proxy(x, y)
++    _check(y, ref)
++    options = {"option": {"nonexistent_flag": 1}, "duplicate": {"x": x}, "missing": {}, "stream": {"stream": 0},
++               "warmup": {"warmup": True}, "grid": {"grid": (1,)}}[bad]
++    with pytest.raises({"option": KeyError, "stream": AssertionError}.get(bad, TypeError)):
++        proxy(*((x,) if bad == "missing" else (x, y)), **options)
++
++
++def test_options_and_constexpr_do_not_alias():
++    ref, x, y, _ = _tensors()
++    launch = _affine[(2,)]
++    first = launch(x, 256, y, 512, SHIFT=1, num_stages=1)
++    _check(y, ref * 2. + 1)
++    second = launch(x, 256, y, 512, SHIFT=-7, num_stages=1)
++    _check(y, ref * 2. - 7)
++    other = launch(x, 256, y, 512, SHIFT=1, num_stages=2)
++    assert first is not second and other is not first
++    assert first is launch(x, 256, y, 512, SHIFT=1, num_stages=1)
++    _check(y, ref * 2. + 1)
++
++
++def test_aliased_views_and_fresh_buffer():
++    ref, x, _, _ = _tensors()
++    k = _affine[(2,)](x, 256, x, 512)
++    _check(x, ref * 2. + 1)
++    y = torch.empty_like(x)
++    assert _affine[(2,)](x, 256, y, 512, -1.) is k
++    _check(y, -ref * 2.)
++
++
++def test_switch_stream_without_rebinding():
++    ref, x, y, _ = _tensors()
++    proxy = _copy[(2,)]
++    k = proxy(x, y)
++    torch.cuda.synchronize()
++    streams = [torch.cuda.Stream(), torch.cuda.Stream()]
++    seen = []
++    for stream in streams + streams[:1]:
++        with torch.cuda.stream(stream):
++            y.fill_(-777.)
++            assert proxy(x, y) is k
++            seen.append(driver.active.get_current_stream(driver.active.get_current_device()))
++            assert seen[-1] == stream.cuda_stream
++            stream.synchronize()
++            _check(y, ref)
++    assert seen[0] == seen[2] and seen[0] != seen[1]
++
++
++def test_class_run_override_after_binding(monkeypatch):
++    ref, x, y, _ = _tensors()
++    proxy = _copy[(2,)]
++    proxy(x, y)
++    original = type(_copy).run
++    seen = []
++
++    def run(self, *args, **kwargs):
++        seen.append(kwargs["grid"])
++        return original(self, *args, **kwargs)
++
++    monkeypatch.setattr(type(_copy), "run", run)
++    proxy(x, y, BLOCK=256)
++    assert seen == [(2,)]
++    _check(y, ref)
++
++
++@pytest.mark.parametrize("flag", ["debug", "instrumentation_mode"])
++def test_option_refresh_on_hot_proxy(flag, monkeypatch):
++    _, x, y, _ = _tensors()
++    launch = _copy[(2,)]
++    original = launch(x, y)
++    observed = []
++
++    def stop(**kwargs):
++        observed.append(kwargs["key"])
++        return True
++
++    with monkeypatch.context() as patch:
++        patch.setattr(knobs.runtime, "jit_cache_hook", stop)
++        if flag == "debug":
++            patch.setattr(knobs.runtime, "debug", True)
++        else:
++            patch.setattr(knobs.compilation, "instrumentation_mode", "u33-trace")
++        assert launch(x, y) is None
++        assert launch(x, y) is None
++        assert len(observed) == 2
++    assert launch(x, y) is original
++
++
++def test_warmup_does_not_launch_and_post_warm_hooks(monkeypatch):
++    ref, x, y, _ = _tensors()
++    called = []
++    h = knobs.HookChain()
++    h.add(lambda meta: called.append(meta.get()["name"]))
++    monkeypatch.setattr(knobs.runtime, "launch_enter_hook", h)
++    k = _copy.warmup(x, y, BLOCK=256, grid=(2,))
++    _check(y, torch.full_like(ref, -777.))
++    assert not called
++    assert _copy[(2,)](x, y) is k
++    assert len(called) == 1
++    _check(y, ref)
++
++
++def test_compiled_handle_hooks_and_explicit_stream(monkeypatch):
++    ref, x, y, _ = _tensors()
++    k = _copy[(2,)](x, y, 256)
++    fn = k[(2, 1, 1)]
++    seen = []
++    chain = knobs.HookChain(reversed=True)
++    chain.add(lambda m: seen.append(m.get()["stream"]))
++    with monkeypatch.context() as patch:
++        patch.setattr(knobs.runtime, "launch_exit_hook", chain)
++        stream = driver.active.get_current_stream(driver.active.get_current_device())
++        y.fill_(-777.)
++        fn(x, y, stream=stream)
++        assert seen == [stream]
++        _check(y, ref)
++    fn(x, y)
++    assert seen == [stream]
++
++
++def test_reentrant_launch_hook(monkeypatch):
++    ref, x, y, _ = _tensors()
++    other = torch.empty_like(y)
++    launch = _affine[(2,)]
++    launch(x, 256, y, 512, 3.)
++    calls = []
++
++    def enter(data):
++        calls.append(data.get()["scale"])
++        if len(calls) == 1:
++            launch(x, 256, other, 512, -4.)
++
++    chain = knobs.HookChain()
++    chain.add(enter)
++    monkeypatch.setattr(knobs.runtime, "launch_enter_hook", chain)
++    launch(x, 256, y, 512, 3.)
++    assert calls == [3., -4.]
++    _check(other, ref * -4. + 1)
++    _check(y, ref * 3. + 1)
++
++
++def test_shared_warm_grid_threads():
++    ref, x, y, _ = _tensors()
++    proxy = _affine[(2,)]
++    k = proxy(x, 256, y, 512, 2.)
++    batch = [torch.empty_like(y) for _ in range(12)]
++    torch.cuda.synchronize()
++
++    def task(i):
++        for _ in range(4):
++            assert proxy(x, 256, batch[i], 512, float(i + 1)) is k
++
++    with ThreadPoolExecutor(max_workers=3) as pool:
++        list(pool.map(task, range(len(batch))))
++    for i, dst in enumerate(batch):
++        _check(dst, ref * (i + 1) + 1)
++
++
++def _stub_source(sig):
++    fn = SimpleNamespace(arg_names=list(sig), constexprs=[i for i, t in enumerate(sig.values()) if t == "constexpr"])
++    return SimpleNamespace(fn=fn, signature=sig)
++
++
++@pytest.mark.parametrize("args", [(), ("constexpr",), ("*fp32",), ("constexpr", "*fp32", "constexpr"),
++                                  ("*fp32", "i32", "constexpr", "*fp16"), ("i64", "i32", "fp32", "u1")])
++def test_bound_abi_selects_runtime_slots(monkeypatch, args):
++    from triton.backends.xpu import driver as backend
++    calls = []
++    monkeypatch.setattr(backend, "make_launcher", lambda *a: None)
++    mod = SimpleNamespace(launch=lambda *a: calls.append(a))
++    monkeypatch.setattr(backend, "compile_module_from_src", lambda *a: mod)
++    sig = {f"v{i}": t for i, t in enumerate(args)}
++    values = {key: object() for key in reversed(sig)}
++    op = backend.XPULauncher(_stub_source(sig), SimpleNamespace(xpu_arch=3, is_sdnn=False))
++    prefix = (4, 1, 1, 213, 456, (1, 1, 1, 1, 1, 1))
++    op.launch_bound(*prefix, values)
++    assert calls == [prefix + (None, None, None) + tuple(values[k] for k in sig if sig[k] != "constexpr")]
++
++
++def test_print_option_preserves_diagnostics(monkeypatch):
++    from triton.backends.xpu import driver as backend
++    ref, x, y, _ = _tensors()
++    _copy[(2,)](x, y)
++    seen = []
++    monkeypatch.setattr(backend, "_PRINT_TRITON_FUNC", True)
++    monkeypatch.setattr(backend, "_print_triton_launcher_info", lambda *args: seen.append(args[-1]))
++    _copy[(2,)](x, y)
++    assert len(seen) == 1 and seen[0][-1] == 256
++    _check(y, ref)
++
++
++@pytest.mark.parametrize("desc", ["tensordesc<fp32[16]>", "*tensordesc<fp32[8,8]>"])
++def test_descriptor_fallback(monkeypatch, desc):
++    from triton.backends.xpu import driver as backend
++    monkeypatch.setattr(backend, "make_launcher", lambda *a: None)
++    mod = SimpleNamespace(launch=lambda *a: None)
++    monkeypatch.setattr(backend, "compile_module_from_src", lambda *a: mod)
++    op = backend.XPULauncher(_stub_source({"x": desc}), SimpleNamespace(xpu_arch=3, is_sdnn=True))
++    called = []
++    monkeypatch.setattr(type(op), "__call__", lambda *args: called.append(args[-1]))
++    token = object()
++    op.launch_bound(1, 1, 1, 0, 1, (), {"x": token})
++    assert called == [token]
++
++
++def test_compile_hooks_on_miss_only(monkeypatch):
++    src, x, y, _ = _tensors()
++
++    @triton.jit
++    def kernel(x, y, BLOCK: tl.constexpr):
++        i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++        tl.store(y + i, tl.load(x + i))
++
++    records = []
++    for event, name in [("before", "jit_cache_hook"), ("after", "jit_post_compile_hook")]:
++        monkeypatch.setattr(knobs.runtime, name, lambda event=event, **kw: records.append((event, kw)))
++    k = kernel.warmup(x, y, BLOCK=256, grid=(2,))
++    assert kernel[(2,)](x, y, 256) is k
++    assert kernel[(2,)](y=y, x=x, BLOCK=256) is k
++    _check(y, src)
++    assert [event for event, _ in records] == ["before", "after"]
++    for _, record in records:
++        opts = record["compile"]
++        assert opts["launch_cooperative_grid"] is False and opts["is_warmup"]
++        assert "x: *fp32" in record["repr"] and "y: *fp32" in record["repr"]
++        assert json.loads(opts["specialization_data"])["key"] == record["key"]
++
++
++def test_async_warmup_result_and_reuse():
++    from triton.runtime._async_compile import AsyncCompileMode
++
++    @triton.jit
++    def async_copy(x, y, B: tl.constexpr):
++        i = tl.program_id(0) * B + tl.arange(0, B)
++        tl.store(y + i, tl.load(x + i))
++
++    src, x, y, _ = _tensors()
++    with ThreadPoolExecutor(max_workers=1) as executor:
++        with AsyncCompileMode(executor):
++            pending = async_copy.warmup(x, y, B=256, grid=(2,))
++    k = async_copy[(2,)](x, y, 256)
++    assert pending.result() is k
++    _check(y, src)
++
++
++def test_global_validation_after_warmup(monkeypatch):
++    ref, x, y, _ = _tensors()
++    proxy = _copy[(2,)]
++    proxy(x, y)
++    values = {"mode": 0}
++    monkeypatch.setattr(_copy, "used_global_vals", {("mode", 13): (0, values)})
++    proxy(x, y)
++    values["mode"] = 1
++    with pytest.raises(RuntimeError, match="Global variable mode"):
++        proxy(x, y)
++    _check(y, ref)
++
++
++def test_bound_adapter_switches_dispatch_device(monkeypatch):
++    # Test device and stream selection independently of the number of visible cards.
++    # Use sinks for both devices, never issue a launch with a synthetic ID.
++    _, x, y, _ = _tensors()
++    compiled = _copy[(2,)](x, y)
++    active = driver.active
++    cache, keys, *rest = _copy.device_caches[active.get_current_device()]
++    issued = []
++    selected = [0]
++
++    # No adapter bound to a real launcher may survive into this simulation.
++    monkeypatch.setattr(_copy, "_bound_launchers", {})
++    monkeypatch.setattr(type(compiled.run), "__call__", lambda *args: pytest.fail("unexpected live launcher"))
++    monkeypatch.setattr(compiled.run, "launch", lambda *args: pytest.fail("unexpected device call"))
++
++    class Sink:
++        def __call__(self, gx, gy, gz, stream, function, metadata, info, enter, leave, src, dst, *rest):
++            issued.append((function, stream, dst is y))
++
++        def launch_bound(self, gx, gy, gz, stream, function, metadata, operands):
++            issued.append((function, stream, operands["y"] is y))
++
++    def state(i):
++        k = SimpleNamespace(run=Sink(), function=i, packed_metadata=compiled.packed_metadata,
++                            launch_metadata=lambda *args: None)
++        return ({key: k for key in cache}, keys.copy(), *rest)
++
++    states = {i: state(i) for i in (0, 1)}
++    monkeypatch.setattr(_copy, "device_caches", states)
++    monkeypatch.setattr(active, "get_current_device", lambda: selected[0])
++    monkeypatch.setattr(active, "get_current_stream", lambda i: 100 + i)
++    proxy = _copy[(2,)]
++    for i in [0, 1, 1, 0]:
++        selected[0] = i
++        proxy(x, y)
++    assert issued == [(0, 100, True), (1, 101, True), (1, 101, True), (0, 100, True)]
++
++
++def test_kernel_load_can_install_hooks(monkeypatch):
++    @triton.jit
++    def init_copy(x, y):
++        i = tl.program_id(0) * 256 + tl.arange(0, 256)
++        tl.store(y + i, tl.load(x + i))
++
++    ref, x, y, _ = _tensors()
++    events = []
++    load = knobs.HookChain()
++    launch = knobs.HookChain()
++    load.add(lambda *args: launch.add(lambda meta: events.append(meta.get()["name"])))
++    monkeypatch.setattr(knobs.runtime, "kernel_load_end_hook", load)
++    monkeypatch.setattr(knobs.runtime, "launch_enter_hook", launch)
++    init_copy[(2,)](x, y)
++    assert len(events) == 1
++    _check(y, ref)
++
++
++@pytest.mark.parametrize("grid", [(2,), (2, 1), (2, 1, 1)])
++def test_grid_ranks_and_defaults(grid):
++    ref, x, y, _ = _tensors()
++    k = _copy[grid](x, y)
++    y.fill_(-777.)
++    assert _copy[grid](x, y, BLOCK=256) is k
++    _check(y, ref)
++
++
++@pytest.mark.parametrize("n", [1, 16, 31, 32, 127, 256, 511, 512, 2**32 + 5])
++def test_integer_specialization_and_mask(n):
++    ref, x, y, _ = _tensors()
++    launch = _affine[(2,)]
++    launch(x, 256, y, n)
++    launch(x, 256, y, n, -2.)
++    expected = torch.full_like(ref, -777.)
++    expected[:n] = ref[:n] * -2. + 1.
++    _check(y, expected)
++
++
++def test_scalar_do_not_specialize():
++    @triton.jit(do_not_specialize=["k"])
++    def plus(x, y, k):
++        i = tl.program_id(0) * 256 + tl.arange(0, 256)
++        tl.store(y + i, tl.load(x + i) + k)
++
++    ref, x, y, _ = _tensors()
++    proxy = plus[(2,)]
++    first = proxy(x, y, 1)
++    for n in (0, 1, -4, 16, 127):
++        assert proxy(x, y, n) is first
++        _check(y, ref + n)
++
++
++def test_scalar_and_one_pointer():
++    @triton.jit
++    def fill(v: tl.constexpr, y):
++        i = tl.program_id(0) * 256 + tl.arange(0, 256)
++        tl.store(y + i, tl.full((256,), v, tl.float32))
++
++    ref, _, y, _ = _tensors()
++    for n in (1, -11, 0):
++        fill[(2,)](y=y, v=n)
++        _check(y, torch.full_like(ref, n))
++
++
++def test_user_pointer_wrapper():
++    class View:
++        def __init__(self, x):
++            self.x = x
++            self.dtype = x.dtype
++
++        def data_ptr(self):
++            return self.x.data_ptr()
++
++        def numel(self):
++            return self.x.numel()
++
++    ref, x, y, _ = _tensors()
++    _copy[(2,)](View(x), View(y))
++    _check(y, ref)
+diff --git a/third_party/xpu/python/test/unit/backends/test_xpu_jit_identity.py b/third_party/xpu/python/test/unit/backends/test_xpu_jit_identity.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a3b8d94b5137e1998e4f8ac31b26201c2fc614d
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_xpu_jit_identity.py
+@@ -0,0 +1,106 @@
++"""Host-only regression for the XPU memoized key, warm grid proxy and hook ABI."""
++import json
++from types import SimpleNamespace
++
++import pytest
++import triton
++import triton.language as tl
++
++from triton import knobs
++from triton._C import libtriton
++from triton.runtime.jit import compute_cache_key
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu"), reason="XPU runtime required")
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16", "i32"])
++@pytest.mark.parametrize("case", ["argument", "nested", "option", "option_tuple", "default", "grid"])
++def test_hot_key_equals_cold_key(dtype, case):
++    memo = {}
++    for v in (1, True, 1., 0., -0., False, 0, -0., True):
++        actual = v if case == "argument" else ((v,), "x") if case == "nested" else 0
++        spec = [("*" + dtype, "D"), ("constexpr", actual)]
++        opts = dict(grid=(1,), num_warps=4)
++        if case == "option":
++            opts["enable_fp_fusion"] = v
++        elif case == "option_tuple":
++            opts["cluster_dims"] = (v, 1, 1)
++        elif case == "default":
++            opts = dict(debug=v, instrumentation_mode="", grid=(1,))
++        elif case == "grid":
++            opts = dict(debug=False, instrumentation_mode="", grid=(v,))
++        assert compute_cache_key(memo, spec, opts) == compute_cache_key({}, spec, opts)
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16", "i32"])
++@pytest.mark.parametrize("cooperative", [None, True, False])
++def test_hook_signature(dtype, cooperative):
++    @triton.jit
++    def f(x, k: tl.constexpr):
++        pass
++
++    opts = SimpleNamespace(num_warps=4, num_ctas=1, num_stages=1, enable_fp_fusion=True, extern_libs=())
++    if cooperative is not None:
++        opts.launch_cooperative_grid = cooperative
++    calls = []
++
++    def receive(**kwargs):
++        calls.append(kwargs)
++        return True
++
++    signature = {"x": "*" + dtype, "k": "constexpr"}
++    for warm in (True, False):
++        assert f._call_hook(receive, "memo", signature, 0, {(1,): 7}, opts, [{}], warm)
++        call = calls[-1]
++        assert call["is_manual_warmup"] is warm
++        assert call["compile"]["launch_cooperative_grid"] is bool(cooperative)
++        assert "x: *" + dtype + ", k: constexpr" in call["repr"]
++        assert json.loads(call["compile"]["specialization_data"])["signature"] == signature
++
++
++@pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16", "i32"])
++@pytest.mark.parametrize("keyword", [False, True])
++def test_grid_proxy_preserves_key_and_observes_eviction(dtype, keyword, monkeypatch):
++    from triton.runtime import driver
++
++    @triton.jit
++    def f(x, k: tl.constexpr):
++        pass
++
++    mock = SimpleNamespace(get_current_device=lambda: 0, get_current_stream=lambda device: 0)
++    monkeypatch.setattr(driver, "_active", mock)
++    cache = {}
++    seen = []
++    built = []
++
++    def bind(x, k, **options):
++        return {"x": x, "k": k}, [("*" + dtype, "D"), ("constexpr", k)], options
++
++    def compile_kernel(key, *args, **kwargs):
++        built.append(key)
++        obj = SimpleNamespace(function=len(built), packed_metadata=None, launch_metadata=lambda *args: None,
++                              run=lambda *args: seen.append((key, args[-1])))
++        cache[key] = obj
++        return obj
++
++    f.device_caches[0] = (cache, {}, None, SimpleNamespace(binary_ext="xpubin"), bind)
++    monkeypatch.setattr(f, "_pack_args", lambda *args: (None, {}, {}, [{}]))
++    monkeypatch.setattr(f, "_do_compile", compile_kernel)
++    hooks = []
++    with knobs.runtime.scope():
++        knobs.runtime.disable_launch_fast_path = False
++        launch = f[(1,)]
++
++        def run(value):
++            return launch(x=7, k=value) if keyword else launch(7, value)
++
++        first = run(0.)
++        f.add_pre_run_hook(lambda *args, **kwargs: hooks.append(1))
++        assert run(-0.) is not first
++        assert run(0.) is first
++        cache.clear()
++        assert run(0.) is not first
++        assert len(hooks) == 3 and len(seen) == 4 and len(built) == 3
++        assert f[lambda args: (len(args) - 1,)](7, 0.) is run(0.)
++        assert f[lambda args: [2]](7, 0.) is not run(0.)
++        assert len(built) == 4
+diff --git a/third_party/xpu/python/triton/compiler/compiler.py b/third_party/xpu/python/triton/compiler/compiler.py
+index 1e3c745359867eea371b5e41662700fc1646ca27..dbf851fbe820a5fbc5aaf4a9c59f61fc0415d3db 100644
+--- a/third_party/xpu/python/triton/compiler/compiler.py
++++ b/third_party/xpu/python/triton/compiler/compiler.py
+@@ -632,8 +632,14 @@ class CompiledKernel:
+             if stream is None:
+                 device = driver.active.get_current_device()
+                 stream = driver.active.get_current_stream(device)
+-            launch_metadata = self.launch_metadata(grid, stream, *args)
++            runtime = knobs.runtime
++            enter, leave = runtime.launch_enter_hook, runtime.launch_exit_hook
++            if (not runtime.disable_launch_fast_path and type(enter) is knobs.HookChain and not enter.calls
++                    and type(leave) is knobs.HookChain and not leave.calls and hasattr(self.run, "launch_bound")):
++                enter = leave = launch_metadata = None
++            else:
++                launch_metadata = self.launch_metadata(grid, stream, *args)
+             self.run(grid[0], grid[1], grid[2], stream, self.function, self.packed_metadata, launch_metadata,
+-                     knobs.runtime.launch_enter_hook, knobs.runtime.launch_exit_hook, *args)
++                     enter, leave, *args)
+ 
+         return runner
+diff --git a/third_party/xpu/python/triton/runtime/jit.py b/third_party/xpu/python/triton/runtime/jit.py
+index a7c6fff81c931982109b51ac40efedcfc34dea6f..0e5f2e14ba21e43bc9ac916c1ee58bf9b7f54b3d 100644
+--- a/third_party/xpu/python/triton/runtime/jit.py
++++ b/third_party/xpu/python/triton/runtime/jit.py
+@@ -588,35 +588,54 @@ class JitFunctionInfo:
+     jit_function: JITFunction
+ 
+ 
+-def compute_cache_key(kernel_key_cache, specialization, options):
++# Replace JITCallable objects with their hash, so the cache key will change if the src is updated
++def _replace_callables(obj):
++    if isinstance(obj, list):
++        return [_replace_callables(arg) for arg in obj]
++    elif is_namedtuple(obj):
++        results = [_replace_callables(arg) for arg in obj]
++        return obj.__class__(*results)
++    elif isinstance(obj, tuple):
++        return tuple(_replace_callables(arg) for arg in obj)
++    elif isinstance(obj, JITCallable):
++        return obj.cache_key
++    return obj
++
++
++def compute_cache_key(kernel_key_cache, specialization, options, constexprs=None):
+     spec = tuple(specialization)
+-    # Look the memoized key up under the options dict itself rather than its repr:
+-    # `str(options)` costs ~0.5us and this runs on every launch. Two dicts that
+-    # differ only in insertion order get separate entries, which only duplicates a
+-    # cache line, never returns the wrong kernel.
+-    key = (spec, tuple(options.items()))
+-    try:
+-        cache_key = kernel_key_cache.get(key, None)
+-    except TypeError:  # an option value that is not hashable (e.g. a list)
++    # Python equates 1, True and 1.0, and both signs of zero. Their compile-time
++    # branches can differ. Preserve the canonical key text even in nested values.
++    if constexprs is None:
++        constexprs = (i for i, (ty, _) in enumerate(spec) if ty == "constexpr")
++    for i in constexprs:
++        value = spec[i][1]
++        if type(value) is int or type(value) is str or value is None:
++            continue
++        if type(value) is bool or type(value) is float:
++            spec = spec[:i] + (("constexpr", type(value), repr(value)), ) + spec[i + 1:]
++        else:
++            spec = str(_replace_callables(specialization))
++            break
++    # A warm lookup must select exactly the same key as a cold one.
++    # Tuple equality would conflate e.g. True and 1, also inside options.
++    # Keep the common XPU launch allocation-light. Its field order is fixed
++    # and all its values have distinct, unambiguous types.
++    if len(options) == 3 and tuple(options) == ("debug", "instrumentation_mode", "grid"):
++        debug, mode, grid = options.values()
++        if (type(debug) is bool and type(mode) is str and type(grid) is tuple and 1 <= len(grid) <= 3
++                and type(grid[0]) is int and (len(grid) == 1 or type(grid[1]) is int)
++                and (len(grid) < 3 or type(grid[2]) is int)):
++            key = (spec, (debug, mode, grid))
++        else:
++            key = (spec, str(options))
++    else:
+         key = (spec, str(options))
+-        cache_key = kernel_key_cache.get(key, None)
++    cache_key = kernel_key_cache.get(key)
+     if cache_key is not None:
+         return cache_key
+ 
+-    # Replace JITCallable objects with their hash, so the cache key will change if the src is updated
+-    def replace_callables(obj):
+-        if isinstance(obj, list):
+-            return [replace_callables(arg) for arg in obj]
+-        elif is_namedtuple(obj):
+-            results = [replace_callables(arg) for arg in obj]
+-            return obj.__class__(*results)
+-        elif isinstance(obj, tuple):
+-            return tuple(replace_callables(arg) for arg in obj)
+-        elif isinstance(obj, JITCallable):
+-            return obj.cache_key
+-        return obj
+-
+-    cache_key = str(replace_callables(specialization)) + str(options)
++    cache_key = str(_replace_callables(specialization)) + str(options)
+     kernel_key_cache[key] = cache_key
+     return cache_key
+ 
+@@ -654,8 +673,11 @@ class JITFunction(JITCallable, KernelInterface[T]):
+ 
+         name = self.fn.__qualname__
+         module = self.fn.__module__
+-        arg_reprs = ", ".join([f"{param.name}: {ty}" for param, ty in zip(self.params, key[1])])
+-        repr = f"{name}[num_warps={options.num_warps}, num_ctas={options.num_ctas}, num_stages={options.num_stages}, enable_fp_fusion={options.enable_fp_fusion}, launch_cooperative_grid={options.launch_cooperative_grid}]({arg_reprs})"
++        # XPUOptions has no cooperative-grid option. Keep the common hook schema.
++        cooperative = getattr(options, "launch_cooperative_grid", False)
++        arg_reprs = ", ".join(f"{key}: {ty}" for key, ty in signature.items())
++        repr = (f"{name}[num_warps={options.num_warps}, num_ctas={options.num_ctas}, num_stages={options.num_stages}, "
++                f"enable_fp_fusion={options.enable_fp_fusion}, launch_cooperative_grid={cooperative}]({arg_reprs})")
+         full_name = get_full_name(self.fn)
+ 
+         specialization_data = serialize_specialization_data(full_name, signature, constants, configs[0], options, key)
+@@ -668,7 +690,7 @@ class JITFunction(JITCallable, KernelInterface[T]):
+             'num_ctas': options.num_ctas,
+             'num_stages': options.num_stages,
+             'enable_fp_fusion': options.enable_fp_fusion,
+-            'launch_cooperative_grid': options.launch_cooperative_grid,
++            'launch_cooperative_grid': cooperative,
+             'extern_libs': options.extern_libs,
+             'configs': configs,
+             'specialization_data': specialization_data,
+@@ -730,6 +752,11 @@ class JITFunction(JITCallable, KernelInterface[T]):
+         return options, signature, constexprs, attrs
+ 
+     def run(self, *args, grid, warmup, **kwargs):
++        return self._run(args, kwargs, grid, warmup)
++
++    _default_run = run
++
++    def _run(self, args, kwargs, grid, warmup):
+         kwargs["debug"] = kwargs.get("debug", self.debug) or knobs.runtime.debug
+         kwargs["instrumentation_mode"] = knobs.compilation.instrumentation_mode
+ 
+@@ -742,15 +769,22 @@ class JITFunction(JITCallable, KernelInterface[T]):
+             hook(*args, **kwargs)
+ 
+         kernel_cache, kernel_key_cache, target, backend, binder = self.device_caches[device]
+-        # XPU bakes the launch grid into XPUOptions during compilation. Keep
+-        # compilation metadata consistent with the grid used at launch.
+-        if backend.binary_ext == 'xpubin':
+-            kwargs['grid'] = grid
+         # specialization is list[tuple[str, Any]], where first element of tuple is
+         # the type and the second parameter is the 'specialization' value.
+         bound_args, specialization, options = binder(*args, **kwargs)
++        if backend.binary_ext == 'xpubin':
++            # XPU uses the grid during compilation. Cache its value, not the
++            # identity of a callable recreated by the operator on every call.
++            # Resolve after binding so constexpr/default arguments are available,
++            # and reuse this exact grid for the eventual device launch.
++            if callable(grid):
++                grid = grid(bound_args)
++            if grid is not None:
++                grid = tuple(grid)
++            kwargs['grid'] = grid
++            options['grid'] = grid
+ 
+-        key = compute_cache_key(kernel_key_cache, specialization, options)
++        key = compute_cache_key(kernel_key_cache, specialization, options, self.constexprs)
+         kernel = kernel_cache.get(key, None)
+ 
+         # Kernel is not cached; we have to compile.
+@@ -783,104 +817,46 @@ class JITFunction(JITCallable, KernelInterface[T]):
+             grid_2 = grid[2] if grid_size > 2 else 1
+             if hasattr(kernel, "result"):
+                 kernel = kernel.result()
+-            # launch kernel
+-            enter_hook = knobs.runtime.launch_enter_hook
+-            # `launch_metadata` returns None when there is no enter hook, but the
+-            # call still unpacks every argument; check the same condition here so a
+-            # hook-less launch does not pay for it.
+-            launch_metadata = None if enter_hook is None else kernel.launch_metadata(grid, stream, *bound_args.values())
+-            kernel.run(grid_0, grid_1, grid_2, stream, kernel.function, kernel.packed_metadata, launch_metadata,
+-                       enter_hook, knobs.runtime.launch_exit_hook, *bound_args.values())
++            runner = kernel.run  # Handle initialization can itself install hooks.
++            runtime = knobs.runtime
++            enter, leave = runtime.launch_enter_hook, runtime.launch_exit_hook
++            # An exit-only subscriber also receives the lazy metadata. Recheck both
++            # chains on each launch, including hooks registered after warmup.
++            if (not runtime.disable_launch_fast_path and type(enter) is knobs.HookChain and not enter.calls
++                    and type(leave) is knobs.HookChain and not leave.calls):
++                if hasattr(runner, "launch_bound"):
++                    runner.launch_bound(grid_0, grid_1, grid_2, stream, kernel.function, kernel.packed_metadata, bound_args)
++                    return kernel
++            launch_metadata = None if enter is None else kernel.launch_metadata(grid, stream, *bound_args.values())
++            runner(grid_0, grid_1, grid_2, stream, kernel.function, kernel.packed_metadata, launch_metadata,
++                   enter, leave, *bound_args.values())
+         return kernel
+ 
+     def repr(self, _):
+         return self._fn_name if self._repr is None else self._repr(_)
+ 
+     def __getitem__(self, grid) -> T:
+-        """The proxy `fn[grid](...)` calls, memoized per grid.
+-
+-        Contract is `KernelInterface.__getitem__`'s -- the proxy returns the
+-        CompiledKernel -- but once a kernel exists for an argument specialization
+-        the proxy skips what `run` would re-derive and cannot change: the options
+-        dict, the cache-key string, the used-globals check, grid canonicalization,
+-        plus building this closure again. Measured on KL3, a 4-argument pointer
+-        kernel goes from 22.7us to ~14us of host time per launch.
+-
+-        Argument specialization still runs every call -- it is what selects the
+-        kernel, and no cheap guard can replace it -- so the fast path is sound for
+-        any argument set. Anything it does not model falls back to `run`: keyword
+-        arguments, a callable grid, pre-run hooks, kernels that close over globals
+-        (whose values `run` re-checks), an unhashable grid or specialization, and a
+-        `debug` / `instrumentation_mode` knob change.
+-        """
+-        fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+-        if knobs.runtime.disable_launch_fast_path:
+-            return fallback
++        # Memoize only the grid adapter. A second map of compiled kernels could
++        # outlive device_caches.clear(), or disagree about which kwargs are
++        # options and which are named operands. The binder owns that decision.
++        if knobs.runtime.disable_launch_fast_path or type(grid) is not tuple:
++            return super().__getitem__(grid)
+         try:
+             launcher = self._bound_launchers.get(grid)
+-        except TypeError:  # unhashable grid, e.g. a list
+-            return fallback
++        except TypeError:
++            return super().__getitem__(grid)
+         if launcher is None:
+-            launcher = self._bind_grid(grid, fallback)
++            launcher = self._bind_grid(grid)
+             self._bound_launchers[grid] = launcher
+         return launcher
+ 
+-    def _bind_grid(self, grid, fallback):
+-        """Build the memoized launcher for one grid; see `__getitem__`."""
+-        if callable(grid) or self.pre_run_hooks:
+-            return fallback
+-
+-        grid_size = len(grid)
+-        grid_0 = grid[0]
+-        grid_1 = grid[1] if grid_size > 1 else 1
+-        grid_2 = grid[2] if grid_size > 2 else 1
+-        # device -> (knob snapshot, binder, binder kwargs, {specialization: state})
+-        devices = {}
+-
++    def _bind_grid(self, grid):
+         def launch(*args, **kwargs):
+-            # `used_global_vals` is only filled while the kernel is first parsed, so
+-            # it has to be re-checked here rather than when this closure was built:
+-            # run() re-validates those globals on every launch and this path does
+-            # not model that.
+-            if kwargs or self.used_global_vals:
+-                return fallback(*args, **kwargs)
+-            device = driver.active.get_current_device()
+-            # Read the two knobs run() would fold into the options: a change has to
+-            # invalidate the binder kwargs, so it is part of the per-device state.
+-            snapshot = (self.debug or knobs.runtime.debug, knobs.compilation.instrumentation_mode)
+-            state = devices.get(device)
+-            if state is None or state[0] != snapshot:
+-                _, _, _, backend, binder = self.device_caches[device]
+-                extra = {"debug": snapshot[0], "instrumentation_mode": snapshot[1]}
+-                if backend.binary_ext == 'xpubin':
+-                    # The XPU backend bakes the launch grid into XPUOptions, so it
+-                    # has to reach parse_options the same way run() sends it.
+-                    extra["grid"] = grid
+-                state = (snapshot, binder, extra, {})
+-                devices[device] = state
+-            _, binder, extra, kernels = state
+-
+-            bound_args, specialization, _ = binder(*args, **extra)
+-            try:
+-                entry = kernels.get(tuple(specialization))
+-            except TypeError:  # a specialization value that is not hashable
+-                return fallback(*args)
+-            if entry is None:
+-                kernel = self.run(grid=grid, warmup=False, *args)
+-                if kernel is not None:
+-                    try:
+-                        kernels[tuple(specialization)] = (kernel, kernel.run, kernel.function, kernel.packed_metadata)
+-                    except TypeError:
+-                        pass
+-                return kernel
+-
+-            kernel, run, function, packed_metadata = entry
+-            stream = driver.active.get_current_stream(device)
+-            enter_hook = knobs.runtime.launch_enter_hook
+-            launch_metadata = None if enter_hook is None else kernel.launch_metadata(grid, stream, *bound_args.values())
+-            run(grid_0, grid_1, grid_2, stream, function, packed_metadata, launch_metadata, enter_hook,
+-                knobs.runtime.launch_exit_hook, *bound_args.values())
+-            return kernel
++            # Preserve overrides and the errors for duplicate reserved keywords.
++            if ("grid" in kwargs or "warmup" in kwargs or type(self).run is not JITFunction._default_run
++                    or "run" in self.__dict__ or knobs.runtime.disable_launch_fast_path):
++                return self.run(*args, grid=grid, warmup=False, **kwargs)
++            return self._run(args, kwargs, grid, False)
+ 
+         return launch
+ 

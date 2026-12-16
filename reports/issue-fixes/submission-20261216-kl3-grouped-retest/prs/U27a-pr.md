@@ -1,0 +1,17 @@
+# [BACKEND] Preserve the XPU pipeline buffer address space in GEP lowering
+
+**关联 Issue**　U27a · 每核 32 字节、三级流水的归约生成错误地址空间的指针（待补官方编号）
+
+**问题定位**　【编译问题】使用多个缓冲区轮流处理数据时，编译器丢失了当前缓冲区所属的内存区域。`LoadStoreOpToLLVM.cpp` 中，生成标量地址时丢失了当前流水缓冲区的地址空间。
+
+**问题后果**　每核 32 字节、三级流水的 FP32 归约编译失败。
+
+**如何修复**　计算地址时沿用当前轮转缓冲区的 LLVM 指针类型。
+
+**修复的依赖关系**　无
+
+**复现包**　`U27a-repro.zip`。解压后运行 `python3 repro.py`。
+
+**本地测试环境与结果**　官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线 离线探针 6/6、1 组实卡待测。本修复 离线探针 6/6、实卡 1/1。
+
+![本轮验证回执摘录](../screenshots/U27a.png)

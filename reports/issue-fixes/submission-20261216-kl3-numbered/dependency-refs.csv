@@ -1,0 +1,131 @@
+﻿起始稿件,本稿编号,本稿官方编号,范围,关系性质,对应 Issue 稿,对应 PR 稿,官方 Issue,官方 PR,本地目标文件,依赖及原因
+issues/U26h-issue.md,U26h,,私有 LM 掩码写入与同步复制,共享实现,U26e,U26e,,,issues/U26e-issue.md prs/U26e-pr.md,宽块同步复制依赖私有 LM 的 64 字节对齐，否则行和可能混入旧值。本修复已包含该对齐，与按轴归约修复（Issue 稿 U26e，PR 稿 U26e）共用这项改动，不依赖归约算法。
+prs/U26h-pr.md,U26h,,私有 LM 掩码写入与同步复制,共享实现,U26e,U26e,,,issues/U26e-issue.md prs/U26e-pr.md,宽块同步复制依赖私有 LM 的 64 字节对齐，否则行和可能混入旧值。本修复已包含该对齐，与按轴归约修复（Issue 稿 U26e，PR 稿 U26e）共用这项改动，不依赖归约算法。
+issues/M174-issue.md,M174,,低精度重载与标量、向量 tanh,链接互补,M194,M194,,,issues/M194-issue.md prs/M194-pr.md,低精度重载依赖设备库已有的 FP32 实现。普通表达式可独立编译，TLE raw 链接还依赖按目标选择设备库（Issue 稿 M194，PR 稿 M194）。
+issues/M192-issue.md,M192,,低精度重载与标量、向量 tanh,共享实现,U05,U05,,,issues/U05-issue.md prs/U05-pr.md,半精度标量使用修正后的 FP32 tanh 实现（Issue 稿 U05，PR 稿 U05）。显式升精度绕开历史故障路径，饱和与近零结果仍取决于 FP32 实现。
+issues/M193-issue.md,M193,,低精度重载与标量、向量 tanh,链接互补,M194,M194,,,issues/M194-issue.md prs/M194-pr.md,向量路径需要 `vtanhf` 分别计算两个半向量。TLE raw 还依赖按目标选择设备库（Issue 稿 M194，PR 稿 M194），否则无法链接到正确实现。
+prs/M174-pr.md,M174,,低精度重载与标量、向量 tanh,链接互补,M194,M194,,,issues/M194-issue.md prs/M194-pr.md,常规数学重载可独立验证。TLE raw 链接还依赖按当前目标选择设备库（Issue 稿 M194，PR 稿 M194），否则会读到不兼容的位码。饱和区处理与 FP32 tanh 修复（Issue 稿 U05，PR 稿 U05）共用实现。
+prs/M174-pr.md,M174,,低精度重载与标量、向量 tanh,共享实现,U05,U05,,,issues/U05-issue.md prs/U05-pr.md,常规数学重载可独立验证。TLE raw 链接还依赖按当前目标选择设备库（Issue 稿 M194，PR 稿 M194），否则会读到不兼容的位码。饱和区处理与 FP32 tanh 修复（Issue 稿 U05，PR 稿 U05）共用实现。
+issues/M194-issue.md,M194,,TLE raw 按目标选择设备库,数值互补,M174、M193,M174,,,issues/M174-issue.md issues/M193-issue.md prs/M174-pr.md,按目标选库解决链接失败。TLE raw 的数值正确性还依赖低精度数学重载和向量 tanh 修复（Issue 稿 M174，Issue 稿 M193，PR 稿 M174），否则即使链接成功，向量 tanh 仍会误调用余弦。
+prs/M194-pr.md,M194,,TLE raw 按目标选择设备库,数值互补,M174、M193,M174,,,issues/M174-issue.md issues/M193-issue.md prs/M174-pr.md,按目标选库解决链接失败。TLE raw 的数值正确性还依赖低精度数学重载和向量 tanh 修复（Issue 稿 M174，Issue 稿 M193，PR 稿 M174），否则即使链接成功，向量 tanh 仍会误调用余弦。
+issues/M198-issue.md,M198,,同址加载的掩码与回填判定,数值,M128,M128,,,issues/M128-issue.md prs/M128-pr.md,实卡读写依赖跨行 DMA 的物理行距与逐列回填修复（Issue 稿 M128，PR 稿 M128）。缓存判定只能决定是否复用读取，无法纠正已经读错的行首或回填值。
+prs/M198-pr.md,M198,,同址加载的掩码与回填判定,数值,M128,M128,,,issues/M128-issue.md prs/M128-pr.md,实卡读写依赖跨行 DMA 的物理行距与逐列回填修复（Issue 稿 M128，PR 稿 M128）。缓存判定只能决定是否复用读取，无法纠正已经读错的行首或回填值。
+issues/M176-issue.md,M176,,SDNN 位码、行缓冲布局和事件同步,编译,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,事件编号受硬件上限约束，只有冗余等待可以消除。完整 BF16 行测试还依赖共享加载修复（Issue #1642，PR #1643，稿号 F24）。
+issues/M179-issue.md,M179,,SDNN 位码、行缓冲布局和事件同步,无单列外部编号,,,,,,依赖按核心和执行引擎分别追踪前驱。仅限制事件编号不能保证同核不同引擎之间的统计结果已就绪。
+issues/M190-issue.md,M190,,SDNN 位码、行缓冲布局和事件同步,不同职责,M188,M188,,,issues/M188-issue.md prs/M188-pr.md,INT64 复制依赖拆成两个 32 位字并换算长度、偏移与步长。对象复制和 ABI 检查（Issue 稿 M188，PR 稿 M188）不能补足这项搬运转换。
+issues/U06-issue.md,U06,,SDNN 位码、行缓冲布局和事件同步,无单列外部编号,,,,,,多行归一化依赖归约结果和下游广播使用一致的行距。仅更新设备位码，分母仍可能来自错误的行。
+issues/U29c-issue.md,U29c,,SDNN 位码、行缓冲布局和事件同步,同一修复内配套,U06,sdnn,,,issues/U06-issue.md prs/sdnn-pr.md,原式链接依赖匹配 SDNN 目标的 `math_rsqrt` 位码。逐行数值还依赖同一 PR 中的行距与广播修复（Issue 稿 U06，PR 稿 sdnn），单换位码仍会读错分母。
+prs/sdnn-pr.md,sdnn,,SDNN 位码、行缓冲布局和事件同步,编译,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,完整行契约依赖 BF16 舍入与共享加载修复（Issue #1642，PR #1643，稿号 F24）。只调整布局和事件同步时，模式 3 的 1 行和 16 行仍无法编译。
+issues/M188-issue.md,M188,,SDNN 对象复制与 ABI 校验,整数回归,M190,sdnn,,,issues/M190-issue.md prs/sdnn-pr.md,对象复制和 ABI 校验可独立验证。完整整数回归依赖 SDNN 的 INT64 搬运修复（Issue 稿 M190，PR 稿 sdnn），因为该路径需要把一个 64 位整数拆成两个 32 位字，更新对象无法完成这一转换。
+prs/M188-pr.md,M188,,SDNN 对象复制与 ABI 校验,整数回归,M190,sdnn,,,issues/M190-issue.md prs/sdnn-pr.md,对象复制和 ABI 校验可独立验证。完整整数回归依赖 SDNN 的 INT64 搬运修复（Issue 稿 M190，PR 稿 sdnn），因为该路径需要把一个 64 位整数拆成两个 32 位字，更新对象无法完成这一转换。
+issues/U38-issue.md,U38,,主机描述符展开、发射与写回,构建上下文,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,当前补丁依赖 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）在 CMake 中增加的 `SDNNRounding.cpp` 条目。缺少该行时补丁无法直接应用。描述符读写不依赖掩码统计（Issue 稿 M172，Issue 稿 M180，PR 稿 rounding）。
+issues/U38-issue.md,U38,,主机描述符展开、发射与写回,无运行依赖,M172、M180,rounding,,,issues/M172-issue.md issues/M180-issue.md prs/rounding-pr.md,当前补丁依赖 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）在 CMake 中增加的 `SDNNRounding.cpp` 条目。缺少该行时补丁无法直接应用。描述符读写不依赖掩码统计（Issue 稿 M172，Issue 稿 M180，PR 稿 rounding）。
+prs/U38-pr.md,U38,,主机描述符展开、发射与写回,构建上下文,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,当前补丁依赖 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）在 CMake 中增加的 `SDNNRounding.cpp` 条目。缺少该行时补丁无法直接应用。描述符读写不依赖掩码统计（Issue 稿 M172，Issue 稿 M180，PR 稿 rounding）。
+prs/U38-pr.md,U38,,主机描述符展开、发射与写回,无运行依赖,M172、M180,rounding,,,issues/M172-issue.md issues/M180-issue.md prs/rounding-pr.md,当前补丁依赖 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）在 CMake 中增加的 `SDNNRounding.cpp` 条目。缺少该行时补丁无法直接应用。描述符读写不依赖掩码统计（Issue 稿 M172，Issue 稿 M180，PR 稿 rounding）。
+issues/M172-issue.md,M172,,SDNN 掩码统计、选择谓词与 BF16 常量,行统计,U06、M179,sdnn,,,issues/U06-issue.md issues/M179-issue.md prs/sdnn-pr.md,掩码统计依赖 SDNN 的行布局和跨引擎同步（Issue 稿 U06，Issue 稿 M179，PR 稿 sdnn）。只修正 BF16 转换（Issue #1642，PR #1643，稿号 F24）不能保证每行都读到本行已完成的统计值。
+issues/M172-issue.md,M172,,SDNN 掩码统计、选择谓词与 BF16 常量,编译支持,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,掩码统计依赖 SDNN 的行布局和跨引擎同步（Issue 稿 U06，Issue 稿 M179，PR 稿 sdnn）。只修正 BF16 转换（Issue #1642，PR #1643，稿号 F24）不能保证每行都读到本行已完成的统计值。
+issues/M173-issue.md,M173,,SDNN 掩码统计、选择谓词与 BF16 常量,编译,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,反转谓词使用 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）提供的 SDNN 转换代码。该编译检查不依赖正负零缓存键（Issue 稿 U36，PR 稿 U33）。
+issues/M173-issue.md,M173,,SDNN 掩码统计、选择谓词与 BF16 常量,无运行依赖,U36,U33,,,issues/U36-issue.md prs/U33-pr.md,反转谓词使用 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）提供的 SDNN 转换代码。该编译检查不依赖正负零缓存键（Issue 稿 U36，PR 稿 U33）。
+issues/M180-issue.md,M180,,SDNN 掩码统计、选择谓词与 BF16 常量,行统计,U06、M179,sdnn,,,issues/U06-issue.md issues/M179-issue.md prs/sdnn-pr.md,统计依赖 SDNN 的行缓冲布局和事件同步（Issue 稿 U06，Issue 稿 M179，PR 稿 sdnn）。即使掩码一致，归约读完之前复用同一缓冲区仍会覆盖二阶矩输入。
+issues/U40-issue.md,U40,,SDNN 掩码统计、选择谓词与 BF16 常量,常量构造,U37,U37,,,issues/U37-issue.md prs/U37-pr.md,BF16 填充依赖常量位型保留。负零还需要标量构造保留符号（Issue 稿 U37，PR 稿 U37）、JIT 缓存键区分正负零（Issue 稿 U36，PR 稿 U33），只修行同步仍会写错符号。
+issues/U40-issue.md,U40,,SDNN 掩码统计、选择谓词与 BF16 常量,缓存键,U36,U33,,,issues/U36-issue.md prs/U33-pr.md,BF16 填充依赖常量位型保留。负零还需要标量构造保留符号（Issue 稿 U37，PR 稿 U37）、JIT 缓存键区分正负零（Issue 稿 U36，PR 稿 U33），只修行同步仍会写错符号。
+issues/U42-issue.md,U42,,SDNN 掩码统计、选择谓词与 BF16 常量,无单列外部编号,,,,,,字面量精度依赖从原浮点值直接转换到 BF16。若十进制格式化已把小量截为零，后端舍入无法恢复原值。
+prs/rounding-pr.md,rounding,,SDNN 掩码统计、选择谓词与 BF16 常量,编译,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,完整行布局需要 BF16 舍入和共享加载修复（Issue #1642，PR #1643，稿号 F24）。掩码统计依赖正确的行距与跨引擎同步（Issue 稿 U06，Issue 稿 M179，PR 稿 sdnn），以免读到旧值。负零填充依赖 JIT 区分正负零（Issue 稿 U36，PR 稿 U33）和标量构造保留符号（Issue 稿 U37，PR 稿 U37），否则会复用错误内核或丢失符号位。
+prs/rounding-pr.md,rounding,,SDNN 掩码统计、选择谓词与 BF16 常量,行统计,U06、M179,sdnn,,,issues/U06-issue.md issues/M179-issue.md prs/sdnn-pr.md,完整行布局需要 BF16 舍入和共享加载修复（Issue #1642，PR #1643，稿号 F24）。掩码统计依赖正确的行距与跨引擎同步（Issue 稿 U06，Issue 稿 M179，PR 稿 sdnn），以免读到旧值。负零填充依赖 JIT 区分正负零（Issue 稿 U36，PR 稿 U33）和标量构造保留符号（Issue 稿 U37，PR 稿 U37），否则会复用错误内核或丢失符号位。
+prs/rounding-pr.md,rounding,,SDNN 掩码统计、选择谓词与 BF16 常量,缓存键,U36,U33,,,issues/U36-issue.md prs/U33-pr.md,完整行布局需要 BF16 舍入和共享加载修复（Issue #1642，PR #1643，稿号 F24）。掩码统计依赖正确的行距与跨引擎同步（Issue 稿 U06，Issue 稿 M179，PR 稿 sdnn），以免读到旧值。负零填充依赖 JIT 区分正负零（Issue 稿 U36，PR 稿 U33）和标量构造保留符号（Issue 稿 U37，PR 稿 U37），否则会复用错误内核或丢失符号位。
+prs/rounding-pr.md,rounding,,SDNN 掩码统计、选择谓词与 BF16 常量,常量构造,U37,U37,,,issues/U37-issue.md prs/U37-pr.md,完整行布局需要 BF16 舍入和共享加载修复（Issue #1642，PR #1643，稿号 F24）。掩码统计依赖正确的行距与跨引擎同步（Issue 稿 U06，Issue 稿 M179，PR 稿 sdnn），以免读到旧值。负零填充依赖 JIT 区分正负零（Issue 稿 U36，PR 稿 U33）和标量构造保留符号（Issue 稿 U37，PR 稿 U37），否则会复用错误内核或丢失符号位。
+issues/M171-issue.md,M171,,等宽位重解释、浮点取负与正负零,构建上下文,U38,U38,,,issues/U38-issue.md prs/U38-pr.md,等宽位转换沿用主机描述符修复（Issue 稿 U38，PR 稿 U38）引入的构建清单和绑定入口。转换要求形状、布局与位宽一致，与负零缓存键无关。
+issues/U39-issue.md,U39,,等宽位重解释、浮点取负与正负零,缓存键,U36,U33,,,issues/U36-issue.md prs/U33-pr.md,取负要保留零的符号。常量路径还依赖 JIT 区分正负零（Issue 稿 U36，PR 稿 U33），否则缓存会复用另一符号的内核，掩盖取负修复的效果。
+issues/U44-issue.md,U44,,等宽位重解释、浮点取负与正负零,构建上下文,U38,U38,,,issues/U38-issue.md prs/U38-pr.md,当前补丁沿用主机描述符修复（Issue 稿 U38，PR 稿 U38）的构建与绑定入口。位重解释依赖类型提升前保留 16 位载荷，否则载荷位型已改变。
+prs/words-pr.md,words,,等宽位重解释、浮点取负与正负零,构建上下文,U38,U38,,,issues/U38-issue.md prs/U38-pr.md,当前补丁沿用主机描述符展开（Issue 稿 U38，PR 稿 U38）的构建清单与绑定入口，后者使用 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）提供的条目。已包含保留负零的构造逻辑（Issue 稿 U37，PR 稿 U37）。缓存只依赖 JIT 的常量位型判定（Issue 稿 U36，PR 稿 U33），否则会复用符号错误的内核。
+prs/words-pr.md,words,,等宽位重解释、浮点取负与正负零,间接构建上下文,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,当前补丁沿用主机描述符展开（Issue 稿 U38，PR 稿 U38）的构建清单与绑定入口，后者使用 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）提供的条目。已包含保留负零的构造逻辑（Issue 稿 U37，PR 稿 U37）。缓存只依赖 JIT 的常量位型判定（Issue 稿 U36，PR 稿 U33），否则会复用符号错误的内核。
+prs/words-pr.md,words,,等宽位重解释、浮点取负与正负零,已包含等价实现,U37,U37,,,issues/U37-issue.md prs/U37-pr.md,当前补丁沿用主机描述符展开（Issue 稿 U38，PR 稿 U38）的构建清单与绑定入口，后者使用 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）提供的条目。已包含保留负零的构造逻辑（Issue 稿 U37，PR 稿 U37）。缓存只依赖 JIT 的常量位型判定（Issue 稿 U36，PR 稿 U33），否则会复用符号错误的内核。
+prs/words-pr.md,words,,等宽位重解释、浮点取负与正负零,缓存键,U36,U33,,,issues/U36-issue.md prs/U33-pr.md,当前补丁沿用主机描述符展开（Issue 稿 U38，PR 稿 U38）的构建清单与绑定入口，后者使用 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）提供的条目。已包含保留负零的构造逻辑（Issue 稿 U37，PR 稿 U37）。缓存只依赖 JIT 的常量位型判定（Issue 稿 U36，PR 稿 U33），否则会复用符号错误的内核。
+issues/D03-issue.md,D03,,按实际网格维度缓存回调,范围重叠,U33,U33,,,issues/U33-issue.md prs/U33-pr.md,无独立前置。按实际网格维度缓存回调的逻辑也包含在 JIT 参数绑定修复（Issue 稿 U33，PR 稿 U33）中。
+prs/D03-pr.md,D03,,按实际网格维度缓存回调,范围重叠,U33,U33,,,issues/U33-issue.md prs/U33-pr.md,无独立前置。按实际网格维度缓存回调的逻辑也包含在 JIT 参数绑定修复（Issue 稿 U33，PR 稿 U33）中。
+updates/D05-issue.md,D05,#1962,窄块写回、周期掩码与前缀扫描,已包含读保护,,,,#1954,,扫描需要逐项读保护（PR #1954），否则被屏蔽值会进入前缀。带孔尾块还需要空核零计数（Issue 稿 M175，PR 稿 M175）和循环展开中的常量与分支处理（Issue 稿 M103，Issue 稿 M119，PR 稿 loops），避免误计或跨分支引用。完整修复已包含这些改动。
+updates/D05-issue.md,D05,#1962,窄块写回、周期掩码与前缀扫描,已包含计数修复,M175,M175,,,issues/M175-issue.md prs/M175-pr.md,扫描需要逐项读保护（PR #1954），否则被屏蔽值会进入前缀。带孔尾块还需要空核零计数（Issue 稿 M175，PR 稿 M175）和循环展开中的常量与分支处理（Issue 稿 M103，Issue 稿 M119，PR 稿 loops），避免误计或跨分支引用。完整修复已包含这些改动。
+updates/D05-issue.md,D05,#1962,窄块写回、周期掩码与前缀扫描,部分共享,M103、M119,loops,,,issues/M103-issue.md issues/M119-issue.md prs/loops-pr.md,扫描需要逐项读保护（PR #1954），否则被屏蔽值会进入前缀。带孔尾块还需要空核零计数（Issue 稿 M175，PR 稿 M175）和循环展开中的常量与分支处理（Issue 稿 M103，Issue 稿 M119，PR 稿 loops），避免误计或跨分支引用。完整修复已包含这些改动。
+prs/D05-pr.md,D05,,窄块写回、周期掩码与前缀扫描,已包含读保护,,,,#1954,,扫描需要逐项读保护（PR #1954），否则被屏蔽值会进入前缀。带孔尾块还需要空核零计数（Issue 稿 M175，PR 稿 M175）和循环展开中的常量与分支处理（Issue 稿 M103，Issue 稿 M119，PR 稿 loops），避免误计或跨分支引用。完整修复已包含这些改动。
+prs/D05-pr.md,D05,,窄块写回、周期掩码与前缀扫描,已包含计数修复,M175,M175,,,issues/M175-issue.md prs/M175-pr.md,扫描需要逐项读保护（PR #1954），否则被屏蔽值会进入前缀。带孔尾块还需要空核零计数（Issue 稿 M175，PR 稿 M175）和循环展开中的常量与分支处理（Issue 稿 M103，Issue 稿 M119，PR 稿 loops），避免误计或跨分支引用。完整修复已包含这些改动。
+prs/D05-pr.md,D05,,窄块写回、周期掩码与前缀扫描,部分共享,M103、M119,loops,,,issues/M103-issue.md issues/M119-issue.md prs/loops-pr.md,扫描需要逐项读保护（PR #1954），否则被屏蔽值会进入前缀。带孔尾块还需要空核零计数（Issue 稿 M175，PR 稿 M175）和循环展开中的常量与分支处理（Issue 稿 M103，Issue 稿 M119，PR 稿 loops），避免误计或跨分支引用。完整修复已包含这些改动。
+updates/F17-issue.md,F17,#1248,cluster 路径的 FP32 exp2 底数,仅代码交叠,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,底数转换可独立修复。它和 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）改动同一降层文件，但指数底数不依赖 BF16 舍入。
+prs/F17-pr.md,F17,,cluster 路径的 FP32 exp2 底数,仅代码交叠,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,底数转换可独立修复。它和 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）改动同一降层文件，但指数底数不依赖 BF16 舍入。
+updates/F21-issue.md,F21,#1458,SDNN 周期读取和跨行扩宽,无单列外部编号,,,,,,无其他源码修复依赖。周期分段与跨行偏移由同一读取路径处理，实测范围限于本次使用的 SDNN 预编译对象。
+updates/F21-pr.md,F21,#1465,SDNN 周期读取和跨行扩宽,无单列外部编号,,,,,,无其他源码修复依赖。周期分段与跨行偏移由同一读取路径处理，实测范围限于本次使用的 SDNN 预编译对象。
+updates/F22-issue.md,F22,#1640,广播常量折叠的类型检查,无单列外部编号,,,,,,无其他修复依赖。断言发生在广播常量折叠阶段，源和目标元素类型均可在编译时取得。
+updates/F22-pr.md,F22,#1641,广播常量折叠的类型检查,无单列外部编号,,,,,,无其他修复依赖。断言发生在广播常量折叠阶段，源和目标元素类型均可在编译时取得。
+updates/F24-issue.md,F24,#1642,BF16 中点舍入、NaN 与共享加载,无单列外部编号,,,,,,无其他修复依赖。中点取偶和 NaN 保留都由 BF16 写回路径决定。
+updates/F24-pr.md,F24,#1643,BF16 中点舍入、NaN 与共享加载,无单列外部编号,,,,,,无其他修复依赖。中点取偶和 NaN 保留都由 BF16 写回路径决定。
+issues/M09-issue.md,M09,,长内核名的缓存与 ELF 文件名,仅代码交叠,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,长文件名可独立修复。它和 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）都改动 `triton_xpu.cc`，重叠仅涉及源码上下文。
+prs/M09-pr.md,M09,,长内核名的缓存与 ELF 文件名,仅代码交叠,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,长文件名可独立修复。它和 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）都改动 `triton_xpu.cc`，重叠仅涉及源码上下文。
+issues/M124-issue.md,M124,,Softmax 物理行距与标量写回窗口,仅代码交叠,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,物理行距与列窗口可独立修复。BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）涉及同一写回文件，但不决定行首地址。
+prs/M124-pr.md,M124,,Softmax 物理行距与标量写回窗口,仅代码交叠,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,物理行距与列窗口可独立修复。BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）涉及同一写回文件，但不决定行首地址。
+issues/M128-issue.md,M128,,跨列 DMA、物理行距与逐列回填,范围对照,,,,#1720,,无其他修复依赖。已有的加载谓词保护（PR #1720）和逐项读保护（PR #1954）未覆盖物理行首、本地步幅和逐列回填。
+issues/M128-issue.md,M128,,跨列 DMA、物理行距与逐列回填,范围对照,,,,#1954,,无其他修复依赖。已有的加载谓词保护（PR #1720）和逐项读保护（PR #1954）未覆盖物理行首、本地步幅和逐列回填。
+prs/M128-pr.md,M128,,跨列 DMA、物理行距与逐列回填,范围对照,,,,#1720,,无其他修复依赖。已有的加载谓词保护（PR #1720）和逐项读保护（PR #1954）未覆盖物理行首、本地步幅和逐列回填。
+prs/M128-pr.md,M128,,跨列 DMA、物理行距与逐列回填,范围对照,,,,#1954,,无其他修复依赖。已有的加载谓词保护（PR #1720）和逐项读保护（PR #1954）未覆盖物理行首、本地步幅和逐列回填。
+issues/M139-issue.md,M139,,标量 erf 的除法精度与符号零,无单列外部编号,,,,,,无其他修复依赖。除法精度和零的符号均由设备库标量 erf 表达式决定，调用方无需提供额外信息。
+prs/M139-pr.md,M139,,标量 erf 的除法精度与符号零,无单列外部编号,,,,,,无其他修复依赖。除法精度和零的符号均由设备库标量 erf 表达式决定，调用方无需提供额外信息。
+issues/M168-issue.md,M168,,IR 重试与预算下限,无单列外部编号,,,,,,无其他修复依赖。编译入口保留原始 IR 和预算，重试时可以重新解析并限制预算下限。
+prs/M168-pr.md,M168,,IR 重试与预算下限,无单列外部编号,,,,,,无其他修复依赖。编译入口保留原始 IR 和预算，重试时可以重新解析并限制预算下限。
+issues/M175-issue.md,M175,,多结果归约的尾掩码与空核计数,范围重叠,D05,D05,#1962,,updates/D05-issue.md prs/D05-pr.md,逐元素尾掩码与空核零计数决定有效计数。窄块扫描修复（Issue #1962，PR 稿 D05）也包含这段逻辑，归约本身不依赖扫描。
+prs/M175-pr.md,M175,,多结果归约的尾掩码与空核计数,范围重叠,D05,D05,#1962,,updates/D05-issue.md prs/D05-pr.md,逐元素尾掩码与空核零计数决定有效计数。窄块扫描修复（Issue #1962，PR 稿 D05）也包含这段逻辑，归约本身不依赖扫描。
+issues/M189-issue.md,M189,,分析目标的 TableGen 依赖,无单列外部编号,,,,,,依赖核心和 GPU 两组 TableGen 生成头文件。仅声明核心目标时，冷构建仍可能找不到 `CTAEncodingAttr.h.inc`。本修复包含两组声明。
+prs/M189-pr.md,M189,,分析目标的 TableGen 依赖,无单列外部编号,,,,,,依赖核心和 GPU 两组 TableGen 生成头文件。仅声明核心目标时，冷构建仍可能找不到 `CTAEncodingAttr.h.inc`。本修复包含两组声明。
+issues/M197-issue.md,M197,,短行向量宽度与多行 DMA 保护,无单列外部编号,,,,,,短行向量宽度与逐行 DMA 保护缺一不可。前者避免零宽向量，后者避免末块跨行越界，两项都在本修复内。
+prs/M197-pr.md,M197,,短行向量宽度与多行 DMA 保护,无单列外部编号,,,,,,短行向量宽度与逐行 DMA 保护缺一不可。前者避免零宽向量，后者避免末块跨行越界，两项都在本修复内。
+issues/M202-issue.md,M202,,解释器向零舍入和 FP64 直接写回,同文件独立问题,M203,M202,,,issues/M203-issue.md prs/M202-pr.md,显式向零舍入由解释器完成，不依赖设备算术。FP64 到 BF16 的二次舍入（Issue 稿 M203，PR 稿 M202）属于同一文件中的另一条路径。
+issues/M203-issue.md,M203,,解释器向零舍入和 FP64 直接写回,同文件独立问题,M202,M202,,,issues/M202-issue.md prs/M202-pr.md,写回依赖原始 FP64 操作数。经 FP32 中转会丢失与舍入中点的相对位置，单修向零舍入（Issue 稿 M202，PR 稿 M202）无法恢复这些信息。
+prs/M202-pr.md,M202,,解释器向零舍入和 FP64 直接写回,无单列外部编号,,,,,,无其他修复依赖。向零舍入和 FP64 直接写回都由解释器处理，设备只参与存储对照。
+issues/M68-issue.md,M68,,二维短行逐点核的按行分派,不同路径,M197,M197,,,issues/M197-issue.md prs/M197-pr.md,无其他修复依赖。逐点核的问题发生在列核心分派阶段，与短行 Softmax 的向量选择和 DMA 保护（Issue 稿 M197，PR 稿 M197）不同。
+prs/M68-pr.md,M68,,二维短行逐点核的按行分派,不同路径,M197,M197,,,issues/M197-issue.md prs/M197-pr.md,无其他修复依赖。逐点核的问题发生在列核心分派阶段，与短行 Softmax 的向量选择和 DMA 保护（Issue 稿 M197，PR 稿 M197）不同。
+updates/N01-issue.md,N01,#1645,KL3 向量指数的成组搬运,无单列外部编号,,,,,,无其他修复依赖。成组搬运只改变 FP32 通道的取放方式，指数函数的计算规则不变。
+updates/N01-pr.md,N01,#1646,KL3 向量指数的成组搬运,无单列外部编号,,,,,,无其他修复依赖。成组搬运只改变 FP32 通道的取放方式，指数函数的计算规则不变。
+issues/U05-issue.md,U05,,FP32 tanh 饱和与近零精度,共享实现,M192,M174,,,issues/M192-issue.md prs/M174-pr.md,FP32 tanh 可独立修复。低精度标量 tanh（Issue 稿 M192，PR 稿 M174）也使用该 FP32 实现，因而共享饱和与近零处理逻辑。
+prs/U05-pr.md,U05,,FP32 tanh 饱和与近零精度,共享实现,M192,M174,,,issues/M192-issue.md prs/M174-pr.md,FP32 tanh 可独立修复。低精度标量 tanh（Issue 稿 M192，PR 稿 M174）也使用该 FP32 实现，因而共享饱和与近零处理逻辑。
+updates/U07-issue.md,U07,#1651,SDNN SiLU 查表和缓存,不同路径,U24,U24,,,issues/U24-issue.md prs/U24-pr.md,无其他源码修复依赖。SiLU 表项与步长缓存键由 SDNN 后端维护，KL3 FP32 路径不依赖公开 exp2 的性能修复（Issue 稿 U24，PR 稿 U24）。
+updates/U07-pr.md,U07,#1652,SDNN SiLU 查表和缓存,不同路径,U24,U24,,,issues/U24-issue.md prs/U24-pr.md,无其他源码修复依赖。SiLU 表项与步长缓存键由 SDNN 后端维护，KL3 FP32 路径不依赖公开 exp2 的性能修复（Issue 稿 U24，PR 稿 U24）。
+issues/U08a-issue.md,U08a,,在线 Softmax 行索引布局,无单列外部编号,,,,,,无其他修复依赖。地址偏移的行索引来源可从写回指针恢复，归约算法不受影响。
+prs/U08a-pr.md,U08a,,在线 Softmax 行索引布局,无单列外部编号,,,,,,无其他修复依赖。地址偏移的行索引来源可从写回指针恢复，归约算法不受影响。
+prs/U09-pr.md,U09,,Add + LayerNorm 交换分支回归,已有功能,,,,#1797,,回归测试基于已有分支布局修复（PR #1797）。它验证互换分支后仍能在完整网格上正确写回，仅增加测试。
+issues/U12-issue.md,U12,,SM86 兼容参数的 KL3 目标选择,无单列外部编号,,,,,,依赖驱动返回实际 KL3 目标。SM86 只是兼容参数，不能直接作为 XPU 架构号。该查询接口已存在。
+prs/U12-pr.md,U12,,SM86 兼容参数的 KL3 目标选择,无单列外部编号,,,,,,依赖驱动返回实际 KL3 目标。SM86 只是兼容参数，不能直接作为 XPU 架构号。该查询接口已存在。
+issues/U13-issue.md,U13,,核内张量描述符转换,无单列外部编号,,,,,,无其他修复依赖。描述符的基址、行距及偏移可由内核内描述符转换直接提供给 DMA。
+prs/U13-pr.md,U13,,核内张量描述符转换,无单列外部编号,,,,,,无其他修复依赖。描述符的基址、行距及偏移可由内核内描述符转换直接提供给 DMA。
+issues/U14-issue.md,U14,,TLE 连续 BF16 全局块暂存,功能,U13,U13,,,issues/U13-issue.md prs/U13-pr.md,依赖核内张量描述符转换（Issue 稿 U13，PR 稿 U13）。BF16 暂存通过描述符发起 DMA，缺少基址、行距和偏移转换时，全局读写无法编译。
+prs/U14-pr.md,U14,,TLE 连续 BF16 全局块暂存,功能,U13,U13,,,issues/U13-issue.md prs/U13-pr.md,依赖核内张量描述符转换（Issue 稿 U13，PR 稿 U13）。BF16 暂存通过描述符发起 DMA，缺少基址、行距和偏移转换时，全局读写无法编译。
+prs/U16-pr.md,U16,,XPU 的 TLE DSA 本地指针接口,不同后端,,,#1111,,,复用 XPU 既有的本地分配和索引接口。Ascend 的本地指针问题（Issue #1111）属于另一后端，XPU 实现不依赖该修复。
+issues/U19-issue.md,U19,,连续 FP32 激活的双缓冲预取,仅代码交叠,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,双缓冲预取可独立验证。它和 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）共用后端绑定文件，预取本身不依赖舍入规则。
+prs/U19-pr.md,U19,,连续 FP32 激活的双缓冲预取,仅代码交叠,F24,F24,#1642,#1643,updates/F24-issue.md updates/F24-pr.md,双缓冲预取可独立验证。它和 BF16 舍入修复（Issue #1642，PR #1643，稿号 F24）共用后端绑定文件，预取本身不依赖舍入规则。
+issues/U20-issue.md,U20,,教程 LayerNorm 的 FP32 中心化,无单列外部编号,,,,,,无其他修复依赖。误差出在教程前向对大偏置输入的直接求和，未经过 XDNN 的分块归约。
+prs/U20-pr.md,U20,,教程 LayerNorm 的 FP32 中心化,无单列外部编号,,,,,,无其他修复依赖。误差出在教程前向对大偏置输入的直接求和，未经过 XDNN 的分块归约。
+issues/U24-issue.md,U24,,公开 FP32 exp2 的正溢出与精度,不同路径,F17,F17,#1248,,updates/F17-issue.md prs/F17-pr.md,无其他修复依赖。公开设备函数和 cluster 底数转换（Issue #1248，PR 稿 F17）走不同路径。正溢出发生在公开设备函数内部。
+prs/U24-pr.md,U24,,公开 FP32 exp2 的正溢出与精度,不同路径,F17,F17,#1248,,updates/F17-issue.md prs/F17-pr.md,无其他修复依赖。公开设备函数和 cluster 底数转换（Issue #1248，PR 稿 F17）走不同路径。正溢出发生在公开设备函数内部。
+issues/U26b-issue.md,U26b,,私有 LM 掩码加载和回填,不同路径,U26h,U26h,,,issues/U26h-issue.md prs/U26h-pr.md,掩码读取只依赖指针、谓词和回填值的布局一致。写入保护与同步复制屏障（Issue 稿 U26h，PR 稿 U26h）不参与该加载路径。
+prs/U26b-pr.md,U26b,,私有 LM 掩码加载和回填,不同路径,U26h,U26h,,,issues/U26h-issue.md prs/U26h-pr.md,掩码读取只依赖指针、谓词和回填值的布局一致。写入保护与同步复制屏障（Issue 稿 U26h，PR 稿 U26h）不参与该加载路径。
+issues/U26c-issue.md,U26c,,短 DMA 复制后的描述符填充,不同路径,U26h,U26h,,,issues/U26h-issue.md prs/U26h-pr.md,短 DMA 的尾部填充取决于描述符的零或 NaN 语义，与整块同步复制前的旧写入处理（Issue 稿 U26h，PR 稿 U26h）无关。
+prs/U26c-pr.md,U26c,,短 DMA 复制后的描述符填充,不同路径,U26h,U26h,,,issues/U26h-issue.md prs/U26h-pr.md,短 DMA 的尾部填充取决于描述符的零或 NaN 语义，与整块同步复制前的旧写入处理（Issue 稿 U26h，PR 稿 U26h）无关。
+issues/U26e-issue.md,U26e,,按轴归约的列布局与私有内存对齐,共享实现,U26h,U26h,,,issues/U26h-issue.md prs/U26h-pr.md,按轴归约可独立修复。私有 LM 的 64 字节对齐也用于宽块同步复制（Issue 稿 U26h，PR 稿 U26h），两条路径共用这一布局要求。
+prs/U26e-pr.md,U26e,,按轴归约的列布局与私有内存对齐,共享实现,U26h,U26h,,,issues/U26h-issue.md prs/U26h-pr.md,按轴归约可独立修复。私有 LM 的 64 字节对齐也用于宽块同步复制（Issue 稿 U26h，PR 稿 U26h），两条路径共用这一布局要求。
+issues/U27a-issue.md,U27a,,轮转缓冲区的指针地址空间,无单列外部编号,,,,,,无其他修复依赖。当前轮转缓冲区已携带正确地址空间，地址计算可直接沿用其指针类型。
+prs/U27a-pr.md,U27a,,轮转缓冲区的指针地址空间,无单列外部编号,,,,,,无其他修复依赖。当前轮转缓冲区已携带正确地址空间，地址计算可直接沿用其指针类型。
+issues/U33-issue.md,U33,,JIT 参数绑定、回调与常量缓存键,部分共享,D03,D03,,,issues/D03-issue.md prs/D03-pr.md,关键字调用复用依赖统一参数绑定。只按网格维度缓存（Issue 稿 D03，PR 稿 D03）仍不能消除每次调用时重复解析实参的开销。
+issues/U34-issue.md,U34,,JIT 参数绑定、回调与常量缓存键,无单列外部编号,,,,,,代理可复用调用入口，但实际发射依赖当前设备缓存和预钩子。私有内核缓存会绕开清理和新增钩子。
+issues/U35-issue.md,U35,,JIT 参数绑定、回调与常量缓存键,无单列外部编号,,,,,,回调依赖后端实际提供的选项。缺少合作网格字段时可按关闭处理，无需后端实现合作网格功能。
+issues/U36-issue.md,U36,,JIT 参数绑定、回调与常量缓存键,数值互补,U37,U37,,,issues/U37-issue.md prs/U37-pr.md,缓存查找依赖常量类型与浮点位型。缓存区分正负零后，最终写回仍需标量构造保留符号（Issue 稿 U37，PR 稿 U37）。
+prs/U33-pr.md,U33,,JIT 参数绑定、回调与常量缓存键,范围重叠,D03,D03,,,issues/D03-issue.md prs/D03-pr.md,无独立前置。绑定参数后可取得实际网格维度，因此本修复也覆盖等价网格回调的缓存问题（Issue 稿 D03，PR 稿 D03）。
+issues/U37-issue.md,U37,,标量负零构造,数值,U36,U33,,,issues/U36-issue.md prs/U33-pr.md,依赖 JIT 按类型和位型区分常量（Issue 稿 U36，PR 稿 U33）。若正负零共用缓存键，即使标量构造保留符号，仍可能复用正零内核。
+prs/U37-pr.md,U37,,标量负零构造,数值,U36,U33,,,issues/U36-issue.md prs/U33-pr.md,依赖 JIT 按类型和位型区分常量（Issue 稿 U36，PR 稿 U33）。若正负零共用缓存键，即使标量构造保留符号，仍可能复用正零内核。
+issues/M103-issue.md,M103,,循环展开、索引布局与状态切片,同一修复内配套,M119,loops,,,issues/M119-issue.md prs/loops-pr.md,常量宽度依赖实际切片形状。带孔掩码还依赖同一 PR 内的分支值映射（Issue 稿 M119，PR 稿 loops），单改常量类型无法消除跨分支引用。
+issues/M119-issue.md,M119,,循环展开、索引布局与状态切片,无单列外部编号,,,,,,依赖循环初值、区域参数和结果的一致映射。仅缩小张量宽度，仍可能在分支外引用分支内的定义。
+issues/M135-issue.md,M135,,循环展开、索引布局与状态切片,无单列外部编号,,,,,,二分查找依赖循环参数、条件传值和退出结果使用相同的切片宽度，否则循环边界上的类型仍不一致。
+issues/M140-issue.md,M140,,循环展开、索引布局与状态切片,无单列外部编号,,,,,,均值、中心平方和与计数共同参与 Welford 合并，三者的初值和循环状态必须采用相同的切片范围。
+issues/M141-issue.md,M141,,循环展开、索引布局与状态切片,无单列外部编号,,,,,,升维后的布局依赖切片的实际形状和插入轴。沿用原张量的维度会让后续广播不匹配。
+issues/M169-issue.md,M169,,循环展开、索引布局与状态切片,无单列外部编号,,,,,,同一索引同时用于二维读取和一维写回。去除单元素维度依赖使用点的目标布局，直接改写共享索引会破坏其他使用点。
+issues/M31-issue.md,M31,,循环展开、索引布局与状态切片,无单列外部编号,,,,,,广播索引依赖单元素范围折叠和目标秩重建。只改变范围长度仍会保留错误的索引形状。
+issues/M32-issue.md,M32,,循环展开、索引布局与状态切片,无单列外部编号,,,,,,布尔累加器与循环条件、退出值必须同步切片，否则大分块下的布尔归约仍会遇到宽度冲突。
+prs/loops-pr.md,loops,,循环展开、索引布局与状态切片,部分共享,D05,D05,#1962,,updates/D05-issue.md prs/D05-pr.md,无其他修复依赖。索引、常量和循环状态必须按同一宽度切片，否则类型不一致。其中的常量和分支处理也用于窄块扫描（Issue #1962，PR 稿 D05）。
+issues/M158-issue.md,M158,,MiniLM 掩码双归约的错误候选,仅复现,U12,U12,,,issues/U12-issue.md prs/U12-pr.md,基线复现依赖 SM86 兼容参数映射到 KL3 的修复（Issue 稿 U12，PR 稿 U12），否则编译停在不存在的 `xpu86` 目标。目标选择不能修正双归约的错误计数。
+supplement/U09-issue.md,U09,,Add + LayerNorm 交换分支回归,已有功能,,,,#1797,,回归测试基于已有分支布局修复（PR #1797）。它验证互换分支后仍能在完整网格上正确写回，仅增加测试。
+supplement/U16-issue.md,U16,,XPU 的 TLE DSA 本地指针接口,不同后端,,,#1111,,,复用 XPU 既有的本地分配和索引接口。Ascend 的本地指针问题（Issue #1111）属于另一后端，XPU 实现不依赖该修复。
