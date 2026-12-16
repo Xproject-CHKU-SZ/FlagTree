@@ -83,3 +83,42 @@ the original and what was changed during the port.
   `undefined symbol: ...UndefinedTensorImpl..._singleton`. The torch
   libraries are therefore linked with `--no-as-needed` in
   `get_cc_cmd()` of `third_party/ascend/backend/backend_register.py`.
+
+## Known issues
+
+These are the failures that are known to be there and that are not caused by
+a change on this branch. A run of the unit tests is expected to show them.
+
+* `third_party/ascend/unittest/pytest_ut/test_03_matrix_multiplication.py`
+  produces `nan` and `inf` in the result. The kernel splits the output over
+  two vector cores with `extension.parallel(0, 2, bind_sub_block=True)`, and
+  the result of that split is not correct: the same kernel without the
+  `extension.parallel` loop matches the reference exactly, while the loop
+  version writes `nan` and `inf` into a part of the output and leaves the
+  rest of it untouched. The values that come out depend on what was in the
+  unified buffer before, so the kernel reads memory that it does not own.
+  The Ascend workflow ignores the file for the same reason, see
+  `.github/workflows/ascend3.5-910b-test.yml`.
+* `third_party/ascend/unittest/generalization_cases/test_device_print.py`
+  runs its kernel in a subprocess and that subprocess aborts. The same kernel
+  runs fine in process, see
+  `third_party/ascend/unittest/pytest_ut/test_device_print.py`.
+* `third_party/ascend/unittest/generalization_cases/test_static_print_and_assert_op.py`
+  aborts the process as well, because it prints a tensor with
+  `tl.static_print`. The copy in `pytest_ut` skips its cases for the same
+  reason.
+* The three `*_mindspore.py` files of the generalization cases need the
+  `mindspore` package, which is not part of the Ascend image.
+* A part of the generalization cases fails to compile because the kernel
+  needs more unified buffer than the device has:
+
+      error: ub overflow, requires 1612544 bits while 1572864 bits available!
+
+  The cases are in `test_general_split.py`, `test_broadcast.py`,
+  `test_sort.py`, `test_general_tensor_descriptor.py` and
+  `test_associative_scan.py`. They fail the same way without the changes of
+  this branch.
+* The conversion passes of the Ascend backend live in the incubated namespace
+  of the FLIR tree, so their command line names end in `-incubated`. The
+  `Conversion` tests of `third_party/ascend/unittest/` use the names of the
+  passes that are registered in `triton-opt`.
