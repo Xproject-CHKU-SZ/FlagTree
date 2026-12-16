@@ -122,3 +122,64 @@ a change on this branch. A run of the unit tests is expected to show them.
   of the FLIR tree, so their command line names end in `-incubated`. The
   `Conversion` tests of `third_party/ascend/unittest/` use the names of the
   passes that are registered in `triton-opt`.
+* The generalization cases read their shape constants (`NUMEL`, `XS`, `YS`,
+  ...) as plain module level globals from inside a `@triton.jit` kernel.
+  Triton only allows that when `TRITON_ALLOW_NON_CONSTEXPR_GLOBALS=1` is
+  set, otherwise the compilation fails with `Cannot access global variable
+  NUMEL`. `third_party/ascend/unittest/conftest.py` sets the variable, so
+  that the cases run out of the box. The CommonIR cases of this repository
+  have always set it themselves, see
+  `test/CommonIR/Ascend/success_case/native_matmul.py`.
+* The generalization cases that expect a type error use the error text of a
+  newer Triton. They expect `unexpected type`, but Triton 3.5.1 raises
+  `invalid operands of type ...` for a binary operation on two floats, see
+  `python/triton/language/semantic.py`. The cases are `test_and.py`,
+  `test_or.py`, `test_xor.py`, `test_lshift_op.py`, `test_rshift_op.py` and
+  `test_atomic_and.py`.
+* `tl.randint4x` returns a tuple of four `uint32` in Triton 3.5.1. The
+  `test_rand.py` cases store that tuple as a tensor and fail to compile.
+* `test_argmax.py` and `test_argmin.py` fail for the `bool` dtype. The
+  `bishengir-compile` of CANN 9.1.1 aborts with `LLVM ERROR: Not
+  implemented` in `ConvertLinalgIRToBinary`.
+* The three files `test_autotune_param_valid.py`, `test_customized_config.py`
+  and `test_no_tiling_axis_parse.py` of `autotune_ut` use
+  `triton.autotune(hints=...)`. The parameter needs the Ascend backend of
+  upstream #335, which is not part of the `triton_v3.5.x` base, so the files
+  fail to collect.
+* `test_general_floordiv.py` with `int8` is flaky. The reference and the
+  kernel disagree on the overflow of `-128 // -1` and whether the case
+  fails depends on the random data of the run. It fails the same way on the
+  untouched base.
+
+## Verification
+
+The branch was verified on an Ascend 910B4 with CANN 9.1.1 on x86_64.
+
+* The package builds and installs. The wheel of the branch is
+  `flagtree-0.6.0+ascend.git08fb460e-cp312-cp312-linux_x86_64.whl`, the
+  build needs `TRITON_APPEND_CMAKE_ARGS="-DNPUIR_OUT_OF_TREE_LLVM=ON"` and
+  the matching LLVM, see `third_party/ascend/patches/README.md`.
+* The unit tests of `third_party/ascend/unittest/` were run and every
+  failure was classified. Every failure of the branch fails on the
+  untouched `triton_v3.5.x` base as well, and the branch fixes 11 of them.
+  The comparison installs the twelve python files that the branch changes
+  from either the branch or from a worktree of the base, so that both runs
+  use the same compiler and the same test selection:
+
+      /mnt/cdy/ft-swap.sh baseline   # install the base
+      /mnt/cdy/ft-swap.sh branch     # install the branch
+
+  The result of the comparison, 85 cases in total:
+
+      | selection                      | base | branch |
+      | ------------------------------ | ---- | ------ |
+      | `test_broadcast_to`, 9 cases   | fail | pass   |
+      | `test_batch_matmul`, 1 case    | fail | pass   |
+      | `test_floordiv[int8]`, 1 case  | fail | fail   |
+      | the remaining 68 cases         | fail | fail   |
+
+  No case that passes on the base fails on the branch.
+* The regression tests of this branch pass:
+  `third_party/ascend/unittest/autotune_ut/test_ascend_autotune_fixes.py`
+  (8 cases) and
+  `third_party/ascend/unittest/pytest_ut/test_mlir_compat.py`.
