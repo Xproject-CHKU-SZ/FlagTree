@@ -241,7 +241,7 @@ def compile(src, target=None, options=None, _env_vars=None):
         src = IRSource(src, context, backend)
 
     extra_options = src.parse_options()
-    options = backend.parse_options(dict(options or dict(), **extra_options))
+    option_dict = dict(options or dict(), **extra_options)
     # A source that starts at the bytecode stage needs the bytecode flow. The
     # custom ops of FlagGems do that, they hand in their own MLIR and ask for
     # the "mlirbc" stage. The textual flow is the default because the
@@ -249,8 +249,9 @@ def compile(src, target=None, options=None, _env_vars=None):
     # than Triton, but a source that asks for the bytecode stage has to get
     # it. The option is set before the cache key is computed, so that the two
     # flows do not share a cache entry.
-    if getattr(src, "ext", None) == "mlirbc" and not options.use_bytecode:
-        options.use_bytecode = True
+    if getattr(src, "ext", None) == "mlirbc":
+        option_dict["use_bytecode"] = True
+    options = backend.parse_options(option_dict)
     # create cache manager
     env_vars = get_cache_invalidating_env_vars() if _env_vars is None else _env_vars
     key = get_cache_key(src, backend, options, env_vars=env_vars)
