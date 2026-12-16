@@ -18,8 +18,18 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 
+import os
+
 import pytest
 import torch
+
+# The generalization cases read their shape constants (NUMEL, XS, YS, ...)
+# as plain module level globals from inside a @triton.jit'ed kernel. Triton
+# only allows that when the non-constexpr globals are enabled, otherwise the
+# compilation fails with "Cannot access global variable NUMEL ...". The
+# CommonIR cases of this repository already set the variable themselves, see
+# test/CommonIR/Ascend/success_case/native_matmul.py.
+os.environ.setdefault("TRITON_ALLOW_NON_CONSTEXPR_GLOBALS", "1")
 
 
 @pytest.fixture(scope="session", autouse=True)
