@@ -59,6 +59,13 @@ def __getattr__(name):
         from .testing import do_bench_npu
         globals()["do_bench_npu"] = do_bench_npu
         return do_bench_npu
+    if name == "testing":
+        # `triton.backends.ascend.testing` was an attribute of this package
+        # before, because the module was imported here. Code that reaches it
+        # through the package, `triton.backends.ascend.testing.do_bench_npu`,
+        # needs the attribute to exist, so import the module on demand.
+        import importlib
+        return importlib.import_module(".testing", __name__)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
