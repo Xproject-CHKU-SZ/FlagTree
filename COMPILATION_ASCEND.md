@@ -96,6 +96,16 @@ the original and what was changed during the port.
   `ValueError: 'mlirbc' is not in list`. The option is set before the cache
   key is computed, so that the two flows do not share a cache entry.
 
+* The cache of the runtime was hardened twice by the original author. The
+  commit that the branch of the original author ships, `c241d5b`, reads a
+  group file with a guarded json load, but it still accepts a group whose
+  child paths are not a mapping and it removes the temporary directory with
+  `os.removedirs()`, which fails when the directory is not empty. The later
+  backport of the original author, `69da0e487`, checks the type of the child
+  paths, cleans the temporary file and its directory in a `finally` block and
+  keeps the parent directory. The cache of this branch is the same as the
+  cache of the original author.
+
 ## Known issues
 
 These are the failures that are known to be there and that are not caused by
