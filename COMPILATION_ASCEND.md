@@ -200,3 +200,12 @@ The branch was verified on an Ascend 910B4 with CANN 9.1.1 on x86_64.
   the textual flow of this branch 352 of the 511 cases pass, with the
   untouched base only 113 of them pass, because the base cannot compile the
   kernels at all.
+* The paired sort of the Ascend backend of FlagGems asks for the bytecode
+  flow, because it rewrites the IR of the operator after the conversion into
+  Linalg IR. The bytecode flow cannot run with the toolchain of CANN 9.1.1:
+  the bytecode is written by the MLIR 22 of Triton and read by the
+  `bishengir-opt` of CANN, which is built against LLVM 19, and the reader
+  rejects the bytecode of the writer with `expected
+  mlir::FlatSymbolRefAttr`. The operators that reach the paired sort through
+  their backward pass, `gather` and `scatter_reduce` for example, fail with
+  it. The failure is the same without the changes of this branch.
