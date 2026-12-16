@@ -83,6 +83,18 @@ the original and what was changed during the port.
   `undefined symbol: ...UndefinedTensorImpl..._singleton`. The torch
   libraries are therefore linked with `--no-as-needed` in
   `get_cc_cmd()` of `third_party/ascend/backend/backend_register.py`.
+* The Ascend backend has two compilation flows. The bytecode flow emits the
+  bytecode with `triton-mlir-opt` and reads it back with `bishengir-opt`, the
+  textual flow hands the IR of Triton to `bishengir-compile` as text. The
+  bytecode flow needs both tools to be built against the same LLVM, so the
+  textual flow is the default: `normalize_mlir_syntax()` rewrites the IR
+  into the syntax that the toolchain of CANN understands.
+* A source that starts at the bytecode stage still gets the bytecode flow.
+  The custom ops of FlagGems hand in their own MLIR and ask for the
+  `mlirbc` stage, and the stage is not part of the list of the stages in the
+  textual flow, so such a source would fail with
+  `ValueError: 'mlirbc' is not in list`. The option is set before the cache
+  key is computed, so that the two flows do not share a cache entry.
 
 ## Known issues
 
@@ -183,3 +195,8 @@ The branch was verified on an Ascend 910B4 with CANN 9.1.1 on x86_64.
   `third_party/ascend/unittest/autotune_ut/test_ascend_autotune_fixes.py`
   (8 cases) and
   `third_party/ascend/unittest/pytest_ut/test_mlir_compat.py`.
+* The operators of FlagGems that the port of the other repository touches
+  were tested as well, see the FlagTree repository of the FlagGems fork. With
+  the textual flow of this branch 352 of the 511 cases pass, with the
+  untouched base only 113 of them pass, because the base cannot compile the
+  kernels at all.
