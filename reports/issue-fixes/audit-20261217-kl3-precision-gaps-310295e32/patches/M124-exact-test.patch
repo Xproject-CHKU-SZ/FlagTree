@@ -1,0 +1,33 @@
+diff --git a/third_party/xpu/python/test/unit/language/test_pitched_row_softmax.py b/third_party/xpu/python/test/unit/language/test_pitched_row_softmax.py
+--- a/third_party/xpu/python/test/unit/language/test_pitched_row_softmax.py
++++ b/third_party/xpu/python/test/unit/language/test_pitched_row_softmax.py
+@@ -11,8 +11,8 @@
+     r = tl.program_id(0) * 128 + tl.arange(0, 128)[:, None]
+     c = tl.arange(0, COLS)[None, :]
+     m = (r < ROWS) & (c < WIDTH)
+-    v = tl.load(x + r * WIDTH + c, m, other=0.)
+-    b = tl.load(bias + r * PITCH + c, m, other=0.)
++    v = tl.load(x + r * WIDTH + c, m, other=0.).to(tl.float32)
++    b = tl.load(bias + r * PITCH + c, m, other=0.).to(tl.float32)
+     scores = tl.where(m, v + b, -float('inf'))
+     a = tl.exp(scores - tl.max(scores, 1)[:, None])
+     tl.store(out + r * WIDTH + c, a / tl.sum(a, 1)[:, None], m)
+@@ -20,14 +20,16 @@
+ 
+ @pytest.mark.parametrize('pitch', [12, 16, 29, 8192])
+ @pytest.mark.parametrize('scalar', [True, False])
+-def test_pitched_softmax(pitch, scalar):
++@pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16, torch.float32])
++def test_pitched_softmax(pitch, scalar, dtype):
+     n, w = 144, 12
+     rng = torch.Generator().manual_seed(42)
+     x = torch.randn(n, w, generator=rng)
+     b = torch.full((256, pitch), 13.)
+     b[:n, :w] = torch.randn(n, w, generator=rng)
++    x, b = x.to(dtype), b.to(dtype)
+     xg, bg = x.cuda(), b.cuda()
+-    ref = (xg + bg[:n, :w]).softmax(1).cpu()
++    ref = (xg.float() + bg[:n, :w].float()).softmax(1).cpu()
+     storage = torch.full((n * w + 128,), -8191., device="cuda")
+     out = storage[64:-64].view(n, w)
+     _window_bias[(2,)](xg, bg, out, w, pitch, n, 16, is_sdnn=False, num_warps=8,

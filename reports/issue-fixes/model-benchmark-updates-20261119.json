@@ -38628,6 +38628,240 @@
           "path": "work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/follow-up/contrast/interpreter-extensions/U20/receipt.json"
         }
       ]
+    },
+    {
+      "id": "U26b",
+      "date": "2026-12-17",
+      "notes": [
+        "2026-12-17 官方基线 310295e32。TLECoreTiling.cpp 的同类型本地读取直接写入另一个无布局的本地指针。旧候选只修带掩码路径，新增无掩码 FP32 在基线和 73b11d1746ce 上均 0/2。放开掩码限制并保留同形及本地指针判断，候选 a362a7ad6a14 编译 24/24，18 份掩码目标代码逐字节未变。主机检查含 108 个原掩码汇编配置及 6 个无掩码 LLVM 回放，数值、写入次数和保护区通过。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
+      ],
+      "refs": [
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "U26b 逐项验收",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/U26b.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "最小增量与回归",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/patches/U26b-unmasked-delta.patch"
+        },
+        {
+          "label": "相对官方基线的完整候选",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/patches/U26both.patch"
+        },
+        {
+          "label": "原候选无掩码失败",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/receipts/new/added-offline/U26bfix/results.json"
+        },
+        {
+          "label": "新候选编译",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/receipts/new/u26-direct/U26both/results.json"
+        },
+        {
+          "label": "回放及旧二进制比对",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/unmasked-traces.json"
+        }
+      ],
+      "status": "掩码和无掩码候选编译 24/24，主机回放通过，25 项新树实卡待验"
+    },
+    {
+      "id": "M124",
+      "date": "2026-12-17",
+      "notes": [
+        "2026-12-17 官方基线 310295e32。完整 M197 分两轮各处理一行。旧断言误取两次初始化，改为按输入与输出搬运间的写入核对偏移和条数。955fe42bf511 六项窗口及 21 项短行通过，基线和仅末维对照各 0/6。六份窗口和 24 份行距二进制未变。新增整行 FP16 宽 32 对独立参考舍入有 7 处差异，观察前值峰值差 1.49e-8，观察值舍入与公开输出逐位一致。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
+      ],
+      "refs": [
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "M124 逐项验收",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/M124.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "断言增量",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/patches/M124-window-check.patch"
+        },
+        {
+          "label": "窗口与行距离线结果",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/proof.json"
+        },
+        {
+          "label": "前值及写回对照",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/fixtures/test_rows_observed.py"
+        },
+        {
+          "label": "原主机差异",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/receipts/new/added-interpreter/rowPairChecked/suite.xml"
+        },
+        {
+          "label": "观察结果",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/receipts/new/observed-host/rowPairChecked/suite.xml"
+        }
+      ],
+      "status": "完整 M197 组合窗口检查 6/6，原行距 24 项与新增 24 项待实卡复验"
+    },
+    {
+      "id": "M197",
+      "date": "2026-12-17",
+      "notes": [
+        "2026-12-17 官方基线 310295e32。在原短行回执外，组合树按单行分轮写回核对。原断言偏移取样错误，调整后 6/6，M197 单独也为 6/6，不能据此只归因于 M124。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
+      ],
+      "refs": [
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "M197 逐项验收",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/M197.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "两个补丁顺序与组合树",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/window/plan.json"
+        },
+        {
+          "label": "短行与行窗口记录",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/proof.json"
+        }
+      ]
+    },
+    {
+      "id": "D03",
+      "date": "2026-12-17",
+      "notes": [
+        "2026-12-17 官方基线 310295e32。缓存键修复与短块写回分开。原汇编的主机回放在宽 16、32 预测尾部多写 48、32 项，宽 32 与历史设备一致。D03 加 D05 的 433377bb9729 在 12 个配置均未越界，仍待实际调度和四次重复发射。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
+      ],
+      "refs": [
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "D03 逐项验收",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/D03.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "标量汇编主机轨迹",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/scalar-asm.json"
+        },
+        {
+          "label": "历史宽 32 实卡结果",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/bounds.csv"
+        }
+      ]
+    },
+    {
+      "id": "D05",
+      "date": "2026-12-17",
+      "notes": [
+        "2026-12-17 官方基线 310295e32。仅作为 D03 短块边界回归。跳过超出逻辑范围的核心后，三种精度和四个宽度的组合树汇编主机回放无漏写、重复写或越界。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
+      ],
+      "refs": [
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "D05 逐项验收",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/D05.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "组合回放计数",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/scalar-asm.json"
+        }
+      ]
+    },
+    {
+      "id": "M158",
+      "date": "2026-12-17",
+      "notes": [
+        "2026-12-17 官方基线 310295e32。独立短序列池化复现中，重复全局掩码的行步长被用于本地稠密结果。只改行地址仍有计数错误。M128 的独立布局子集 cb25fc1c5154 在 XBLOCK=128 的 18 个主机 LLVM 回放配置中无错误，完整修复加测试树 3db3b7d70a1f 编译和主机解释器各 36/36。合成宽 16 和历史模型现象有差异，缺原模型同输入和实机验证。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
+      ],
+      "refs": [
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "M158 逐项验收",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/M158.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "独立布局对照",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/patches/mask-layout-only.patch"
+        },
+        {
+          "label": "独立回归",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/fixtures/test_masked_pool_rows.py"
+        },
+        {
+          "label": "逐核模拟轨迹",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/traces-all.json"
+        },
+        {
+          "label": "旧模型回放",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/M158-checks.csv"
+        }
+      ],
+      "status": "仅 Issue，合成池化已定位候选布局问题，原模型与实卡待验证"
+    },
+    {
+      "id": "M128",
+      "date": "2026-12-17",
+      "notes": [
+        "2026-12-17 官方基线 310295e32。M158 的独立双归约用例在拆出的三个布局文件和完整 M128 上分别编译 36/36。XBLOCK=128 主机回放 18/18。只作机制对照，不计作原模型或新设备通过。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
+      ],
+      "refs": [
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "M128 逐项验收",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/M128.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "M128 独立回归补充",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/patches/pool-tests.patch"
+        },
+        {
+          "label": "编译和回放说明",
+          "path": "reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/proof.json"
+        }
+      ]
     }
   ],
   "items": [

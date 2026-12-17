@@ -1,0 +1,2208 @@
+[
+  {
+    "number": 1993,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/1993",
+    "name": "短行向量宽度与 DMA 边界",
+    "issues": [
+      "1988"
+    ],
+    "title": "[BACKEND] Check XPU vector width per row and guard masked DMA",
+    "body": "关联 Issue　#1988\n\n在 3840 × 15 的 FP16 掩码 Softmax 中，总元素数能被向量宽度整除，每行却装不下一个完整向量，编译器可能生成零宽张量。多行 DMA 共用逻辑宽度时，行距或末行掩码的差异还可能导致越界写入。\n\n## 修改内容\n\n- `TileAnalysis.cpp` 要求总元素数和末维长度都能被向量宽度整除，避免按整块数据推断单行可以容纳的向量数。\n- `CoreTiling.cpp` 在多行 DMA 遇到行数超过核数的二维 `i1` 掩码时，改为每核一行，保留各行地址和边界判断。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `5db72807f`](https://github.com/f-zhaoweiming/FlagTree/commit/5db72807fb205a980e4b0157498eacb87e0a3e1b)。\n\n- 主机编译由 36/42 提升到 42/42，独立短行实卡测试由 4/31 提升到 31/31，覆盖 FP16、BF16 和 FP32。\n- 6 组写入轨迹均无漏写或越界写入，行尾保护区保持原值。\n\n与 #2044 的 Softmax 行距修复组合后，仍有 24 项实卡用例待验证。\n\n## 复现方法\n\n[M197-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M197-repro.zip)\n\n在 `M197-repro.zip` 解压目录中运行，最后一步核对写入轨迹和保护区。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_xpu_short_rows.py\npython3 -m pytest -q test_row_loads.py -k short_row\npython3 -m pytest -q test_short_probe.py\npython3 check_trace.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `M197` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![短行向量宽度与 DMA 边界的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/M197.png)\n\n</details>\n",
+    "peers": [],
+    "group": "M197",
+    "scope": "与 #2044 的 Softmax 行距修复组合后，仍有 24 项实卡用例待验证。",
+    "source_title": "[BACKEND] XPU 按末维检查向量宽度并保留多行 DMA 的逐行保护",
+    "source_body_sha256": "74b5616be61a9170a5976aa917576915c08677608109fbe66265d33f7e14c555",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "M197",
+        "阶段": "交付补丁",
+        "树标签": "M197",
+        "源码树": "15856c403892625bd627eff9a021a40ae1c6182b",
+        "测试类型": "实卡",
+        "作业": "M197",
+        "实测": "31/31，6 组写入轨迹通过",
+        "退出码": "0",
+        "SHA-256": "31fcdb441719e2f9761da6ad22a2225319fbf2dce93f16dfa5f40b013e7d4a09"
+      },
+      {
+        "组": "M197",
+        "阶段": "交付补丁",
+        "树标签": "M197",
+        "源码树": "15856c403892625bd627eff9a021a40ae1c6182b",
+        "测试类型": "主机套件",
+        "作业": "M197",
+        "实测": "42/42",
+        "退出码": "0",
+        "SHA-256": "bf55d1c07fb92b963cae51577590043829db63f80d2f1942113e82a33b99792f"
+      }
+    ],
+    "assets": {
+      "repro/M197-repro.zip": "379237054e56d8c57e6c3726adeafecb9ad9ba15e355dc9d3294f65696a429f6",
+      "screenshots/M197.png": "1d4b8f2fcc6c481bb685e6a0b58011fed3c4519fd61c973dd33844b0a91080e0"
+    },
+    "head": "5db72807fb205a980e4b0157498eacb87e0a3e1b",
+    "branch": "codex/kl3-m197-310295e32",
+    "verified_tree": "15856c403892625bd627eff9a021a40ae1c6182b",
+    "candidate_tree": "53107589018e529664ef2a29caf088f99cca161b",
+    "on_main": "2b82fc45ee9f60a89633d7c190fc2e47f3d4bfcf",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Analysis/TileAnalysis.cpp",
+        "mode": "100644",
+        "before": "4c3fba5d2c546d8b9dd3d802bf05b9cadc5fa1f9",
+        "after": "4c3fba5d2c546d8b9dd3d802bf05b9cadc5fa1f9",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp",
+        "mode": "100644",
+        "before": "fdf9e4c8d6044df525997f758e4031f0d59ecdd5",
+        "after": "fdf9e4c8d6044df525997f758e4031f0d59ecdd5",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_xpu_short_rows.py",
+        "mode": "100644",
+        "before": "9a188ba6cc6667de6e8c65422cb38039c4be7ca3",
+        "after": "805c0210412373c722ef90c260919c052b006f52",
+        "nonwhite": false
+      }
+    ],
+    "changed": 1,
+    "full_sha256": "8918c8e1e9b9024630215238e9994ab9bb2633e1f60dc0751040e358008da6dc",
+    "revision_sha256": "373b9f16ec4f2ee979016fe343a39b7660b047cd65ce7943a499e9562f04c5e5"
+  },
+  {
+    "number": 1994,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/1994",
+    "name": "私有 LM 掩码写入与同步顺序",
+    "issues": [
+      "1989"
+    ],
+    "title": "[TLE][BACKEND] Guard masked XPU private LM stores and order synchronous DMA",
+    "body": "关联 Issue　#1989\n\n私有本地内存（LM）分块后，写入掩码仍沿用原布局，导致 6 个用例无法编译。即使改用 `tl.where`，宽 256 和 512 的行和也可能出错，原因包括 BF16 通道重排和同步 DMA 复用尚未完成写入的缓冲区。\n\n## 修改内容\n\n- `TLECoreTiling.cpp` 只在私有 LM 写入点转换掩码布局，保留同一谓词的其他使用点。\n- `Vectorize.cpp` 对依赖通道索引的选择操作保持加载顺序，跳过无法逐元素判断掩码的打包写入。\n- `LoadStoreOpToLLVM.cpp` 逐元素保护私有 LM 写入，缓冲区按 64 字节对齐，仅在同步 DMA 写入私有 LM 前插入 `mfence`。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `f93d2ea18`](https://github.com/f-zhaoweiming/FlagTree/commit/f93d2ea1896232a390a3adf34766c1afa08ec128)。\n\n- 主机编译由 6/12 提升到 12/12。基线实卡原例通过 2/12，4 个 `select` 对照的最大绝对误差为 1207 至 2316。\n- 独立补丁的扩展套件通过 88/88，涵盖边界保护和连续更换输入。宽 128、256、512 的 FP32 补测通过 6/6。\n- 含列归约改动的另一种补丁顺序单独通过 80/80。\n\n连续更换输入的 8 组用例只在独立补丁上执行，组合回归未覆盖这 8 组。\n\n## 复现方法\n\n[U26h-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U26h-repro.zip) · [U26h-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U26h-precision.zip)\n\n在 `U26h-repro.zip` 解压目录中运行。首个 pytest 命令可在基线上复现编译失败，最后一组检查连续更换输入。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_local_store.py -k test_binary\npython3 -m pytest -q test_local_store.py test_tile_rows.py test_edges.py -k 'not test_binary'\npython3 -m pytest -q test_tle_masked_lm.py\npython3 -m pytest -q test_repeat_rows.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U26h` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![私有 LM 掩码写入与同步顺序的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U26h.png)\n\n</details>\n",
+    "peers": [],
+    "group": "U26h",
+    "scope": "连续更换输入的 8 组用例只在独立补丁上执行，组合回归未覆盖这 8 组。",
+    "source_title": "[TLE][BACKEND] Preserve masked private LM writes and synchronous copy ordering on XPU",
+    "source_body_sha256": "0df466393f1bdc6cddd73ea89781b6d5e6d4524dc9637d8a04802abd41ec3192",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U26h",
+        "阶段": "交付补丁",
+        "树标签": "U26h",
+        "源码树": "43149edb977883903c2ec4b16c5da6a8cf36338f",
+        "测试类型": "实卡",
+        "作业": "U26h",
+        "实测": "88/88",
+        "退出码": "0",
+        "SHA-256": "b1e95558e4292b8982c7083b2ca54350dd1db39808bbbf556319bdc6b106ef34"
+      },
+      {
+        "组": "U26h",
+        "阶段": "交付补丁",
+        "树标签": "U26h",
+        "源码树": "43149edb977883903c2ec4b16c5da6a8cf36338f",
+        "测试类型": "主机套件",
+        "作业": "U26h",
+        "实测": "12/12",
+        "退出码": "0",
+        "SHA-256": "073ee0f62012cfb8d55fd2effd8e2042a7763d1933f73676c4b40f58792c2b0d"
+      },
+      {
+        "组": "U26h",
+        "阶段": "交付补丁",
+        "树标签": "U26h",
+        "源码树": "43149edb977883903c2ec4b16c5da6a8cf36338f",
+        "测试类型": "实卡",
+        "作业": "precision.U26h",
+        "实测": "6/6",
+        "退出码": "0",
+        "SHA-256": "b809389568a47ca2c8bf27188eb0ab744562314a1d525045cc6f4b7bec00b3fc"
+      }
+    ],
+    "assets": {
+      "repro/U26h-repro.zip": "9f3508c13b73d702b3d56d7910cbd052d971ed04b9bf9b1195f1d0743b8078b1",
+      "repro/U26h-precision.zip": "2de0356ec34d6a2615858554f9489c3517a6d0298e41af53d1a846b989308fe6",
+      "screenshots/U26h.png": "b2239715aff8acdffd2da5e2b417de6255609b83d8c5abd94808b73eb01d0e3d"
+    },
+    "head": "f93d2ea1896232a390a3adf34766c1afa08ec128",
+    "branch": "codex/kl3-u26h-310295e32",
+    "verified_tree": "43149edb977883903c2ec4b16c5da6a8cf36338f",
+    "candidate_tree": "654f61b4598c4b14ca70d754569f880806396ddb",
+    "on_main": "0fdbba43c0c71d6cb77ca1b95e2134fdf754402e",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+        "mode": "100644",
+        "before": "bed784005801994b3150386cec2e22ffad4820e5",
+        "after": "bc8573f00179ab3a0b6bd80a300c1dbc4e9dc416",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp",
+        "mode": "100644",
+        "before": "3f4d00e1769e66ce48da17110195ac3c59e81126",
+        "after": "6a4e76d1308aa582a4b0b2e65e22c9fb1731443e",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Vectorize.cpp",
+        "mode": "100644",
+        "before": "2bc40a4fce29c9d7032912783e3f3c708adec0d3",
+        "after": "2bc40a4fce29c9d7032912783e3f3c708adec0d3",
+        "nonwhite": false
+      }
+    ],
+    "changed": 2,
+    "full_sha256": "7704551d19fb9a296b7373f1ef011e783b2b7369f20a5ce4bfed9875d57eaa7c",
+    "revision_sha256": "506b7974492a978e37689d4188290c6d298dbc2b2b19259add24b733b81b420e"
+  },
+  {
+    "number": 1995,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/1995",
+    "name": "设备库选择与低精度数学重载",
+    "issues": [
+      "1990"
+    ],
+    "title": "[BACKEND] Select KL3 target libraries and fix tanh and erf overloads",
+    "body": "关联 Issue　#1990\n\n直接调用 `hvtanh` 时，后期链接可能混入其他计算目标的设备库。即使链接成功，两个半向量仍会误算余弦。常规路径还缺少可靠的 FP16、BF16 数学重载。\n\n## 修改内容\n\n- `compiler.py` 按 `is_sdnn` 选择设备库，让 LLVM 链接与后续直接调用共用同一组候选库。\n- `trigonometric.xpu` 让 `hvtanh` 的高低半向量都调用 `vtanhf`，并处理标量饱和、极小值及向量在零附近的精度损失。\n- `libdevice.py` 将 FP16、BF16 的 `tanh` 和 `erf` 提升到 FP32 计算，再将结果舍入到输入类型。\n\n#2021 先处理 FP32 饱和和极小值。本文在同一测试文件中增加 FP16、BF16 用例，并修正链接和重载。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `5648d7748`](https://github.com/f-zhaoweiming/FlagTree/commit/5648d77481230ef93c9e6834b9dd128175646e0d)。\n\n- 直接调用在基线与仅修数学实现时均链接通过 0/3。仅修选库后链接通过 3/3，实卡数值仍为 0/3。\n- 整合后链接通过 3/3，主机重载检查通过 6/6，实卡直接调用通过 3/3，常规路径通过 8/8。\n\n旧版 FP16 回读曾报错 716，本轮未重放该异常内核。\n\n## 复现方法\n\n[kl3-raw-tanh-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/kl3-raw-tanh-repro.zip)\n\n在 `kl3-raw-tanh-repro.zip` 解压目录运行。基线只做主机和离线检查，最后两项仅在整合修复版上运行。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_math_overloads.py\npython3 offline.py M194\n# 以下两项仅在整合修复版上运行\npython3 -m pytest -q test_raw_target_tanh.py\npython3 -m pytest -q test_kl3_tanh_saturation.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `M174` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![设备库选择与低精度数学重载的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/M174.png)\n\n</details>\n",
+    "peers": [
+      "2021"
+    ],
+    "group": "M174",
+    "scope": "旧版 FP16 回读曾报错 716，本轮未重放该异常内核。",
+    "source_title": "[XPU] 按计算目标链接设备库，修正低精度数学重载和标量、向量 tanh",
+    "source_body_sha256": "9ae3a05eeb9ae8fd634d00ba54a137417de6ebd4e605ec92155eace299754036",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "M174",
+        "阶段": "交付补丁",
+        "树标签": "fiveRaw",
+        "源码树": "e415a1fe86439a9614008189a98dbfed88776e03",
+        "测试类型": "实卡",
+        "作业": "M194",
+        "实测": "3/3",
+        "退出码": "0",
+        "SHA-256": "3a9db22f8de1f08835795db77194b22047109b2309407e930088401e8e47e03c"
+      },
+      {
+        "组": "M174",
+        "阶段": "交付补丁",
+        "树标签": "fiveRaw",
+        "源码树": "e415a1fe86439a9614008189a98dbfed88776e03",
+        "测试类型": "实卡",
+        "作业": "M174",
+        "实测": "8/8",
+        "退出码": "0",
+        "SHA-256": "4833d50252eb389bc1e552bb6375eef1cb241ef8e20ba7e4e43ea59272c29344"
+      },
+      {
+        "组": "M174",
+        "阶段": "交付补丁",
+        "树标签": "fiveRaw",
+        "源码树": "e415a1fe86439a9614008189a98dbfed88776e03",
+        "测试类型": "主机套件",
+        "作业": "M174",
+        "实测": "6/6",
+        "退出码": "0",
+        "SHA-256": "93bdb7c23f4dd7248bbfe0ee38efacb241594dbe52991d3850291017d9d8e6e6"
+      },
+      {
+        "组": "M174",
+        "阶段": "交付补丁",
+        "树标签": "fiveRaw",
+        "源码树": "e415a1fe86439a9614008189a98dbfed88776e03",
+        "测试类型": "离线探针",
+        "作业": "M194",
+        "实测": "3/3",
+        "退出码": "0",
+        "SHA-256": "1711aa1591c576a04b874360b677acfc7db8624d1e88d83a6d27d9d97f088b50"
+      }
+    ],
+    "assets": {
+      "repro/kl3-raw-tanh-repro.zip": "212217e7f4f78c3f1531197b594c60a26ebbcdcce4488039436d02905fe41d81",
+      "screenshots/M174.png": "7a1d74d597cc05029dc723ebe932f615974203a3c227533857a548a311b80e6b"
+    },
+    "head": "5648d77481230ef93c9e6834b9dd128175646e0d",
+    "branch": "codex/kl3-m174-310295e32",
+    "verified_tree": "e415a1fe86439a9614008189a98dbfed88776e03",
+    "candidate_tree": "d9ad7976000b4b33c949e2250e59acb7baef0871",
+    "on_main": "15b3dda5f86cc9c7d0b2a407194caee71772e4b9",
+    "files": [
+      {
+        "path": "third_party/xpu/backend/compiler.py",
+        "mode": "100644",
+        "before": "6832d79b2b70342d07f5fda11ea9c352a03e42ef",
+        "after": "6832d79b2b70342d07f5fda11ea9c352a03e42ef",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/device/trigonometric.xpu",
+        "mode": "100644",
+        "before": "5ec080cee6320b53d2166589262593bda9510e57",
+        "after": "7ad6cb8ed1aee5185a69ff124e7e378601d3d550",
+        "nonwhite": true
+      },
+      {
+        "path": "third_party/xpu/language/xpu/libdevice.py",
+        "mode": "100644",
+        "before": "fff1089ab015d6d402dd2a6535e46465748afddc",
+        "after": "744a6b3e19f8cc69457180eb5ef58969fad499c0",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py",
+        "mode": "100644",
+        "before": "b18964f9c1ac169b6db2d49f9974ec3734b343dc",
+        "after": "89ea079ee4283c83634759dd726a855b61db4080",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/test/tle_raw/raw_target_tanh.xpu",
+        "mode": "100644",
+        "before": "42d05a2d3171209f8992d86c5f01fa034be9575b",
+        "after": "42d05a2d3171209f8992d86c5f01fa034be9575b",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/test/tle_raw/test_raw_target_tanh.py",
+        "mode": "100644",
+        "before": "6e4f93e9a7472a374ade34b92d48f927188acabe",
+        "after": "89d20b94c3cdac5af22d027eefe2c5b9070c586b",
+        "nonwhite": false
+      }
+    ],
+    "changed": 4,
+    "full_sha256": "ce9f24c53db2d3b6d1219f5709d48c393437be146225c99027d6d7274f2d3850",
+    "revision_sha256": "2b0f9b9b4dd7c96f41d294e8657e1a4f3e89bc5857792cdd3ec2c8915f3838a7"
+  },
+  {
+    "number": 1996,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/1996",
+    "name": "SDNN 预编译对象与 ABI 检查",
+    "issues": [
+      "1991"
+    ],
+    "title": "[BUILD][BACKEND] Refresh changed XPU SDNN objects and reject stale ABIs",
+    "body": "关联 Issue　#1991\n\n新 SDNN 对象可能带有比现有库更早的归档时间戳，导致 Ninja 跳过重新链接。旧对象还可能使用按引用传参的 `createDeviceCall` 接口，链接成功后仍在 Python 导入阶段失败。\n\n## 修改内容\n\n- `xpu.py` 按字节比较对象文件。内容相同时保留原文件，有变化时用同目录临时文件原子替换，让 Ninja 识别更新。\n- `CMakeLists.txt` 在预编译对象和 `CMAKE_NM` 都可用时检查未定义符号。对象不可读或仍引用旧的 `ValueRange&` 接口时，配置阶段直接报错。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `ecdcab45f`](https://github.com/f-zhaoweiming/FlagTree/commit/ecdcab45f4769879473cd71e26433fa8967ee15e)。\n\n- 独立补丁通过 3/3 个复制场景和 4/4 个 ABI 检查，涵盖旧时间戳、旧接口和损坏对象。\n- 独立补丁的 FP16、BF16、FP32 实卡 SDNN 读写通过 3/3。\n- 包含 INT64 双字搬运修复的组合版本另通过整数实卡回归 84/84。\n\n84 项整数结果依赖额外的 INT64 搬运改动，不能单独归于此构建补丁。\n\n## 复现方法\n\n[sdnn-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/sdnn-repro.zip) · [M188-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M188-precision.zip)\n\n在 `sdnn-repro.zip` 解压目录运行主机检查。将 `FLAGTREE_SRC` 指向已安装匹配 SDNN 对象的候选源码树，准备 CMake 3.20 以上版本、Ninja、nm 和 C++ 编译器。\n\n```bash\npython3 check_m188.py --src \"$FLAGTREE_SRC\"\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `M188` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![SDNN 预编译对象与 ABI 检查的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/M188.png)\n\n</details>\n",
+    "peers": [],
+    "group": "M188",
+    "scope": "84 项整数结果依赖额外的 INT64 搬运改动，不能单独归于此构建补丁。",
+    "source_title": "[BACKEND] XPU 安装匹配的 SDNN 目标对象并在配置阶段检查 ABI",
+    "source_body_sha256": "ec7a985df35100781d62d9f4f18bc83df196b767d17209869890e1d83f893ebc",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "M188",
+        "阶段": "交付补丁",
+        "树标签": "M188",
+        "源码树": "4b2006a4078e129f97d1954a8a9db8d549a2c800",
+        "测试类型": "离线探针",
+        "作业": "M188",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "527a438233c8185e834cfb8383dcb2765bd4b984c7c108af6319744a94835ae7"
+      },
+      {
+        "组": "M188",
+        "阶段": "交付补丁",
+        "树标签": "M188",
+        "源码树": "4b2006a4078e129f97d1954a8a9db8d549a2c800",
+        "测试类型": "附加核验",
+        "作业": "M188",
+        "实测": "复制 3/3，ABI 4/4",
+        "退出码": "0",
+        "SHA-256": "ed59ed879000cb831a55e5389b646b34715d42b5aa27275d55ce67c1bfc96281"
+      },
+      {
+        "组": "M188",
+        "阶段": "交付补丁",
+        "树标签": "M188",
+        "源码树": "4b2006a4078e129f97d1954a8a9db8d549a2c800",
+        "测试类型": "实卡",
+        "作业": "precision.M188",
+        "实测": "3/3",
+        "退出码": "0",
+        "SHA-256": "30a3b63ec54c2ed590ff5db9f7400023a9de44358df828e705b137d9725ff3d0"
+      }
+    ],
+    "assets": {
+      "repro/sdnn-repro.zip": "4969079d44a916d15468eccf521cce41a3cdce80d35c8801c96aa506db78e0f0",
+      "repro/M188-precision.zip": "95355c4a9c1bde4c2176645943a25d62c546da95ca739d85eaa4cf76294a2a62",
+      "screenshots/M188.png": "00bf125f186dbda5d87289d36f3e2d7ed13ef52ffc965f5503a0e67f8f42b005"
+    },
+    "head": "ecdcab45f4769879473cd71e26433fa8967ee15e",
+    "branch": "codex/kl3-m188-310295e32",
+    "verified_tree": "4b2006a4078e129f97d1954a8a9db8d549a2c800",
+    "candidate_tree": "4b2006a4078e129f97d1954a8a9db8d549a2c800",
+    "on_main": "48c4efdab662ddf57a89ed77d06cd55779e2ab37",
+    "files": [
+      {
+        "path": "python/setup_tools/utils/xpu.py",
+        "mode": "100644",
+        "before": "ad32578a55ceb7285b31d58f89a6fed1d9fa0a6b",
+        "after": "ad32578a55ceb7285b31d58f89a6fed1d9fa0a6b",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonSDNNToLLVM/CMakeLists.txt",
+        "mode": "100644",
+        "before": "0415785965e3a49009707c3b4cf3cf24b4d1fa94",
+        "after": "0415785965e3a49009707c3b4cf3cf24b4d1fa94",
+        "nonwhite": false
+      }
+    ],
+    "changed": 0,
+    "full_sha256": "c96783fb0d2c4b3a59e2781bd4b5858df525c0342f81c6ba6aa5dd67769955ef",
+    "revision_sha256": null
+  },
+  {
+    "number": 1997,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/1997",
+    "name": "主机描述符展开与发射参数",
+    "issues": [
+      "1992"
+    ],
+    "title": "[BACKEND] Match KL3 host tensor descriptor lowering to the launch ABI",
+    "body": "关联 Issue　#1992\n\n主机张量描述符在编译和发射时展开成不同的参数序列。直接 `load`、`store` 和嵌套参数因此可能无法发射，带步幅的边界读写也可能得到错误结果。\n\n## 修改内容\n\n- `compiler.py` 仅在 KL3 非 TLE 内核使用主机描述符时启用指针改写，并用 `expanded_descriptors` 标记展开后的签名。\n- `KL3Storage.cpp` 标记描述符读写，保留单行复制的元素顺序和存储类型，并为受掩码保护的读取补齐越界值。\n- `driver.py` 根据展开标记传递基址、形状与步幅，按内核签名组织实际参数。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `1c67e2828`](https://github.com/f-zhaoweiming/FlagTree/commit/1c67e2828ccfa3eab3358059d7705914819bd524)。\n\n- 描述符离线编译由 0/6 提升到 6/6。本轮直接在官方基线上应用独立补丁。\n- 实卡发射和写回通过 40/40，覆盖 FP16、BF16、FP32、边界访问、单行复制和含 INT32 的嵌套参数。\n\n独立 INT32 零填充仍有 2 项待验证，嵌套参数的通过结果无法覆盖该场景。\n\n## 复现方法\n\n[U38-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U38-repro.zip)\n\n在 `U38-repro.zip` 解压目录中分别加载基线和候选 XPU 构建，每版使用独立缓存。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_xpu_coverage.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U38` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![主机描述符展开与发射参数的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U38.png)\n\n</details>\n",
+    "peers": [],
+    "group": "U38",
+    "scope": "独立 INT32 零填充仍有 2 项待验证，嵌套参数的通过结果无法覆盖该场景。",
+    "source_title": "[BACKEND] XPU 展开主机描述符并同步发射签名",
+    "source_body_sha256": "3681a5c97eb739ed3bd4ac98d0c177d0390bac17c26578cd4f578eb873441457",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U38",
+        "阶段": "交付补丁",
+        "树标签": "U38solo",
+        "源码树": "14c0048fe1dee73af70b21a8fc1b3ae4b0429ee4",
+        "测试类型": "实卡",
+        "作业": "U38",
+        "实测": "40/40",
+        "退出码": "0",
+        "SHA-256": "5349527ac529821ff31a3acc00497bd2987c46411d72877f006a4e66201bc101"
+      },
+      {
+        "组": "U38",
+        "阶段": "交付补丁",
+        "树标签": "U38solo",
+        "源码树": "14c0048fe1dee73af70b21a8fc1b3ae4b0429ee4",
+        "测试类型": "离线探针",
+        "作业": "U38",
+        "实测": "6/6",
+        "退出码": "0",
+        "SHA-256": "97c9ccbada2a49a7cebcdb643e97b307fb1ad4d3e2f2635fa1737248b27cf1d1"
+      }
+    ],
+    "assets": {
+      "repro/U38-repro.zip": "6c6e5fe05c653945c5dfa78fc0d4a1edae59354f0748f31633c0a572540df849",
+      "screenshots/U38.png": "65ac909a58421394f27f4f7948d654b61f43fea49aa52893871a4bcbecb80746"
+    },
+    "head": "1c67e2828ccfa3eab3358059d7705914819bd524",
+    "branch": "codex/kl3-u38-310295e32",
+    "verified_tree": "14c0048fe1dee73af70b21a8fc1b3ae4b0429ee4",
+    "candidate_tree": "aa11ebb6ccf3643d50fa2393f13857dc3072ef96",
+    "on_main": "16c0caa81d0949381f059c6c2830b77e9fce2fe7",
+    "files": [
+      {
+        "path": "python/test/unit/runtime/test_xpu_coverage.py",
+        "mode": "100644",
+        "before": "482c7d5b5a8a20ae6f969d1e7f9974030d43f9e2",
+        "after": "e0cd7cbf22107252302b1f607a0fa50f670716c3",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/backend/compiler.py",
+        "mode": "100644",
+        "before": "d7b3bdb8377396634e5f31ee1e350d4c7b8e16b3",
+        "after": "d7b3bdb8377396634e5f31ee1e350d4c7b8e16b3",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/backend/driver.py",
+        "mode": "100644",
+        "before": "0d9bfe1066a9cf1f5680d0579d1520f4eeabb3b6",
+        "after": "ff2cb895b48ab1fd852caa973ded873ce1fd7636",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt",
+        "mode": "100644",
+        "before": "5b34297fad01fe679b9878d3368dad31e067a7ec",
+        "after": "5b34297fad01fe679b9878d3368dad31e067a7ec",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp",
+        "mode": "100644",
+        "before": "0d019a96e674c7011a94e2770280a3291769982e",
+        "after": "aba718a531375133afeb50619ab9ef7a115108cf",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/triton_xpu.cc",
+        "mode": "100644",
+        "before": "3e7c7ddc706d7034b2e877b59fcd520c8e881fef",
+        "after": "3e7c7ddc706d7034b2e877b59fcd520c8e881fef",
+        "nonwhite": false
+      }
+    ],
+    "changed": 3,
+    "full_sha256": "363c48c07b2c4dc284c154c67747dd42c91f887c96f4230633b1770b8f14a4c1",
+    "revision_sha256": "3b5106f7f2f0b76a4c0883a75490311d2eebfa1811f7982cbba197259f611dbb"
+  },
+  {
+    "number": 1998,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/1998",
+    "name": "窄块写回与周期掩码",
+    "issues": [
+      "1962"
+    ],
+    "title": "[BACKEND] Bound XPU tile DMA and preserve periodic masks across scan slices",
+    "body": "关联 Issue　#1962\n\n在 #1962 的可运行示例中，只应更新 8 × 8 窗口，部分计算核却向相邻区域写入。按静态宽度搬运没有排除超出当前切片的核，周期掩码压缩成单一长度后，屏蔽元素还会进入前缀扫描。\n\n## 修改内容\n\n- `LoadStoreOpToLLVM.cpp` 根据当前切片的形状和布局判断各核是否应执行 DMA，保留用户逐元素掩码和单维广播读取。\n- `Mask.cpp` 保留周期掩码中的空洞，让无有效输入的计算核仍能参与多结果归约。`Legalize.cpp` 跨切片传递前缀。\n- `UnrollControl.cpp` 对无法同步切分循环状态或嵌套 DMA 的区域保留原宽度，切片时同步重建常量类型。\n\n#2018 的多结果归约修复已包含在此改动中。与 #2010 同时使用时，需要同时保留无效通道的 DMA 保护及逐列填充值。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `21f54d8d1`](https://github.com/f-zhaoweiming/FlagTree/commit/21f54d8d1489fe9ff055ff71e32c09f077b74d07)。\n\n- 独立短块、扫描及归约实卡套件由 18/89 提升到 89/89，其中空核用例由 3/18 提升到 18/18，覆盖 FP16、BF16 和 FP32。\n- 另在短块修复上追加跨列搬运补丁，组合对照通过 233/233。该对照未包含 #2010 的全部缓存改动。\n\n这里只处理 #1962 示例运行后的窗口外写入，原帖的编译失败仍需单独确认。与 #2046 组合的宽 32 保护区回归尚待实卡验证。\n\n## 复现方法\n\n[D05-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/D05-repro.zip) · [M128-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M128-repro.zip)\n\n以下命令在 `D05-repro.zip` 解压目录运行。`M128-repro.zip` 仅用于另行验证跨列组合。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_expanded.py test_tile.py\npython3 -m pytest -q test_d05_moments.py\npython3 -m pytest -q test_xpu_masked_moments_and_rows.py -k empty_cores_are_neutral\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `D05` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![窄块写回与周期掩码的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/D05.png)\n\n</details>\n",
+    "peers": [
+      "2010",
+      "2018"
+    ],
+    "group": "D05",
+    "scope": "这里只处理 #1962 示例运行后的窗口外写入，原帖的编译失败仍需单独确认。与 #2046 组合的宽 32 保护区回归尚待实卡验证。",
+    "source_title": "[BACKEND] XPU 限制窄块搬运并在前缀扫描中保留周期性掩码",
+    "source_body_sha256": "01bf79546a5651d7d8b78ee863aa7a4026f9bc339c060540b403dc2caa863dbf",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "D05",
+        "阶段": "交付补丁",
+        "树标签": "D05",
+        "源码树": "fb54d1165ccd17375a2b799d895500da80c009ab",
+        "测试类型": "实卡",
+        "作业": "D05",
+        "实测": "89/89（空核 18/18）",
+        "退出码": "0",
+        "SHA-256": "84d4c2f3fd96b663f18fdab9d3fa6831a7a5bed4e46007f277116504d5db6462"
+      }
+    ],
+    "assets": {
+      "repro/D05-repro.zip": "d7b02b2c5ba126b2b0a16a0d141453ed87c7138af9ade58ac741b1c98dd577a9",
+      "repro/M128-repro.zip": "5f6356b0d6ed4b9019ccf991209224ab790ea4da03378ebd6828d6c3c8803a7a",
+      "screenshots/D05.png": "9613a9b9621909cfbd17cebb97ded9be3bbda584fd49ef8206e9e43ffad69c9c"
+    },
+    "head": "21f54d8d1489fe9ff055ff71e32c09f077b74d07",
+    "branch": "codex/kl3-d05-310295e32",
+    "verified_tree": "fb54d1165ccd17375a2b799d895500da80c009ab",
+    "candidate_tree": "661029e9987722344f562d220bea932add6d86a4",
+    "on_main": "64041554efd271d5d6630696f6f76f504c425c23",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+        "mode": "100644",
+        "before": "2e70242f17a6150d0a432c1b873974fca89730ad",
+        "after": "9aeceb954e950c38335de97505261211254323c7",
+        "nonwhite": true
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp",
+        "mode": "100644",
+        "before": "e6e7840b76af08a8ec44c5b65f2928cfaf8b41be",
+        "after": "e6df0afb5933bc655533486838fd40598bbae91c",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
+        "mode": "100644",
+        "before": "49a52b06f0edc73dba03ab144b6ceed85081d98d",
+        "after": "6539869080605e62d3b0396c3725d33d1e09fedc",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+        "mode": "100644",
+        "before": "4a341c6c573586f6b9624552fb8abdd16673e3f9",
+        "after": "4a341c6c573586f6b9624552fb8abdd16673e3f9",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_logical_tile_dma.py",
+        "mode": "100644",
+        "before": "1289483e22e520f2e255366f94301c329fb77dd7",
+        "after": "8822bf870585a4c32d725f53799b70f9ab4669ce",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py",
+        "mode": "100644",
+        "before": "fa3f7e7b1021f4f8d839085504d024cd5ffa474d",
+        "after": "6f0fd8c133d8e06d5ba9582fd40baf4ca9b11c41",
+        "nonwhite": false
+      }
+    ],
+    "changed": 5,
+    "full_sha256": "37d168b869070e6da183a6a7831fa2e7b686c8ca6c6171983dc09d3ba3377711",
+    "revision_sha256": "9ec7d01a2138fb8f890a3adc8d9b2df1e04eb0f8d35d5a103a52ba87fa507a96"
+  },
+  {
+    "number": 2008,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2008",
+    "name": "超长内核名与 ELF 转换",
+    "issues": [
+      "1999"
+    ],
+    "title": "[BACKEND] Shorten long XPU kernel names before ELF conversion",
+    "body": "关联 Issue　#1999\n\nXPU 后端直接用完整入口符号生成汇编缓存和 ELF 临时文件名。较长的内核名加上工具后缀后可能超过文件系统的单个文件名长度限制，导致编译或加载失败。\n\n## 修改内容\n\n- `compiler.py` 仅对 UTF-8 长度超过 128 字节的入口名使用规范化前缀和完整 SHA-256 摘要。元数据中的 `original_name` 保留原名。\n- `triton_xpu.cc` 直接重命名 LLVM 函数，保持调用和元数据引用有效。入口未定义、新名为空或与其他符号冲突时拒绝改名。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `c825303da`](https://github.com/f-zhaoweiming/FlagTree/commit/c825303da75fb2647d3bcb7aea67ff9faed2c96a)。\n\n- 离线编译由 1/3 提升到 3/3。FP32 实卡作业通过 1/1，在同一脚本中检查 3 种入口名的加载、发射与写回。\n- 长入口的 FP16、BF16 补测通过 4/4。\n\n验证覆盖 3 种长度的入口名，未穷举不同文件系统的路径长度限制。\n\n## 复现方法\n\n[M09-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M09-repro.zip) · [M09-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M09-precision.zip)\n\n在 `M09-repro.zip` 解压目录运行。脚本会捕获编译异常，需确认输出的 3 条记录都有 `mismatches` 字段且值均为 0。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 repro.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `M09` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![超长内核名与 ELF 转换的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/M09.png)\n\n</details>\n",
+    "peers": [],
+    "group": "M09",
+    "scope": "验证覆盖 3 种长度的入口名，未穷举不同文件系统的路径长度限制。",
+    "source_title": "[BACKEND] Bound XPU kernel entry names before ELF conversion",
+    "source_body_sha256": "a0762ca000380a3224b738beb269cd8cd9b8a2426e7b56178a07d2b08ef4a4aa",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "M09",
+        "阶段": "交付补丁",
+        "树标签": "M09",
+        "源码树": "1c17641ecd1b5aa9031ab6d9249427a880ffb284",
+        "测试类型": "实卡",
+        "作业": "M09",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "57237cf82039d9568d0c51148a06939a20801b47dbe5e5fed8596bedd139da29"
+      },
+      {
+        "组": "M09",
+        "阶段": "交付补丁",
+        "树标签": "M09",
+        "源码树": "1c17641ecd1b5aa9031ab6d9249427a880ffb284",
+        "测试类型": "离线探针",
+        "作业": "M09",
+        "实测": "3/3",
+        "退出码": "0",
+        "SHA-256": "aa3ba8f59537f0c53050cd9c9a9c97b60c2e6179d12639a099df22cddcfec179"
+      },
+      {
+        "组": "M09",
+        "阶段": "交付补丁",
+        "树标签": "M09",
+        "源码树": "1c17641ecd1b5aa9031ab6d9249427a880ffb284",
+        "测试类型": "实卡",
+        "作业": "precision.M09",
+        "实测": "4/4",
+        "退出码": "0",
+        "SHA-256": "73c314ad210ecc0a622fecd06dcb94e0cf14345afdc6387e94eca07a6adc0c93"
+      }
+    ],
+    "assets": {
+      "repro/M09-repro.zip": "09d7b846facf174aa0598aa7ceed5e8050699149b20388dc7be9a337ae9db517",
+      "repro/M09-precision.zip": "2295d3eeaece35fd521c5f528ec258d2d0bec033e5135dc92ed94273cdfdae44",
+      "screenshots/M09.png": "daf1b3ea06658e5230f452a856a76412275b3f324be783a1cb787f6dcddfb0c1"
+    },
+    "head": "c825303da75fb2647d3bcb7aea67ff9faed2c96a",
+    "branch": "codex/kl3-m09-310295e32",
+    "verified_tree": "1c17641ecd1b5aa9031ab6d9249427a880ffb284",
+    "candidate_tree": "b449b7ed859148b1c3acfb48b47722270467d333",
+    "on_main": "b6bc4062df5b15227ee7da7d7f70a7671e93a15f",
+    "files": [
+      {
+        "path": "third_party/xpu/backend/compiler.py",
+        "mode": "100644",
+        "before": "3caec3aaffe210544856f85379f8a8341904f17f",
+        "after": "3caec3aaffe210544856f85379f8a8341904f17f",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/triton_xpu.cc",
+        "mode": "100644",
+        "before": "6351f09975cd05c7e9cac718466c126fce306166",
+        "after": "5c5dfde1f7bc00d10ba690c4a4336632aac1e66a",
+        "nonwhite": false
+      }
+    ],
+    "changed": 1,
+    "full_sha256": "946668c21c2bab756c2bbcde25bb65bb76c2748f07c893f4a1772111163a8a30",
+    "revision_sha256": "2723940a31949edaa5383a907d0c30a45ade194711016916e4180d2f0e45aeee"
+  },
+  {
+    "number": 2010,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2010",
+    "name": "掩码读取复用与物理行距",
+    "issues": [
+      "2000"
+    ],
+    "title": "[BACKEND] Guard XPU masked load reuse and preserve row strides and fill values",
+    "body": "关联 Issue　#2000\n\n同一地址先后使用不同掩码或填充值时，缓存可能返回旧值。实际搬运又会用逻辑行宽推算物理行首，并在无效位置覆盖预填值，因此仅修复缓存仍会读错数据。\n\n## 修改内容\n\n- `MemoryCache.cpp` 仅在同一基本块内复用操作数、掩码、填充值、类型和搬运属性一致的读取。遇到嵌套区域、潜在写入或释放时清空记录。\n- `LoadStoreOpToLLVM.cpp` 在行距未知且一次搬运可能跨行时保留原始全局地址。`PredicateDMALayout.h` 将本地连续布局与全局地址步幅分开处理。\n- `OtherSim.cpp` 对逐列不同的填充值写入完整张量，搬运时按原始谓词跳过无效位置。\n\n与 #1998 都修改了掩码读取。合并时需同时核对预填值、物理行距以及零字节搬运保护。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `32e1c58d9`](https://github.com/f-zhaoweiming/FlagTree/commit/32e1c58d9e1c968344992fec32ab11a761d6814e)。\n\n- 同址读取在基线和仅修复缓存时均为 0/12，仅修复搬运时为 3/12，整合后为 12/12。\n- 主机变换和二进制检查由 32/90 提升到 90/90，实卡搬运回归由 52/233 提升到 233/233。\n- 套件覆盖 FP16、BF16、FP32、INT8、INT32 和布尔类型。\n\n与 #1720 重叠的部分是掩码读取的填充值保留，本次另覆盖同址异掩码复用、物理行距及逐列回填。\n\n## 复现方法\n\n[kl3-masked-loads-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/kl3-masked-loads-repro.zip)\n\n在 `kl3-masked-loads-repro.zip` 解压目录运行。前两项检查编译变换与二进制，后两项检查实际读数和搬运结果。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_cache_pass.py\npython3 -m pytest -q test_row_loads.py -k predicated_binary\npython3 -m pytest -q test_row_loads.py -k predicated_values\npython3 -m pytest -q test_dma_unknown_row_pitch.py test_gm_masked_reduction.py test_predicate_dma.py test_xpu_masked_dma.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `M128` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![掩码读取复用与物理行距的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/M128.png)\n\n</details>\n",
+    "peers": [
+      "1998"
+    ],
+    "group": "M128",
+    "scope": "与 #1720 重叠的部分是掩码读取的填充值保留，本次另覆盖同址异掩码复用、物理行距及逐列回填。",
+    "source_title": "[XPU] 修正带掩码加载的复用条件、行地址计算和逐列回填",
+    "source_body_sha256": "8d68e63e0d26695c52f6b51203b7846251a8e22aaa6423410fa380229e704042",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "M128",
+        "阶段": "交付补丁",
+        "树标签": "fiveLoads",
+        "源码树": "0692925861f51369a0711e71ebaac4cc42bca7e9",
+        "测试类型": "实卡",
+        "作业": "M198",
+        "实测": "12/12",
+        "退出码": "0",
+        "SHA-256": "aaa6264444cc451f6e7d52d228ab6cf14da34ba766c84eb7edcc38d2721afcf7"
+      },
+      {
+        "组": "M128",
+        "阶段": "交付补丁",
+        "树标签": "fiveLoads",
+        "源码树": "0692925861f51369a0711e71ebaac4cc42bca7e9",
+        "测试类型": "实卡",
+        "作业": "M128",
+        "实测": "233/233",
+        "退出码": "0",
+        "SHA-256": "953c7e5fcf58c474744b3cf7a9881171c6084dda4863acc76924d58b323c8e36"
+      },
+      {
+        "组": "M128",
+        "阶段": "交付补丁",
+        "树标签": "fiveLoads",
+        "源码树": "0692925861f51369a0711e71ebaac4cc42bca7e9",
+        "测试类型": "主机套件",
+        "作业": "M198",
+        "实测": "90/90",
+        "退出码": "0",
+        "SHA-256": "c4fdc2d308d4775ec048b240f21dcbc78e9413a2aa7716b75a40c8302b0a754c"
+      }
+    ],
+    "assets": {
+      "repro/kl3-masked-loads-repro.zip": "d7985b5bb8b6bf1881899eff579421bb9ca80be43ef1ff23796d5dc4181ca8d1",
+      "screenshots/M128.png": "af43635ddd7a6fa66484cf634d87da0400ffe2d09ff132614b95a9d10cecbabc"
+    },
+    "head": "32e1c58d9e1c968344992fec32ab11a761d6814e",
+    "branch": "codex/kl3-m128-310295e32",
+    "verified_tree": "0692925861f51369a0711e71ebaac4cc42bca7e9",
+    "candidate_tree": "6ac6d49f948ed0503d83bc8226eb50d68ee8f707",
+    "on_main": "510f9f82dc8b4776fd35e745bad1e2e2ec842886",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+        "mode": "100644",
+        "before": "1e1f9e7a32613e06e4c0bf9f79f8a30f9e182935",
+        "after": "1e1f9e7a32613e06e4c0bf9f79f8a30f9e182935",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp",
+        "mode": "100644",
+        "before": "ee7c9a0f0139a5b8ecccecbebfe946ef8ffbc0ca",
+        "after": "ee7c9a0f0139a5b8ecccecbebfe946ef8ffbc0ca",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/MemoryCache.cpp",
+        "mode": "100644",
+        "before": "144a285d844d07f522d9b1d2cb63d7872f7969e9",
+        "after": "144a285d844d07f522d9b1d2cb63d7872f7969e9",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp",
+        "mode": "100644",
+        "before": "9a0c447d649b683da4174d8f1a91a7be9c994b40",
+        "after": "9a0c447d649b683da4174d8f1a91a7be9c994b40",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/OtherSim.cpp",
+        "mode": "100644",
+        "before": "3e6cec16213c958836f3222209ee86c90e1b3044",
+        "after": "3e6cec16213c958836f3222209ee86c90e1b3044",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h",
+        "mode": "100644",
+        "before": "f4b34f644fa0a238f42aacd3f6076e2a44add6a8",
+        "after": "f4b34f644fa0a238f42aacd3f6076e2a44add6a8",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py",
+        "mode": "100644",
+        "before": "aa35ddbd9ee714ecbf0bdbd9fa25dd31e9dc8737",
+        "after": "55e9b7452dfb86e3fd5d5f3cf66e7d50bb6729f5",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py",
+        "mode": "100644",
+        "before": "15a2b614b76e7829a96efe83032b128c7368889b",
+        "after": "d70bb4cd6a60a5fd9f3cae01827bd4ca8750f101",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_predicate_dma.py",
+        "mode": "100644",
+        "before": "64ba58d173525f318c3f26a5580fcdff36834582",
+        "after": "64ba58d173525f318c3f26a5580fcdff36834582",
+        "nonwhite": false
+      }
+    ],
+    "changed": 2,
+    "full_sha256": "406687024592ffebb1c43f0c32f039e4d7be5a913ec04650e338db2831943b22",
+    "revision_sha256": "a4f1d2f7bb6e3c1711ff9995972e3e51eb53da306616fdb0a7272f90fe8badc1"
+  },
+  {
+    "number": 2016,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2016",
+    "name": "标量 erf 精度与负零",
+    "issues": [
+      "2002"
+    ],
+    "title": "[BACKEND] Keep the KL3 scalar erf reciprocal in FP32 and preserve signed zero",
+    "body": "关联 Issue　#2002\n\nKL3 标量 `erf` 把 `-0.0` 算成了 `+0.0`。此外，多项式中的 `1.0` 将倒数计算提升到 FP64，触发了软件双精度除法。\n\n## 修改内容\n\n- `trigonometric.xpu` 的 `erf(float)` 在取绝对值前直接返回零输入，保留符号位。\n- 将倒数表达式中的两个常量改为 `1.0f`，使除法与向量实现一样使用 FP32。回归测试在可读取 LLVM IR 时检查是否仍有 `fdiv double`。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `87c353bab`](https://github.com/f-zhaoweiming/FlagTree/commit/87c353babc032f36e37a6ca02ee25b426bfc27e4)。\n\n- 实卡数值测试由 0/1 提升至 1/1。遍历 65,536 种 FP16 编码并扩为 FP32，以 CPU FP64 为参考，另查正负零、无穷及 NaN。全部 BF16 编码扩为 FP32 的补测也通过 1/1。\n- 同一进程交替运行两版设备库，输入为 65,536 个 FP32 值。20 轮中修复版均更快，耗时中位数从 319.29 µs 降至 283.96 µs。\n\n计时仅覆盖单个标量 erf 内核，低精度编码用于构造 FP32 测试输入。\n\n## 复现方法\n\n[M139-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M139-repro.zip) · [M139-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M139-precision.zip)\n\n在 KL3 上运行标量测试。复核性能时，按包内说明向 `replay_erf_pair.py` 分别传入基线和候选设备库的位码路径。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_scalar_erf.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `M139` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![标量 erf 精度与负零的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/M139.png)\n\n</details>\n",
+    "peers": [],
+    "group": "M139",
+    "scope": "计时仅覆盖单个标量 erf 内核，低精度编码用于构造 FP32 测试输入。",
+    "source_title": "[BACKEND] Keep KL3 scalar erf in FP32 and preserve signed zero",
+    "source_body_sha256": "a48759b4b7e11ba3b638a72348b81397ec5dd2f4ce79104e2a74283c422c1cf1",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "M139",
+        "阶段": "交付补丁",
+        "树标签": "M139",
+        "源码树": "61d59e19a587c82bda911cd2bd59d6b6e3879d3b",
+        "测试类型": "实卡",
+        "作业": "M139",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "4266f8528504e0ac90691924dd615689b8899f7ae5fcd1cf1691d33951dc5df3"
+      },
+      {
+        "组": "M139",
+        "阶段": "交付补丁",
+        "树标签": "M139",
+        "源码树": "61d59e19a587c82bda911cd2bd59d6b6e3879d3b",
+        "测试类型": "实卡",
+        "作业": "M139.paired",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "bfcabb5dfb33b1034802f2e61122929e223ae8df0bfc5f042e22b1d31053a2f7"
+      },
+      {
+        "组": "M139",
+        "阶段": "交付补丁",
+        "树标签": "M139",
+        "源码树": "61d59e19a587c82bda911cd2bd59d6b6e3879d3b",
+        "测试类型": "离线探针",
+        "作业": "M139",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "0404e950238dfb04b69d9464181368537070a987284b2ae94fa270bd42100722"
+      },
+      {
+        "组": "M139",
+        "阶段": "交付补丁",
+        "树标签": "M139",
+        "源码树": "61d59e19a587c82bda911cd2bd59d6b6e3879d3b",
+        "测试类型": "实卡",
+        "作业": "precision.M139",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "284dae25e76474a0499378e0e8150bf9eb455a984a7fd6df8ab50481078024cf"
+      }
+    ],
+    "assets": {
+      "repro/M139-repro.zip": "c9ddc9111cc4052ae85d14886be5b34f0668d5831f3b12f8a485aea0e6e3baff",
+      "repro/M139-precision.zip": "5e1a1cd3383452a363d016992a52f70e5204c9fb544df3e743285f244ce81f3b",
+      "screenshots/M139.png": "bcc243c72fdb1e382bca7471f2dbc35a73611e3b3001e405fe0bd2690ac32e85"
+    },
+    "head": "87c353babc032f36e37a6ca02ee25b426bfc27e4",
+    "branch": "codex/kl3-m139-310295e32",
+    "verified_tree": "61d59e19a587c82bda911cd2bd59d6b6e3879d3b",
+    "candidate_tree": "e541433281396488083145196166636c95db9f61",
+    "on_main": "0a584bbaf32e472f902802b11f41e17db17c2cf7",
+    "files": [
+      {
+        "path": "third_party/xpu/device/trigonometric.xpu",
+        "mode": "100644",
+        "before": "d379da9bd7d8aafcb6517eb8925f8d2678ca93a7",
+        "after": "d379da9bd7d8aafcb6517eb8925f8d2678ca93a7",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/test/test_scalar_erf.py",
+        "mode": "100644",
+        "before": "dd3cb857458dbd34f2e5006bf39e5a16d60e25e9",
+        "after": "087ffc7d487bde7bf28f26dc56358b3a5315bfb6",
+        "nonwhite": false
+      }
+    ],
+    "changed": 1,
+    "full_sha256": "8739abfb452ef91dc026425ef7931c6c7545df696db1f1a6dcf246e971e81796",
+    "revision_sha256": "413fa91393b2d4481b420374a6c58d2f6d782e5e3cfb8242674f566925ad3238"
+  },
+  {
+    "number": 2017,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2017",
+    "name": "IR 重试与缓冲预算下限",
+    "issues": [
+      "2003"
+    ],
+    "title": "[BACKEND] Reparse XPU IR on retries and clamp the buffer budget to 16",
+    "body": "关联 Issue　#2003\n\n从文件编译 IR 时，首轮编译会原地改写模块。若栈用量超限，重试拿到的是已改写的模块。预算按整数折半还可能从 24 直接降至 12，跳过原本只判断等于 16 的停止条件。\n\n## 修改内容\n\n- `compiler.py` 的 `IRSource.make_ir` 首次仍使用已解析模块，重试时从参与哈希计算的源文本重新解析。即使原文件被替换，编译内容也与缓存键一致。\n- 将下一轮预算限制为 `max(16, budget // 2)`。当前预算已小于或等于 16 且仍超限时，终止重试并明确报错。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `23d2f97d2`](https://github.com/f-zhaoweiming/FlagTree/commit/23d2f97d27514981a97971916da67beff50f46c0)。\n\n- 主机测试由 1/8 提升至 8/8。四种输入类型在首轮失败后替换原文件，验证重试模块彼此独立且源哈希不变。\n- 另四项检查 16、24、63、128 四种初始预算。例如 63 依次降到 31 和 16，仍超限时按预期退出。\n- 修复版在 P800 上完成 FP16、BF16 和 FP32 读写，3/3 通过。\n\n主机套件通过模拟栈超限验证重试逻辑，实卡结果仅覆盖加载和读写。\n\n## 复现方法\n\n[M168-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M168-repro.zip) · [M168-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M168-precision.zip)\n\n在安装了待测 XPU 编译器的主机上运行。该重试套件无需设备。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_xpu_ir_retry.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `M168` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![IR 重试与缓冲预算下限的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/M168.png)\n\n</details>\n",
+    "peers": [],
+    "group": "M168",
+    "scope": "主机套件通过模拟栈超限验证重试逻辑，实卡结果仅覆盖加载和读写。",
+    "source_title": "[BACKEND] XPU 从原始 IR 重试缓冲预算并守住下限",
+    "source_body_sha256": "8bde53b3e23baff237abe4b6ca8fc961032fed75ea0d074c208da21230add9f5",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "M168",
+        "阶段": "交付补丁",
+        "树标签": "M168",
+        "源码树": "e5705bf3a22ff030791b529d387f1a1fbd722210",
+        "测试类型": "主机套件",
+        "作业": "M168",
+        "实测": "8/8",
+        "退出码": "0",
+        "SHA-256": "93a9f8b775a5d863b5ca3e44840b716f5fb708e33a73434a8f4f422d05f6b18c"
+      },
+      {
+        "组": "M168",
+        "阶段": "交付补丁",
+        "树标签": "M168",
+        "源码树": "e5705bf3a22ff030791b529d387f1a1fbd722210",
+        "测试类型": "实卡",
+        "作业": "precision.M168",
+        "实测": "3/3",
+        "退出码": "0",
+        "SHA-256": "0a1612563c0f03c511dbed999dececd3d3495859566c5343a4a9d927e51b60b2"
+      }
+    ],
+    "assets": {
+      "repro/M168-repro.zip": "b26b4847e655aff126e6a4b86234830289cec975b872ceb7aab80d3b022dcb09",
+      "repro/M168-precision.zip": "426c57ed643072df410e230ccd2af659b5c0cc5c2c401c25ef43f29b2d20c142",
+      "screenshots/M168.png": "095e14dbceddced4e169a67b5600056b6354569b9d951ad7215ac03a1b1bad95"
+    },
+    "head": "23d2f97d27514981a97971916da67beff50f46c0",
+    "branch": "codex/kl3-m168-310295e32",
+    "verified_tree": "e5705bf3a22ff030791b529d387f1a1fbd722210",
+    "candidate_tree": "e5705bf3a22ff030791b529d387f1a1fbd722210",
+    "on_main": "58f4a0e4712d2637d7db7177e23fca384619f319",
+    "files": [
+      {
+        "path": "third_party/xpu/python/test/unit/backends/test_xpu_ir_retry.py",
+        "mode": "100644",
+        "before": "7193fa64f19ad7ec217ebe7f29afc5d764af7046",
+        "after": "7193fa64f19ad7ec217ebe7f29afc5d764af7046",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/triton/compiler/compiler.py",
+        "mode": "100644",
+        "before": "3bc582c497e7597241cbb5e0243137c2753031fe",
+        "after": "3bc582c497e7597241cbb5e0243137c2753031fe",
+        "nonwhite": false
+      }
+    ],
+    "changed": 0,
+    "full_sha256": "4e31d81276e0631e26f9fe5e14d603b8c4e716c7c3d0e3453a67c7ce37bedf93",
+    "revision_sha256": null
+  },
+  {
+    "number": 2018,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2018",
+    "name": "多结果归约与空核计数",
+    "issues": [
+      "2004"
+    ],
+    "title": "[BACKEND] Preserve XPU tail masks and empty-core counts in tuple reductions",
+    "body": "关联 Issue　#2004\n\n多结果归约按尾块第一个元素的掩码决定整段是否执行，可能计入无效元素，也可能让无有效输入的核跳过合并。例如一行 257 个有效元素会被计成 258 个，进而改变均值和方差。\n\n## 修改内容\n\n- `Mask.cpp` 在把掩码改写为连续搬运长度之前，识别后续多结果归约。在未启用 `isUseMaskZero` 时，保留对应 DMA 的逐元素谓词，让空核以零计数参与合并。\n- 保留未分配行的向量边界保护，阻止无效行写回。新增切片测试检查 FP16、BF16 和 FP32 的结果与计数。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `b12a99ade`](https://github.com/f-zhaoweiming/FlagTree/commit/b12a99ade65fd6e0aa6b3fa124d2bf2779ddead7)。\n\n- 独立补丁的实卡套件由 15/60 提升至 60/60，其中空核用例由 3/18 提升至 18/18。两版离线检查均为 6/6。\n- 另做同卡组合对照，保留原有 SDNN 行修复，仅增加本补丁及测试，空核用例由 3/18 提升至 18/18，行仿射仍为 27/27。\n\n本项覆盖多结果归约的尾部和空核，#1998 已包含这部分改动，并额外处理周期掩码和扫描。\n\n## 复现方法\n\n[M175-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M175-repro.zip) · [empty-cores-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/empty-cores-repro.zip)\n\n在 `M175-repro.zip` 解压目录用相同输入比较计数、输出与保护区。另在 `empty-cores-repro.zip` 解压目录执行 `python3 -m pytest -q test_xpu_masked_moments_and_rows.py -k empty_cores_are_neutral` 检查空核。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_d05_moments.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `M175` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![多结果归约与空核计数的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/M175.png)\n\n</details>\n",
+    "peers": [
+      "1998"
+    ],
+    "group": "M175",
+    "scope": "本项覆盖多结果归约的尾部和空核，#1998 已包含这部分改动，并额外处理周期掩码和扫描。",
+    "source_title": "[BACKEND] XPU 保留多结果归约的逐元素尾掩码和零计数",
+    "source_body_sha256": "0101620748cbba4e4b7ce756f8b6e633ebf5ccde956c93b12cf2a301f7f49a67",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "M175",
+        "阶段": "交付补丁",
+        "树标签": "M175",
+        "源码树": "cdcea7c7c5b06312ea062477933ffb93b00d6402",
+        "测试类型": "实卡",
+        "作业": "M175",
+        "实测": "60/60（空核 18/18）",
+        "退出码": "0",
+        "SHA-256": "25508f0b478629408828e9e05d9b4778d062ad88414a6421cb0555207a5a1951"
+      },
+      {
+        "组": "M175",
+        "阶段": "交付补丁",
+        "树标签": "M175",
+        "源码树": "cdcea7c7c5b06312ea062477933ffb93b00d6402",
+        "测试类型": "离线探针",
+        "作业": "M175",
+        "实测": "6/6",
+        "退出码": "0",
+        "SHA-256": "20ef82fb89c9d723eb22ecffd4a5c0fcbfa441cc3640f0fa0c1ac483578c618c"
+      }
+    ],
+    "assets": {
+      "repro/M175-repro.zip": "1a2b361490505acdf5449ad7f32c2b2f5ab17cbbea3a485bc69a8ce098e2aa2b",
+      "repro/empty-cores-repro.zip": "deef756304b3aba693f1f2bf6c32ec946f00f2801a6f9cc10f109b14178bdcbc",
+      "screenshots/M175.png": "532f495c60dc6932580d3b462bbe1868c19fd4e509af169a4e85b59aa9c16898"
+    },
+    "head": "b12a99ade65fd6e0aa6b3fa124d2bf2779ddead7",
+    "branch": "codex/kl3-m175-310295e32",
+    "verified_tree": "cdcea7c7c5b06312ea062477933ffb93b00d6402",
+    "candidate_tree": "1fd97992864476ac81a53a24be3ca2c7ba63bf1b",
+    "on_main": "0c2ce4dab105c0b393abee2aa3d3193f9b6bdff0",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
+        "mode": "100644",
+        "before": "bc953e6e1b2a7e2cf29fa3c72bc5512fb27ca7fd",
+        "after": "4e540edac4c0f0e97a7efa7310a6db92b1ab4ed5",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py",
+        "mode": "100644",
+        "before": "fa3f7e7b1021f4f8d839085504d024cd5ffa474d",
+        "after": "6f0fd8c133d8e06d5ba9582fd40baf4ca9b11c41",
+        "nonwhite": false
+      }
+    ],
+    "changed": 2,
+    "full_sha256": "447333287011c55dd7b4f9fce917f9ff7d35917c3d17c03f1b740fcf468cec65",
+    "revision_sha256": "6a2bb9eae0742f18e2b9e7220b0503d67446af8b1988fc7a2e79836008037a77"
+  },
+  {
+    "number": 2019,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2019",
+    "name": "并行冷构建的 TableGen 依赖",
+    "issues": [
+      "2005"
+    ],
+    "title": "[BUILD][BACKEND] Declare TableGen dependencies for TritonXPUAnalysis",
+    "body": "关联 Issue　#2005\n\n全新目录并行构建时，Ninja 可能在 `CTAEncodingAttr.h.inc` 等头文件生成前就开始编译 XPU 分析代码。`TritonXPUAnalysis` 声明了 XPU 自身的生成依赖，遗漏了公共 IR 和 GPU IR 的生成目标。\n\n## 修改内容\n\n- 在 `NewAnalysis/CMakeLists.txt` 中将 `TritonTableGen` 和 `TritonGPUTableGen` 加入分析库的 `DEPENDS`。\n- 同时加入 GPU 属性、CTA 属性、类型接口及操作接口四个生成目标，确保分析对象在头文件就绪后编译。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `8c592b1bf`](https://github.com/f-zhaoweiming/FlagTree/commit/8c592b1bff7324169e2a2e8444398b9af8c9a0b8)。\n\n- Ninja 依赖图中可查到的目标从 0/6 增至 6/6。冷构建完成 10 个分析对象的编译，随后成功链接并加载运行库。\n- 新构建库与实卡加载库的哈希一致。FP16、BF16 和 FP32 读写回归 3/3 通过。\n\n基线竞态只在部分并行调度下触发，复核时以构建依赖图和冷构建结果共同判定。\n\n## 复现方法\n\n[M189-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M189-repro.zip) · [M189-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M189-precision.zip)\n\n为基线和修复版各配置一个全新的 XPU Release 构建目录，将 `BUILD_DIR` 分别指向对应目录。以下检查无需设备。\n\n```bash\nninja -C \"$BUILD_DIR\" -t query cmake_object_order_depends_target_obj.TritonXPUAnalysis\nninja -C \"$BUILD_DIR\" TritonXPUAnalysis\nninja -C \"$BUILD_DIR\" triton\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `M189` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![并行冷构建的 TableGen 依赖的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/M189.png)\n\n</details>\n",
+    "peers": [],
+    "group": "M189",
+    "scope": "基线竞态只在部分并行调度下触发，复核时以构建依赖图和冷构建结果共同判定。",
+    "source_title": "[BACKEND] XPU 补齐 XPU 分析目标的 TableGen 构建依赖",
+    "source_body_sha256": "6e822f03a171e9e491e83c4727aa2da25260017695e99b269330fa749066c518",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "M189",
+        "阶段": "交付补丁",
+        "树标签": "M189",
+        "源码树": "923be0986afcb8b6ce388b38be44d56ccb6359eb",
+        "测试类型": "附加核验",
+        "作业": "M189",
+        "实测": "生成依赖 0/6 → 6/6，分析目标冷编译 10 个对象，链接和加载成功",
+        "退出码": "0",
+        "SHA-256": "4d882662e2e7ee04ff3152e80c5656d1b06d7a56bf9c2b1a48b0cd307440f8fc"
+      },
+      {
+        "组": "M189",
+        "阶段": "交付补丁",
+        "树标签": "M189",
+        "源码树": "923be0986afcb8b6ce388b38be44d56ccb6359eb",
+        "测试类型": "实卡",
+        "作业": "precision.M189",
+        "实测": "3/3",
+        "退出码": "0",
+        "SHA-256": "c457abb7f3a4d4076523a1c671a96fe3a0b09d97e9541df479888bb857f19839"
+      }
+    ],
+    "assets": {
+      "repro/M189-repro.zip": "01df3cb75f6bf50dc64a047f42794c0a5c7d5394c95b99b8522f456a9bcba043",
+      "repro/M189-precision.zip": "bccf5eb6d097d1770259c900231baef353c2d6404c86a1007289bd78a165b55d",
+      "screenshots/M189.png": "4fe2fea9b7a14a56710308963a1bd108044a5faf14ba2dde04fa44628302344b"
+    },
+    "head": "8c592b1bff7324169e2a2e8444398b9af8c9a0b8",
+    "branch": "codex/kl3-m189-310295e32",
+    "verified_tree": "923be0986afcb8b6ce388b38be44d56ccb6359eb",
+    "candidate_tree": "923be0986afcb8b6ce388b38be44d56ccb6359eb",
+    "on_main": "b67e44baa43c79a272b3b7ee626084552f3ef2ba",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Analysis/NewAnalysis/CMakeLists.txt",
+        "mode": "100644",
+        "before": "fe6ff815f467ede3e844722c5e2374a1e05564ee",
+        "after": "fe6ff815f467ede3e844722c5e2374a1e05564ee",
+        "nonwhite": false
+      }
+    ],
+    "changed": 0,
+    "full_sha256": "28fe9b086819cc26f0b4689826a5efe923cc34cf8c4652008fdaf7311881e343",
+    "revision_sha256": null
+  },
+  {
+    "number": 2020,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2020",
+    "name": "短行逐点核分工",
+    "issues": [
+      "2006"
+    ],
+    "title": "[BACKEND] Distribute short 2D pointwise rows across XPU cores",
+    "body": "关联 Issue　#2006\n\n二维逐点核按列分工时，如果行宽小于核数，超出逻辑列范围的核仍会执行内存访问。例如 64 个核处理 16 列时，部分核可能写出行尾。\n\n## 修改内容\n\n- 在 `CoreTiling.cpp` 的 `groupShortPointwiseRows` 中检查同宽二维浮点逐点计算。列数大于 1 且小于核数，最大行数至少为核数且能被核数整除时，按核数分组并沿行分工。\n- 保留非默认分组和自动分块策略。混合列宽、高于二维的张量、归约、扫描和矩阵乘均沿用原逻辑。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `48ea2e5f3`](https://github.com/f-zhaoweiming/FlagTree/commit/48ea2e5f362a5b58d6fc7ec9cf5fdc17a2b1fee4)。\n\n- 主机分工检查由 5/25 提升至 25/25，覆盖 64 行、列宽 2、8、16、32、64，包含行宽等于核数的对照。\n- 修复版实卡 25/25 通过，逐项核对 FP16、BF16、FP32 输出和类型转换，并确认输入及两侧保护区保持不变。\n\n基线只检查编译分工，实卡写回验证仅在修复版进行。\n\n## 复现方法\n\n[M68-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M68-repro.zip)\n\n先运行分工检查。第二条 pytest 命令只在修复版通过分工检查、设备已预留且原生自检通过后运行。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_xpu_pipeline_contracts.py -k short_row_distribution\npython3 -m pytest -q test_short_device.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `M68` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![短行逐点核分工的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/M68.png)\n\n</details>\n",
+    "peers": [],
+    "group": "M68",
+    "scope": "基线只检查编译分工，实卡写回验证仅在修复版进行。",
+    "source_title": "[BACKEND] XPU 按行分派二维短行逐点计算",
+    "source_body_sha256": "a507fdd4950a4a8281953d403905cb0451e74c3201d7c0a542a4918578ee73c0",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "M68",
+        "阶段": "交付补丁",
+        "树标签": "M68",
+        "源码树": "503645694e7adee1335cd39b5a9df50586fd5030",
+        "测试类型": "实卡",
+        "作业": "M68",
+        "实测": "25/25",
+        "退出码": "0",
+        "SHA-256": "7f5ddf609573155619b9d9960e083f790d61206d4e7a7b7aa9ab46a0bcc2ae24"
+      },
+      {
+        "组": "M68",
+        "阶段": "交付补丁",
+        "树标签": "M68",
+        "源码树": "503645694e7adee1335cd39b5a9df50586fd5030",
+        "测试类型": "主机套件",
+        "作业": "M68",
+        "实测": "25/25",
+        "退出码": "0",
+        "SHA-256": "09bf1d619e14e7713e4e9e00c4719f421426e7fd2c765ad43188bdd3b3b7048d"
+      }
+    ],
+    "assets": {
+      "repro/M68-repro.zip": "2c44ca26852a9b4e786f505a2905c40d90c73be0a4eb86c21d635ddf5d7f6b4a",
+      "screenshots/M68.png": "c9a96a8bc8ecf3af23b4eef656cc28adf83448699801ff6bc2112dfce3c89f27"
+    },
+    "head": "48ea2e5f362a5b58d6fc7ec9cf5fdc17a2b1fee4",
+    "branch": "codex/kl3-m68-310295e32",
+    "verified_tree": "503645694e7adee1335cd39b5a9df50586fd5030",
+    "candidate_tree": "15ebc99fe1181e3e7e006c427b8364cbce036a35",
+    "on_main": "019ae137dd3249c9095367c55780e342f4127bd3",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp",
+        "mode": "100644",
+        "before": "e1c237ce112b2dcf081a2fecfbd7208a8b8d3f45",
+        "after": "4c7200574c16fa907efd1e7499a075261efeb7e6",
+        "nonwhite": true
+      }
+    ],
+    "changed": 1,
+    "full_sha256": "f1816eeb94b39398d6034655661aed6d7ce090bb4772772651769c1235826ee2",
+    "revision_sha256": "2a222c81810d85d05b1d5562d874f90ed7d58e9d3a98642062f0e6bdbeab49ff"
+  },
+  {
+    "number": 2021,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2021",
+    "name": "FP32 tanh 饱和与极小输入",
+    "issues": [
+      "2007"
+    ],
+    "title": "[BACKEND] Fix KL3 FP32 tanh saturation and preserve near-zero inputs",
+    "body": "关联 Issue　#2007\n\nKL3 的标量 `tanh` 通过指数求商，大输入或无穷输入可能得到 NaN。接近零时，指数表达式中的相减会损失有效位，极小值和负零也可能被舍去。\n\n## 修改内容\n\n- 在 `trigonometric.xpu` 的标量和向量实现中，绝对值不超过 `2⁻¹²` 时原样返回输入，保留正负零和次正规数。\n- 标量 `tanhf` 在绝对值达到 16 时直接返回带符号的 1。向量 `vtanhf` 在绝对值不超过 1/16 的近零区间使用五次奇多项式，其他区间沿用原计算。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `70d041577`](https://github.com/f-zhaoweiming/FlagTree/commit/70d04157747c20dabf6774797e9dab0370a1038a)。\n\n- 两版离线检查均为 1/1。普通与 TLE 路径分别测试默认和关闭向量化的配置，实卡由 0/4 提升至 4/4。\n- 测试覆盖所有 FP16 编码扩为 FP32 后的值、分支阈值相邻值和非有限值，逐位核对极小输入。全部 BF16 编码扩为 FP32 后的补测通过 1/1。\n\n此处验证 FP32 计算，#1995 也包含相同的 FP32 数值修正，并另行处理低精度重载和链接。\n\n## 复现方法\n\n[U05-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U05-repro.zip) · [U05-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U05-precision.zip)\n\n使用 KL3 设备分别运行两版测试，并确认四种配置均实际执行。其他目标会跳过该套件。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_kl3_tanh_saturation.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U05` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![FP32 tanh 饱和与极小输入的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U05.png)\n\n</details>\n",
+    "peers": [
+      "1995"
+    ],
+    "group": "U05",
+    "scope": "此处验证 FP32 计算，#1995 也包含相同的 FP32 数值修正，并另行处理低精度重载和链接。",
+    "source_title": "[BACKEND] Preserve KL3 FP32 tanh saturation, signed zeros and small inputs",
+    "source_body_sha256": "245847e7c6af753215d6a4fa55a581ed0b19e0b1db2b1f5fb6b13a19332c621e",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U05",
+        "阶段": "交付补丁",
+        "树标签": "U05",
+        "源码树": "b9bdabb10680508d2870a01993f7481b8e326e55",
+        "测试类型": "实卡",
+        "作业": "U05",
+        "实测": "4/4",
+        "退出码": "0",
+        "SHA-256": "a17c76e20403842ce60fd5a06db24cfd8156b5edba7c3ebca8c0db13154c8a26"
+      },
+      {
+        "组": "U05",
+        "阶段": "交付补丁",
+        "树标签": "U05",
+        "源码树": "b9bdabb10680508d2870a01993f7481b8e326e55",
+        "测试类型": "离线探针",
+        "作业": "U05",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "6ee61a713d12169ee4d5e4a283037dd9c09e483435e0cb84b65d2d44500b0f1c"
+      },
+      {
+        "组": "U05",
+        "阶段": "交付补丁",
+        "树标签": "U05",
+        "源码树": "b9bdabb10680508d2870a01993f7481b8e326e55",
+        "测试类型": "实卡",
+        "作业": "precision.U05",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "629a0cb2b712fb3acba76f9ec71de216fff263d0577622f6a78ea03fe1d51ad9"
+      }
+    ],
+    "assets": {
+      "repro/U05-repro.zip": "6ff2b33726a8a1d7de2b0e064d5f7db0d0b4475c00e5334ef046bb20196e3e0d",
+      "repro/U05-precision.zip": "8d0d724809442ebef3ee3c1ca36a42b016e6d50da6fdf179a1b5aa7ffbd8efb2",
+      "screenshots/U05.png": "6c24444b613bc37ae930c077909b820d725563243fb724a0fa8f0b6104695e3e"
+    },
+    "head": "70d04157747c20dabf6774797e9dab0370a1038a",
+    "branch": "codex/kl3-u05-310295e32",
+    "verified_tree": "b9bdabb10680508d2870a01993f7481b8e326e55",
+    "candidate_tree": "42c21857be39fb0d315d84016a69701868e52220",
+    "on_main": "c2224fa7b94b1c7d3282da36af801013a43bd4c7",
+    "files": [
+      {
+        "path": "third_party/xpu/device/trigonometric.xpu",
+        "mode": "100644",
+        "before": "63dfd2ff2b330542275ec1076545f5754aba225a",
+        "after": "63dfd2ff2b330542275ec1076545f5754aba225a",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_kl3_tanh_saturation.py",
+        "mode": "100644",
+        "before": "3e66d8eaaf35b1269a63f8f288b952408973d62b",
+        "after": "04c2f6f53a16fc2cc95e6c19b65e6cc6d9283681",
+        "nonwhite": false
+      }
+    ],
+    "changed": 1,
+    "full_sha256": "293088a4b46ffe8cb05baeb577fb9385ada7371674b91bce0c54ac547db2778e",
+    "revision_sha256": "cc47132156d85d01ef9ba199b48c111c7af20057db2b75bf2d5dbbf4e126032f"
+  },
+  {
+    "number": 2033,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2033",
+    "name": "循环归约后的写回索引",
+    "issues": [
+      "2009"
+    ],
+    "title": "[BACKEND] Recover XPU row indices from write pointers after loop reductions",
+    "body": "关联 Issue　#2009\n\n在线 Softmax 跨块累计行分母后，循环传出的值可能无法再追溯到原始行索引。此时 `CoreTiling` 为写回基址和偏移分配了不同布局，编译在 `tt.addptr` 校验时中止。\n\n## 修改内容\n\n- `CoreTiling.cpp` 仍优先从写回值反向查找 `MakeRangeOp`。仅当这一步失败且写回值是一维张量时，再从 `lm2gmOp.getPtr()` 追踪实际偏移的来源。\n- 两条路径都找不到索引时保持原处理，不改变更高维写回的布局推断。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `0f0d8431d`](https://github.com/f-zhaoweiming/FlagTree/commit/0f0d8431df772e20d30d4b3d3a8bda2ffc6bcca9)。\n\n- 原始一维 IR 的离线编译由 0/1 提升至 1/1。二维分母变体实卡由 0/1 提升至 1/1，512 × 1024 输入的行分母对照 CPU FP64 无超差。\n- 另用 FP16 和 BF16 输入转为 FP32 核对行分母，2/2 通过。\n\n一维原例验证编译，实卡数值对照覆盖二维变体的行分母，未覆盖完整 Softmax 输出。\n\n## 复现方法\n\n[U08a-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U08a-repro.zip) · [U08a-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U08a-precision.zip)\n\n运行后检查 JSON 中的 `original[0].passed` 为真、`alternate.bad` 为 0，脚本退出码本身不能判定结果。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 reproduce.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U08a` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![循环归约后的写回索引的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U08a.png)\n\n</details>\n",
+    "peers": [],
+    "group": "U08a",
+    "scope": "一维原例验证编译，实卡数值对照覆盖二维变体的行分母，未覆盖完整 Softmax 输出。",
+    "source_title": "[BACKEND] XPU 用输出指针追踪在线 Softmax 循环后的行索引",
+    "source_body_sha256": "c5939429fcabce95ec6d140351cdad0ce8147b034a5086a1d2de4a7f97ca003a",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U08a",
+        "阶段": "交付补丁",
+        "树标签": "U08a",
+        "源码树": "5526d1324cabbbbeb01275aa06762ffe59fd33ea",
+        "测试类型": "实卡",
+        "作业": "U08a",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "8b9ddb86df2baeca15f08253a6d70f34b593011bce8a5f15476e78a9d6b5cd48"
+      },
+      {
+        "组": "U08a",
+        "阶段": "交付补丁",
+        "树标签": "U08a",
+        "源码树": "5526d1324cabbbbeb01275aa06762ffe59fd33ea",
+        "测试类型": "离线探针",
+        "作业": "U08a",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "994d7da8a76a49a23fca54549337113b0969c4686154c424641e02263c976ccc"
+      },
+      {
+        "组": "U08a",
+        "阶段": "交付补丁",
+        "树标签": "U08a",
+        "源码树": "5526d1324cabbbbeb01275aa06762ffe59fd33ea",
+        "测试类型": "实卡",
+        "作业": "precision.U08a",
+        "实测": "2/2",
+        "退出码": "0",
+        "SHA-256": "9b1e2699c953d90023a15ad1c134a38bebee50814b4527bd399ac4bd2572039a"
+      }
+    ],
+    "assets": {
+      "repro/U08a-repro.zip": "b29fc1aef1b1335abe9f9a2b329dade9863a5f4d4703125148a04c27a806c9a1",
+      "repro/U08a-precision.zip": "fad1de5cdc7dc7f8d460965f11ccc036f2b5a2d20ad746331e968a8952d7d99a",
+      "screenshots/U08a.png": "86aa9fc6d21314e3b084b060ab4d73f668c2f46ac3c5c924d3342f5772c4641e"
+    },
+    "head": "0f0d8431df772e20d30d4b3d3a8bda2ffc6bcca9",
+    "branch": "codex/kl3-u08a-310295e32",
+    "verified_tree": "5526d1324cabbbbeb01275aa06762ffe59fd33ea",
+    "candidate_tree": "696fc11553ee96997e8ee3c4ffe8875274b6ea67",
+    "on_main": "af58e1793e6d1d3f19c7e73927dd795a8249d6b4",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp",
+        "mode": "100644",
+        "before": "97d05aa3fac4e9854880df6961d27138c3103aa3",
+        "after": "ea9272dfbdc42f5a35b6ccb8bdda0d37503c35dd",
+        "nonwhite": false
+      }
+    ],
+    "changed": 1,
+    "full_sha256": "9f35516faa5acb22ece6c3302b57c4c17abcb2b08c226dc3636dfcb163421535",
+    "revision_sha256": "075bfda0c6e3f052494e84926b462f58c73711dfbc8c0c9c92658ddccfb405af"
+  },
+  {
+    "number": 2034,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2034",
+    "name": "SM86 兼容目标解析",
+    "issues": [
+      "2011"
+    ],
+    "title": "[BACKEND] Resolve the SM86 compatibility target only on an active KL3 XPU",
+    "body": "关联 Issue　#2011\n\nP800 的 PyTorch CUDA 兼容层向 Inductor 报告 SM86。XPU 后端直接使用架构号 86，导致 LLVM 查找不存在的 `xpu86` 目标，内核无法编译。\n\n## 修改内容\n\n- 在 `compiler.py` 的 `XPUBackend` 初始化时，仅对 `GPUTarget(\"cuda\", 86, 32)` 检查 PyTorch 设备可用性及当前驱动类型。\n- 仅当活动驱动是 `XPUDriver`，且实际目标满足 `arch=3`、`warp_size=1` 时使用该目标。其他输入和未命中条件的请求保留原始目标。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `8431bacb6`](https://github.com/f-zhaoweiming/FlagTree/commit/8431bacb6532f63d798a05262a6ea266c177fd14)。\n\n- 基线在兼容入口解析出 `arch=86` 并编译失败。修复后，兼容入口和驱动原生入口均解析为 `arch=3`，两次发射对 1 至 33 求和均得到 561。\n- 补测 FP16 和 BF16 输入分别走两种入口，FP32 写回结果 4/4 通过。\n\n实测仅覆盖活动 KL3 设备上的两种目标入口，其他架构号未做兼容映射。\n\n## 复现方法\n\n[U12-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U12-repro.zip) · [U12-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U12-precision.zip)\n\n在当前驱动为 KL3 的环境中运行，核对两条 JSON 记录的 `resolved` 均指向架构 3、`sum` 均为 561，避免把脚本正常退出当作编译成功。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 repro.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U12` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![SM86 兼容目标解析的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U12.png)\n\n</details>\n",
+    "peers": [],
+    "group": "U12",
+    "scope": "实测仅覆盖活动 KL3 设备上的两种目标入口，其他架构号未做兼容映射。",
+    "source_title": "[BACKEND] Resolve the SM86 compatibility target on an active KL3 XPU",
+    "source_body_sha256": "9186b03dde2616dd080a12ddc74aa36b0493c48f52c7792634b493095a1100ad",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U12",
+        "阶段": "交付补丁",
+        "树标签": "U12",
+        "源码树": "3414dd7b37bdf083e64c0c4db94c83729a47ac39",
+        "测试类型": "实卡",
+        "作业": "U12",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "b9408fd0f89bb6c982d48e2de861b71ec01a081cfcd332243ac030fa34091974"
+      },
+      {
+        "组": "U12",
+        "阶段": "交付补丁",
+        "树标签": "U12",
+        "源码树": "3414dd7b37bdf083e64c0c4db94c83729a47ac39",
+        "测试类型": "离线探针",
+        "作业": "U12",
+        "实测": "2/2",
+        "退出码": "0",
+        "SHA-256": "c130cdf592f9095210bb1c8b041d4e7a9fe1cfb2b5fee94f10a5bc3f639ce019"
+      },
+      {
+        "组": "U12",
+        "阶段": "交付补丁",
+        "树标签": "U12",
+        "源码树": "3414dd7b37bdf083e64c0c4db94c83729a47ac39",
+        "测试类型": "实卡",
+        "作业": "precision.U12",
+        "实测": "4/4",
+        "退出码": "0",
+        "SHA-256": "085b1a83b93e4b1b4b0c95e5a5d69543b6d8728c9d837841797822be92276d98"
+      }
+    ],
+    "assets": {
+      "repro/U12-repro.zip": "66abfbf39b5d9eb7c968ceb7a0b0865ced0aed0c13385ffadec0bb5bca4495ee",
+      "repro/U12-precision.zip": "b4eb964bb38f56474a73b5f0b541adbc7196cc911c110bf5c32daf0bee19ba2b",
+      "screenshots/U12.png": "91ec97246cfb00fde216d35982bcbff5fc6c6421bd051b1166f1447a14c06eae"
+    },
+    "head": "8431bacb6532f63d798a05262a6ea266c177fd14",
+    "branch": "codex/kl3-u12-310295e32",
+    "verified_tree": "3414dd7b37bdf083e64c0c4db94c83729a47ac39",
+    "candidate_tree": "3414dd7b37bdf083e64c0c4db94c83729a47ac39",
+    "on_main": "3cfed91cc3149af04570d82b436b5d3d36edb5fc",
+    "files": [
+      {
+        "path": "third_party/xpu/backend/compiler.py",
+        "mode": "100644",
+        "before": "9cc3ba269c847fe98559df450c67747998a86a4b",
+        "after": "9cc3ba269c847fe98559df450c67747998a86a4b",
+        "nonwhite": false
+      }
+    ],
+    "changed": 0,
+    "full_sha256": "754967a2df3866fe2fecec14732a0c1ae4472e1fe4b1ed5369901408e40dabe9",
+    "revision_sha256": null
+  },
+  {
+    "number": 2035,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2035",
+    "name": "核内描述符与 BF16 暂存",
+    "issues": [
+      "2012"
+    ],
+    "title": "[TLE][BACKEND] Lower in-kernel XPU descriptors and stage BF16 tiles on KL3",
+    "body": "关联 Issue　#2012\n\n带列偏移的 BF16 复制在 `MakeTensorDescOp` 处停止，XPU 后端无法把核内描述符转换为 LLVM 操作。即使单独补齐该转换，Bias + GELU 仍会用提升后的 FP32 寄存器访问 BF16 全局内存，导致类型校验失败。\n\n## 修改内容\n\n- `LoadStoreOpToLLVM.cpp` 将核内描述符转换为全局内存基址，复制操作继续单独传递形状、步幅和偏移。\n- `TritonToTritonXPUPass.cpp` 在类型提升前通过私有本地内存暂存连续二维 BF16 块。仅在 KL3 TLE 路径能证明无掩码且基址和行距均满足 16 字节对齐等条件时启用，其他访问保留原指针路径。\n\n与 #2042 在同一转换入口添加逻辑。这里的 BF16 暂存只在 KL3 的 TLE 路径开启。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `f97e7b740`](https://github.com/f-zhaoweiming/FlagTree/commit/f97e7b7407941b6652387d6a55c1d235ce36a091)。\n\n- 仅增加描述符转换后，离线复制编译从 0/1 改善到 1/1，暂存编译仍为 1/4。\n- 两处改动合用后，暂存编译 4/4，主机边界检查 11/11。实卡 BF16 复制 1/1，暂存从 2/8 提升到 8/8。\n- 另用 FP16 和 FP32 检查核内描述符复制，实卡 2/2。\n\nBias + GELU 的暂存测试仅覆盖 BF16，另外两种精度只验证描述符复制。\n\n## 复现方法\n\n[U13-U14-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U13-U14-repro.zip) · [U13-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U13-precision.zip)\n\n在解压根目录使用同一份 XPU 构建，分别为两个子目录建立独立缓存。\n\n```bash\n(cd U13 && export TRITON_CACHE_DIR=\"$(mktemp -d)\" && python3 repro.py)\n(cd U14 && export TRITON_CACHE_DIR=\"$(mktemp -d)\" && python3 -m pytest -q test_bf16_tle_global_boundary.py test_tle_bf16_staging_ir.py)\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U13` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![核内描述符与 BF16 暂存的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U13.png)\n\n</details>\n",
+    "peers": [
+      "2042"
+    ],
+    "group": "U13",
+    "scope": "Bias + GELU 的暂存测试仅覆盖 BF16，另外两种精度只验证描述符复制。",
+    "source_title": "[XPU] Lower in-kernel tensor descriptors for BF16 tile staging",
+    "source_body_sha256": "517cb2dd22bfcfb325f75e4c0e430ce2a5b8a1c119b18b8c8e57fdb79b212a3f",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U13",
+        "阶段": "交付补丁",
+        "树标签": "U13",
+        "源码树": "f4759a0358098dbceacac4835c8ffa0ad6803aa5",
+        "测试类型": "实卡",
+        "作业": "U13",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "f3021826c51993f0a902efafd99707a4367ab56f534a7450bf83f9a926047948"
+      },
+      {
+        "组": "U13",
+        "阶段": "交付补丁",
+        "树标签": "U13",
+        "源码树": "f4759a0358098dbceacac4835c8ffa0ad6803aa5",
+        "测试类型": "实卡",
+        "作业": "U14",
+        "实测": "8/8",
+        "退出码": "0",
+        "SHA-256": "ed596c33d932981cb11585e3c537b64bfaec158bd390e7d81b951d6410ee7b53"
+      },
+      {
+        "组": "U13",
+        "阶段": "交付补丁",
+        "树标签": "U13",
+        "源码树": "f4759a0358098dbceacac4835c8ffa0ad6803aa5",
+        "测试类型": "离线探针",
+        "作业": "U13",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "0f30bb3e705d5d980a4fe1e901fc469ce99ad60320ed2d7a05aa44f8778c1ef1"
+      },
+      {
+        "组": "U13",
+        "阶段": "交付补丁",
+        "树标签": "U13",
+        "源码树": "f4759a0358098dbceacac4835c8ffa0ad6803aa5",
+        "测试类型": "离线探针",
+        "作业": "U14",
+        "实测": "4/4",
+        "退出码": "0",
+        "SHA-256": "51cabfaf5853698598044aedc1464977359f8718e519bb8eee32b027aa642d90"
+      },
+      {
+        "组": "U13",
+        "阶段": "交付补丁",
+        "树标签": "U13",
+        "源码树": "f4759a0358098dbceacac4835c8ffa0ad6803aa5",
+        "测试类型": "主机套件",
+        "作业": "U14",
+        "实测": "11/11",
+        "退出码": "0",
+        "SHA-256": "84a294c9d7f3d132daca7bb461c69d1f5add87ebbbc51b91370a9a3351e1ffbb"
+      },
+      {
+        "组": "U13",
+        "阶段": "交付补丁",
+        "树标签": "U13",
+        "源码树": "f4759a0358098dbceacac4835c8ffa0ad6803aa5",
+        "测试类型": "实卡",
+        "作业": "precision.U13",
+        "实测": "2/2",
+        "退出码": "0",
+        "SHA-256": "f35269e027f6cd3bb6ddabbcd431ae18b752f4bf082e98ec88e410de5f07f45d"
+      }
+    ],
+    "assets": {
+      "repro/U13-U14-repro.zip": "cb2230777beaa2d3e9f81a88e816f62e792b3634cfa5d2fc2041db892f8ab92a",
+      "repro/U13-precision.zip": "7e4284f4083d7e37c178bb1f12ce8ed0da5a8258cbc19f1f179be843abef7e07",
+      "screenshots/U13.png": "b17dfa4a5f7bf9f2c6a97b6b8e3b823fad8c5a2e27fddf2828331f2d8308fef5"
+    },
+    "head": "f97e7b7407941b6652387d6a55c1d235ce36a091",
+    "branch": "codex/kl3-u13-310295e32",
+    "verified_tree": "f4759a0358098dbceacac4835c8ffa0ad6803aa5",
+    "candidate_tree": "d053914cd0c85c147710184a887a4f65bbc94465",
+    "on_main": "e2da723f1078eaac704753f9cdd7a81b6102446f",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp",
+        "mode": "100644",
+        "before": "c01d3f45575d818ae012fce65115b12ffdcd9666",
+        "after": "8715162811c5424c3dc4060fe59ab0f71f6ee616",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+        "mode": "100644",
+        "before": "fe4fcdbec1fb666828aef8fc8b78e0752dc45406",
+        "after": "f20439193cb513289415231aaa02c88da92b7f3a",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py",
+        "mode": "100644",
+        "before": "e87337338d00af571cb1a8f755160b9c563401fc",
+        "after": "7ef69aa70aae716e01c1c0bd1804fad5d2580219",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py",
+        "mode": "100644",
+        "before": "f8bfa13a9513b6a49f73c84b8563f65575d261e7",
+        "after": "1d9e7c485f12144f8372ad6d5da3f4235ed20e4f",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_tle_in_kernel_descriptor.py",
+        "mode": "100644",
+        "before": "1645675f41766637624a24ebf0d0d46c7df601cc",
+        "after": "24bf7873b0e4ae5296cdfd23ae3f24ce70d1689f",
+        "nonwhite": false
+      }
+    ],
+    "changed": 5,
+    "full_sha256": "64cdb40791e9a7b69fe8b340985fad547569f27fb15643b0103c364f3a48f992",
+    "revision_sha256": "6b0e8319bef3b7de2811f4b1852b404bbe24aa9edc83ba96f7cd1d0ef1d0f975"
+  },
+  {
+    "number": 2036,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2036",
+    "name": "连续 FP32 激活双缓冲",
+    "issues": [
+      "2013"
+    ],
+    "title": "[BACKEND] Double-buffer contiguous FP32 sigmoid and SiLU on KL3",
+    "body": "关联 Issue　#2013\n\nKL3 的通用路径逐块搬运和计算连续 FP32 激活，未利用计算当前块时预取下一块的机会。对 4,194,304 个元素执行 sigmoid，原实现的同卡中位耗时为 114.70 µs。\n\n## 修改内容\n\n- `CoreTiling.cpp` 在拆分核间偏移前识别连续的 sigmoid 和 SiLU，保留原表达式的运算顺序。\n- `LoopGrid.cpp` 交替使用两块本地缓冲区，计算一块时预取下一块。输入输出重叠、网格过小或尾块不完整时使用原路径。\n- `compiler.py` 将 `dense_activation` 纳入缓存键，重新调参时清除旧的分块方案。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `77f5890ba`](https://github.com/f-zhaoweiming/FlagTree/commit/77f5890ba3d2410a5b61a775647b358700fb5fa5)。\n\n- 实卡回归从 18/43 提升到 43/43。基线有 21 项不识别新选项，4 项缺少分块元数据。离线检查两版均为 5/5。\n- 同卡各采样 16 次，FP32 sigmoid 中位耗时从 114.70 µs 降到 82.89 µs。修复版与同轮 eager 输出的最大绝对差为 0。\n\n同轮 eager 为 70.63 µs，仍快于修复版。该计时仅覆盖连续 FP32 sigmoid。\n\n## 复现方法\n\n[U19-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U19-repro.zip)\n\n在解压目录运行，检查 `max_abs` 及 `samples_us`，每条计时路径至少保留 16 个样本。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\nXPU_EVENT_KL3_ENABLE=1 python3 repro.py\npython3 -m pytest -q test_dense_activation.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U19` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![连续 FP32 激活双缓冲的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U19.png)\n\n</details>\n",
+    "peers": [],
+    "group": "U19",
+    "scope": "同轮 eager 为 70.63 µs，仍快于修复版。该计时仅覆盖连续 FP32 sigmoid。",
+    "source_title": "[BACKEND] XPU 为连续 FP32 激活增加带边界检查的双缓冲路径",
+    "source_body_sha256": "04e2ad395c66dd25ded35afac02b0930af2dcf52715c27af63a8b72bd21cc5ed",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U19",
+        "阶段": "交付补丁",
+        "树标签": "U19",
+        "源码树": "7544c1f94a912ab9796e1d17542c10ff6e99bfa3",
+        "测试类型": "实卡",
+        "作业": "U19",
+        "实测": "43/43",
+        "退出码": "0",
+        "SHA-256": "eac0a8c45ec21ca1a5f62ac039a20e9ece1a6cb4a335f0204f212116653cc6da"
+      },
+      {
+        "组": "U19",
+        "阶段": "交付补丁",
+        "树标签": "U19",
+        "源码树": "7544c1f94a912ab9796e1d17542c10ff6e99bfa3",
+        "测试类型": "实卡",
+        "作业": "U19.timing",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "d9507de665224f0394e753bf51df7ea85e7d99a33932271bf58ebfdfc5251579"
+      },
+      {
+        "组": "U19",
+        "阶段": "交付补丁",
+        "树标签": "U19",
+        "源码树": "7544c1f94a912ab9796e1d17542c10ff6e99bfa3",
+        "测试类型": "离线探针",
+        "作业": "U19",
+        "实测": "5/5",
+        "退出码": "0",
+        "SHA-256": "0256af7eae1ce3c4413bf32b6f227c5c26ef1c13e88a7bbe43a73e8f4a206782"
+      }
+    ],
+    "assets": {
+      "repro/U19-repro.zip": "26022e7f2163dc2db280b6874499b4dd8a5fbe65b193563588b8ab86022cdcbd",
+      "screenshots/U19.png": "3a8651f3eb1fb0dfb8898fe25a2c731d0f3717eba7f412cf20caf25985425d92"
+    },
+    "head": "77f5890ba3d2410a5b61a775647b358700fb5fa5",
+    "branch": "codex/kl3-u19-310295e32",
+    "verified_tree": "7544c1f94a912ab9796e1d17542c10ff6e99bfa3",
+    "candidate_tree": "8a686d74f7fa2bbd6e0c5c32233e6de587ae812a",
+    "on_main": "b0f3ca507435b364aa4e15aa4c52951dd9f3ccae",
+    "files": [
+      {
+        "path": "third_party/xpu/backend/compiler.py",
+        "mode": "100644",
+        "before": "9ecdc08af2ef70aa61916c88874c691e87096e90",
+        "after": "892bf1003f4776c01e4c09a1760ca3356aef2c63",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/device/trigonometric.xpu",
+        "mode": "100644",
+        "before": "820c87a25a08d4af87474400be142d31beb8a1d4",
+        "after": "820c87a25a08d4af87474400be142d31beb8a1d4",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp",
+        "mode": "100644",
+        "before": "d658a0a7e6a28e96bdf51226c94f70208e5862da",
+        "after": "abb5587c201402b13e9e0e6305e254249ef802f8",
+        "nonwhite": true
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/LoopGrid.cpp",
+        "mode": "100644",
+        "before": "ffb23edf7ffc874a1e1542480621b1da85d249b6",
+        "after": "f59d51c35872b9588e65b2ab75503e963e482140",
+        "nonwhite": true
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/backends/test_dense_activation.py",
+        "mode": "100644",
+        "before": "5984268a481fa3631c14f3c0320092eac12ac22b",
+        "after": "2073d4fc8b486656dfb7ae6747ae7426e68df955",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/triton_xpu.cc",
+        "mode": "100644",
+        "before": "622dcf1d6296f000950e70bc98b89d0359ea2a11",
+        "after": "21dd69cc72d7c45cff1a6d59d606703487ed61b9",
+        "nonwhite": true
+      }
+    ],
+    "changed": 5,
+    "full_sha256": "fdeb3ccd2ea40e2e26ccfb9098514304e11f1c59497999e2054257a4d6c1d9f8",
+    "revision_sha256": "1d467bebddbade8206ee5936651f27228d02cd69526dc275322247eb053ebbc5"
+  },
+  {
+    "number": 2037,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2037",
+    "name": "LayerNorm 教程的均值误差",
+    "issues": [
+      "2014"
+    ],
+    "title": "[LANGUAGE] Center FP32 LayerNorm tutorial inputs to reduce error on XPU",
+    "body": "关联 Issue　#2014\n\n当一行 FP32 输入有很大的公共偏移时，教程直接累加原值求均值，会丢掉部分行内差异。均值的舍入误差随后传入方差和归一化输出。\n\n## 修改内容\n\n- `05-layer-norm.py` 的前向内核以每行首元素为原点，只累加有效列相对原点的差值，掩码外的列仍贡献零。\n- 方差和归一化使用相对均值。写回 `Mean` 时加回原点，保留原均值接口。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `6478b4d52`](https://github.com/f-zhaoweiming/FlagTree/commit/6478b4d52c59f06167d26c6fe3ff7c1ee1ccf6f0)。\n\n- 用 512 × 1024 的高偏移 FP32 输入对照 CPU FP64，按 `atol = rtol = 0.0003` 逐项检查。恒等仿射下超差数从 191 降到 0，最大绝对误差从 0.000345 降到 0.00000124。\n- 随机仿射下两版均无超差。\n\n改动位于公共教程，实测范围为 KL3 上的 FP32 前向，未覆盖反向和其他后端。\n\n## 复现方法\n\n[U20-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U20-repro.zip)\n\n将 `FLAGTREE_SRC` 设为待测源码根目录，分别从两版源码提取前向内核，核对两种仿射设置的 `bad` 字段。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 extract_forward.py \"$FLAGTREE_SRC/python/tutorials/05-layer-norm.py\" --out tutorial.py\npython3 repro.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U20` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![LayerNorm 教程的均值误差的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U20.png)\n\n</details>\n",
+    "peers": [],
+    "group": "U20",
+    "scope": "改动位于公共教程，实测范围为 KL3 上的 FP32 前向，未覆盖反向和其他后端。",
+    "source_title": "[LANGUAGE] Center FP32 rows in the LayerNorm forward tutorial",
+    "source_body_sha256": "77df6d78d0a04d8928c17e31a320cffb9c223858352f8cc57647badd97788947",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U20",
+        "阶段": "交付补丁",
+        "树标签": "U20",
+        "源码树": "197274933401228f3fc41e59dcabbeabbd6f911a",
+        "测试类型": "实卡",
+        "作业": "U20",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "6911b5361221b443790821d950f88be244c40c5d05c8a4043ca589b2d543bbcb"
+      },
+      {
+        "组": "U20",
+        "阶段": "交付补丁",
+        "树标签": "U20",
+        "源码树": "197274933401228f3fc41e59dcabbeabbd6f911a",
+        "测试类型": "离线探针",
+        "作业": "U20",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "572382ce9713308e18427324671866a823ea1d34f802c70ba4a999f954c74d57"
+      }
+    ],
+    "assets": {
+      "repro/U20-repro.zip": "8ede021127fdb33b2d3ae81ac885d6ba421c836531474f1f008591758228c013",
+      "screenshots/U20.png": "ad7c2a150321d9a3c0deaba95ab71d33270990808be9aa84d75913738ff16b76"
+    },
+    "head": "6478b4d52c59f06167d26c6fe3ff7c1ee1ccf6f0",
+    "branch": "codex/kl3-u20-310295e32",
+    "verified_tree": "197274933401228f3fc41e59dcabbeabbd6f911a",
+    "candidate_tree": "197274933401228f3fc41e59dcabbeabbd6f911a",
+    "on_main": "cdd3c2a64f6c8b3c909ea8074a984d49a75d3f1e",
+    "files": [
+      {
+        "path": "python/tutorials/05-layer-norm.py",
+        "mode": "100644",
+        "before": "56de8ba53d6e43616902c258b5f0ff6e8ed3aaf8",
+        "after": "56de8ba53d6e43616902c258b5f0ff6e8ed3aaf8",
+        "nonwhite": false
+      }
+    ],
+    "changed": 0,
+    "full_sha256": "53a2359dff9ac613f2f86733e9efc1d0f7b122d8f05ea0f8ee04008a8cf286f0",
+    "revision_sha256": null
+  },
+  {
+    "number": 2038,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2038",
+    "name": "FP32 exp2 溢出与性能",
+    "issues": [
+      "2015"
+    ],
+    "title": "[BACKEND] Fix KL3 FP32 exp2 overflow and speed up the public device function",
+    "body": "关联 Issue　#2015\n\n在 KL3 上，公开的 `libdevice.exp2` 对正溢出返回零，常用区间又依赖软件双精度运算，拖慢了使用该函数的 SiLU。\n\n## 修改内容\n\n- `trigonometric.xpu` 中的 `exp2f` 对 `x >= 128` 直接返回正无穷。\n- 在 `-126 <= x < 127` 内拆分整数与小数部分，使用 FP32 融合乘加求八次多项式，再乘以 2 的整数次幂。其他边界输入保留原处理逻辑。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `df0d71761`](https://github.com/f-zhaoweiming/FlagTree/commit/df0d717614e712e7f9766911f2c37f6f4516c9dc)。\n\n- 589,848 个测试值中，非有限值分类错误从 9,218 降到 0。修复后双方均为有限值的结果相差至多 1 ULP。\n- 另将全部 BF16 编码转为 FP32 核对，实卡 1/1。\n- 在同一进程交替切换两版设备位码，20 轮 SiLU 计时中修复版每轮都更快，中位耗时从 15,548.32 µs 降到 795.35 µs。\n\n计时对象是调用公开 `exp2` 的 SiLU。FP16 和 BF16 编码均先扩展到 FP32，再核对结果。\n\n## 复现方法\n\n[U24-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U24-repro.zip) · [U24-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U24-precision.zip)\n\n第一条 pytest 命令检查数值。第二条用于计时，需先按包内说明配置 `FLAG_FILL_BASE_BC`、`FLAG_FILL_CANDIDATE_BC` 和 `FLAG_FILL_RESULT`。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_public_exp2.py\npython3 -m pytest -q test_silu_same_process.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U24` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![FP32 exp2 溢出与性能的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U24.png)\n\n</details>\n",
+    "peers": [],
+    "group": "U24",
+    "scope": "计时对象是调用公开 `exp2` 的 SiLU。FP16 和 BF16 编码均先扩展到 FP32，再核对结果。",
+    "source_title": "[BACKEND] Accelerate KL3 public FP32 exp2 and fix positive overflow",
+    "source_body_sha256": "cb21f1ef834f194880510b0ebc112e01dc9110c8e53199fd80278f05e9a2f9dc",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U24",
+        "阶段": "交付补丁",
+        "树标签": "U24",
+        "源码树": "ba0c42ba21b2807a5cac029082050d65dfdfb8d9",
+        "测试类型": "实卡",
+        "作业": "U24",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "b89ae219221711e464e1f6e22d2d88458d55c4ad9441a4642dae60057de5a2e4"
+      },
+      {
+        "组": "U24",
+        "阶段": "交付补丁",
+        "树标签": "U24",
+        "源码树": "ba0c42ba21b2807a5cac029082050d65dfdfb8d9",
+        "测试类型": "实卡",
+        "作业": "U24.paired",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "dd65fe0a32c39cb69733b4263361bdb2d729ed23f99a6e614a60e065b916671f"
+      },
+      {
+        "组": "U24",
+        "阶段": "交付补丁",
+        "树标签": "U24",
+        "源码树": "ba0c42ba21b2807a5cac029082050d65dfdfb8d9",
+        "测试类型": "离线探针",
+        "作业": "U24",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "934e17d6b0c1aab456d28586f7fbe3d8dd1dd4a36a3a97bf6f4e36d87ebb2658"
+      },
+      {
+        "组": "U24",
+        "阶段": "交付补丁",
+        "树标签": "U24",
+        "源码树": "ba0c42ba21b2807a5cac029082050d65dfdfb8d9",
+        "测试类型": "实卡",
+        "作业": "precision.U24",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "0e5cffa2cca2eb5ac4dee045c59f25d84f5705d05968ffa30786416246c4d5d9"
+      }
+    ],
+    "assets": {
+      "repro/U24-repro.zip": "8d267c8ebf33657a635f69d303f033e8a4f3904bd0c5fc16fd4cf66360c6e39c",
+      "repro/U24-precision.zip": "1aec2ec3311ba274892c46965897df8c9c16a21af6a7e9deb76195326ffa8095",
+      "screenshots/U24.png": "03158605bbd4d204ccdf9f2af2492924267d46a3755097d5990506a5018475c2"
+    },
+    "head": "df0d717614e712e7f9766911f2c37f6f4516c9dc",
+    "branch": "codex/kl3-u24-310295e32",
+    "verified_tree": "ba0c42ba21b2807a5cac029082050d65dfdfb8d9",
+    "candidate_tree": "3b94118d75c1e75d94c403719a50e91940814659",
+    "on_main": "23713c8f02870067b6ab9d0a673cd07b5654d689",
+    "files": [
+      {
+        "path": "third_party/xpu/device/trigonometric.xpu",
+        "mode": "100644",
+        "before": "0ecd82a6be9bf3e1674948c83d568620fccbe69f",
+        "after": "0ecd82a6be9bf3e1674948c83d568620fccbe69f",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/test/test_public_exp2.py",
+        "mode": "100644",
+        "before": "8f9f92d49afa6eaf00d89a36aaca79ff81bf11cb",
+        "after": "14e75d09521a48bd2b42ea5e64c77db154e505e9",
+        "nonwhite": false
+      }
+    ],
+    "changed": 1,
+    "full_sha256": "855d87d12e5ccbd8a8602ded0b7cc3a4524ace6dbd74c89c4284b14df6a1df61",
+    "revision_sha256": "667e7cca0e4d7b7c2ee3c75b996513bc061b95dcf94503dc06152631c96eca52"
+  },
+  {
+    "number": 2039,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2039",
+    "name": "短 DMA 后的描述符填充",
+    "issues": [
+      "2022"
+    ],
+    "title": "[TLE][BACKEND] Honor descriptor padding for short KL3 copies to private LM",
+    "body": "关联 Issue　#2022\n\n当复制范围越过描述符边界时，DMA 只覆盖有效前缀。私有本地内存尾部保留上一轮数据，后续归约会把这些旧值计入行和。\n\n## 修改内容\n\n- `specialize.cc`、`compiler.py` 和 `TLECoreTiling.cpp` 在描述符转换为基址前保留主机与核内描述符的 NaN 填充设置。\n- `LoadStoreOpToLLVM.cpp` 分别记录每段容量和有效长度。仅在复制到私有本地内存且该段未填满时等待 DMA 完成，再补零或写入浮点 NaN，避免半字写入相互覆盖。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `3d9243ebe`](https://github.com/f-zhaoweiming/FlagTree/commit/3d9243ebe77023e6166e623bbd05c8866fab7189)。\n\n- 两版离线检查均为 2/2。实卡回归从 7/29 提升到 29/29，覆盖 FP16、BF16、FP32 和 INT32。\n- FP16、BF16 两组大输入的错误行数各从 600 降到 0。\n\n填充只处理越过描述符边界的部分。异步复制的调用方仍须等待复制完成后再读数据。\n\n## 复现方法\n\n[U26c-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U26c-repro.zip)\n\n在解压目录运行，核对两个结果文件中的 `wrong` 均为 0，且均无 `error` 字段。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 large.py result-fp16.json float16\npython3 large.py result-bf16.json bfloat16\npython3 -m pytest -q test_xpu_descriptor_lm_padding.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U26c` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![短 DMA 后的描述符填充的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U26c.png)\n\n</details>\n",
+    "peers": [],
+    "group": "U26c",
+    "scope": "填充只处理越过描述符边界的部分。异步复制的调用方仍须等待复制完成后再读数据。",
+    "source_title": "[BACKEND] Honor descriptor padding for short cluster GM-to-LM copies",
+    "source_body_sha256": "87e1e03da495d2139d1b4ef226c0252d971d6522e39a9eaff2bc0c57f60c28a9",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U26c",
+        "阶段": "交付补丁",
+        "树标签": "U26c",
+        "源码树": "a683353c13eb4423ae9089d716fd99b6b4206447",
+        "测试类型": "实卡",
+        "作业": "U26c",
+        "实测": "29/29",
+        "退出码": "0",
+        "SHA-256": "af6ba2436ff24a5d82619e2eeca7125842cb2373f29bcfcf7004c42a69d8e9b5"
+      },
+      {
+        "组": "U26c",
+        "阶段": "交付补丁",
+        "树标签": "U26c",
+        "源码树": "a683353c13eb4423ae9089d716fd99b6b4206447",
+        "测试类型": "实卡",
+        "作业": "U26c.large",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "888945e3f4367f7cc875e84c99188618a9c473c2197343e3b72e58d6cc4f5c6a"
+      },
+      {
+        "组": "U26c",
+        "阶段": "交付补丁",
+        "树标签": "U26c",
+        "源码树": "a683353c13eb4423ae9089d716fd99b6b4206447",
+        "测试类型": "离线探针",
+        "作业": "U26c",
+        "实测": "2/2",
+        "退出码": "0",
+        "SHA-256": "e2f945b004175ebc3b8b0e14da6f5f9a6f92977d9162060f1ef5035de08a282b"
+      }
+    ],
+    "assets": {
+      "repro/U26c-repro.zip": "add70344e5b35802d179e3cef3f188ccd1eb247225f00d30bdd9bf6f2af1f014",
+      "screenshots/U26c.png": "5c2b4671d359e02c5dd8caefe1e24fd903c0f86804228893c0476d787e37d97f"
+    },
+    "head": "3d9243ebe77023e6166e623bbd05c8866fab7189",
+    "branch": "codex/kl3-u26c-310295e32",
+    "verified_tree": "a683353c13eb4423ae9089d716fd99b6b4206447",
+    "candidate_tree": "190b61e5260cb014475ddd23d433d6e14e268362",
+    "on_main": "527719a95b404240c073796800126a9e30a625d5",
+    "files": [
+      {
+        "path": "third_party/xpu/backend/compiler.py",
+        "mode": "100644",
+        "before": "4a45c18153d31f31bd247c7102d0b12a430e0c7d",
+        "after": "4a45c18153d31f31bd247c7102d0b12a430e0c7d",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/docs/xpu3/how_to_write_kernel_skills/how_to_write_reduce/references/reduce_envelope.md",
+        "mode": "100644",
+        "before": "794f6deda7694850a48c404b2c4c282adf5d0e27",
+        "after": "ace01f4f55300faba0eba075dc810abbb6419023",
+        "nonwhite": true
+      },
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+        "mode": "100644",
+        "before": "0229448c52b30b1ad0f8a88471e8f879f2f492cd",
+        "after": "192b8e757f2f415aa4807632e4db11227e44fea9",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp",
+        "mode": "100644",
+        "before": "cddc6551407d517fc434280119445047e3372a11",
+        "after": "bacf1bb24f568ac2dfecfa72eb5208eb283f8197",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/src/specialize.cc",
+        "mode": "100644",
+        "before": "df8624794c77d644291d0356a760299faffec3a2",
+        "after": "df8624794c77d644291d0356a760299faffec3a2",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_xpu_descriptor_lm_padding.py",
+        "mode": "100644",
+        "before": "82e01aab22164206da9a095303ea2941f61a218d",
+        "after": "a3725bf497daa68f04e6ff706d2e865a01eec316",
+        "nonwhite": false
+      }
+    ],
+    "changed": 4,
+    "full_sha256": "85a1cc8e6f3ed2c3ea46940a22b15c379bfaf95c1810f304d36cdb9d9ad67ed9",
+    "revision_sha256": "c74c47242671f3cfb9c27fd76bc9e81587d8676395fe45b43645801f7342f537"
+  },
+  {
+    "number": 2040,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2040",
+    "name": "普通与 TLE 逐列归约",
+    "issues": [
+      "2023"
+    ],
+    "title": "[TLE][BACKEND] Preserve output columns in KL3 axis-0 reductions",
+    "body": "关联 Issue　#2023\n\n对 8 × 1024 的矩阵沿轴 0 求和，输出应保留 1024 列。原向量化逻辑沿末维合并了属于不同输出列的通道，只剩 128 个槽，导致布局校验失败。\n\n## 修改内容\n\n- `TileAnalysis.cpp` 与 `UnrollControl.cpp` 仅对末轴归约合并横向通道，逐列归约保留独立输出。\n- `ReductionScratch.h` 统一计算归约暂存区形状，让内存分配和 LLVM 读写使用一致的槽数。\n- 二维 TLE 复制和计算采用一致的列分配。`RematerializeIndex.h` 在使用点按目标布局重建无副作用的整数索引，避免搬移内存读取。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `7326cc874`](https://github.com/f-zhaoweiming/FlagTree/commit/7326cc874dbe2c5953a7961c718052e8926ba637)。\n\n- 主机检查从 3/6 提升到 6/6，离线探针两版均为 2/2。\n- 修复后的实卡回归 138/138，覆盖普通和 TLE 逐列归约、带行距写回，以及 FP16、BF16 和 FP32 输入。\n\n这组验证覆盖二维列归约，未覆盖嵌套 Welford。\n\n## 复现方法\n\n[U26e-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U26e-repro.zip)\n\n在解压目录使用 KL3 构建，将普通归约、暂存区分配和 TLE 归约三个测试文件一并运行。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_plain_kl3_column_reduction.py test_reduce_scratch_allocation.py test_tle_axis_reduction.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U26e` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![普通与 TLE 逐列归约的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U26e.png)\n\n</details>\n",
+    "peers": [],
+    "group": "U26e",
+    "scope": "这组验证覆盖二维列归约，未覆盖嵌套 Welford。",
+    "source_title": "[BACKEND] Preserve output columns in ordinary and TLE KL3 reductions",
+    "source_body_sha256": "9f42791e4da6e7e91c0518a67bc1351b24c18e5db4970bb4ebc728de7e4e390d",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U26e",
+        "阶段": "交付补丁",
+        "树标签": "U26e",
+        "源码树": "e4702c36b4cd097c22ab15becda5d27d9f72c2eb",
+        "测试类型": "实卡",
+        "作业": "U26e",
+        "实测": "138/138",
+        "退出码": "0",
+        "SHA-256": "9ce9bef422d011f30b698267c9520b0561770ed40d3345eb8bd4e06b3b609ba1"
+      },
+      {
+        "组": "U26e",
+        "阶段": "交付补丁",
+        "树标签": "U26e",
+        "源码树": "e4702c36b4cd097c22ab15becda5d27d9f72c2eb",
+        "测试类型": "离线探针",
+        "作业": "U26e",
+        "实测": "2/2",
+        "退出码": "0",
+        "SHA-256": "2d7df22bfb0b969d980e4d891eaaead9d1daa9dccc1ad22c4c8041d27619e62e"
+      },
+      {
+        "组": "U26e",
+        "阶段": "交付补丁",
+        "树标签": "U26e",
+        "源码树": "e4702c36b4cd097c22ab15becda5d27d9f72c2eb",
+        "测试类型": "主机套件",
+        "作业": "U26e",
+        "实测": "6/6",
+        "退出码": "0",
+        "SHA-256": "2a59e6b215ce23382a93c46759ce1698848b92573e27b0cd412f6a796e4a035d"
+      }
+    ],
+    "assets": {
+      "repro/U26e-repro.zip": "7aff1c74bd6de6cb8307df12393b3190cea14f9d981613b3c54d01beb8d5b28b",
+      "screenshots/U26e.png": "63db18c2bf39396c898ba8bdcd597a4b53275a889ce61a85a47d9d7c1b826659"
+    },
+    "head": "7326cc874dbe2c5953a7961c718052e8926ba637",
+    "branch": "codex/kl3-u26e-310295e32",
+    "verified_tree": "e4702c36b4cd097c22ab15becda5d27d9f72c2eb",
+    "candidate_tree": "da8c765ebf4a971d5d34252a7d48c4d1d0832034",
+    "on_main": "6f73a2b594cd11a2e9427431366d81a1e683c782",
+    "files": [
+      {
+        "path": "third_party/xpu/include/triton/Analysis/ReductionScratch.h",
+        "mode": "100644",
+        "before": "7b8454d86af7a656c172b8c6bd6097642cdc17e0",
+        "after": "7b8454d86af7a656c172b8c6bd6097642cdc17e0",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Analysis/NewAnalysis/Utility.cpp",
+        "mode": "100644",
+        "before": "1d05f3fb0caf09f5cc03bd4aaad2eefc40e36f15",
+        "after": "3aa15bfa2c85da3f63a5376319c9a8aeb7d60996",
+        "nonwhite": true
+      },
+      {
+        "path": "third_party/xpu/lib/Analysis/TileAnalysis.cpp",
+        "mode": "100644",
+        "before": "714b08307bb24c046c415a8f9ac3caf8bb893c7b",
+        "after": "8ea5c8881c2f23d8dfe77db255a302782f8c9c5b",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Analysis/Utility.cpp",
+        "mode": "100644",
+        "before": "be42b43c051918679fdc651203cf472aaaadc6b8",
+        "after": "4a3cd1c803f13458d73681ff038b214f1c79ab94",
+        "nonwhite": true
+      },
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp",
+        "mode": "100644",
+        "before": "508ac295caa5db77560cbe49b276b068926027e5",
+        "after": "099145deee37d1c2c3eb4bfa71b0305ecdaf7d5f",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/AllocateXPUSharedMemory.cpp",
+        "mode": "100644",
+        "before": "2a8836edbffe77915bf436ba3275b3673e0a22ad",
+        "after": "2a8836edbffe77915bf436ba3275b3673e0a22ad",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+        "mode": "100644",
+        "before": "1db8692be6e188c7f037fe74a1126186c00cbc66",
+        "after": "5515e704ce93a80e67e81a7ce93f6e2d8fb70cf9",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/MakeRangeOpToLLVM.cpp",
+        "mode": "100644",
+        "before": "3c51100a087c0ec92c9c398b4116d265941b630e",
+        "after": "c7bdb8350bcd1d671640acf6fa9b2f0c5105369c",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp",
+        "mode": "100644",
+        "before": "05c48d60326efdc128e90356d02235839f1470c6",
+        "after": "a8d0cf3897a73ff2025f860f06817e6f1bf12dda",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/RematerializeIndex.h",
+        "mode": "100644",
+        "before": "d809e58abed0b819e8043faeb5e52257cc2e0d31",
+        "after": "fee13c6149c08066fa44d60b40cd3f4990b97c0c",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/TritonXPUToLLVM.cpp",
+        "mode": "100644",
+        "before": "2adb3abd005f157bc2847e0b3b764e1079df32b0",
+        "after": "2adb3abd005f157bc2847e0b3b764e1079df32b0",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+        "mode": "100644",
+        "before": "4066303646857a92b5164e71ff7c71dc8c34078b",
+        "after": "4066303646857a92b5164e71ff7c71dc8c34078b",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/test/test_plain_kl3_column_reduction.py",
+        "mode": "100644",
+        "before": "b3a38abc4fa61fe54d0fc50e2670235932c8b782",
+        "after": "a4749130bd246f6db79b3edfd6fe8180d13088d0",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/test/test_reduce_scratch_allocation.py",
+        "mode": "100644",
+        "before": "acd2008c33f2ba44557986e06f90a5fb1613d606",
+        "after": "58610c73f2a973c41aee48eb397524cec11c6e82",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/test/test_tle_axis_reduction.py",
+        "mode": "100644",
+        "before": "0043d5ea2814e1ec86e43815bd21f81c92a2f260",
+        "after": "af989f940b1af9ca6116b596cfeb1e1b5763a99a",
+        "nonwhite": false
+      }
+    ],
+    "changed": 11,
+    "full_sha256": "7b1ac9f4fa76c28ac18c33e05b294d5315bbdc0428411f83b90f99cb4b90313a",
+    "revision_sha256": "81d7ac57ef73dce5338a8ec4412786900bd98665e090b9007f4009ba91fbe19f"
+  },
+  {
+    "number": 2041,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2041",
+    "name": "流水缓冲区地址空间",
+    "issues": [
+      "2024"
+    ],
+    "title": "[TLE][BACKEND] Preserve the KL3 pipeline buffer address space in GEP lowering",
+    "body": "关联 Issue　#2024\n\n每核处理 32 字节的 FP32 归约在三级流水下编译失败。轮转缓冲区位于地址空间 2，生成槽位地址时却把 `getelementptr` 的结果指针固定为地址空间 0。\n\n## 修改内容\n\n- `LoadStoreOpToLLVM.cpp` 中的 `XPUTLELocalPtrOpConversion` 直接复用当前缓冲区的 `lmPtrTy` 计算槽位地址。\n- 保留 `slotTy`、`tleSlotIndex` 和流水级数，仅修正指针类型。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `defd97ade`](https://github.com/f-zhaoweiming/FlagTree/commit/defd97ade77f8483822d7b01d256ab282ef86667)。\n\n- 列宽 8 和 16 各测一至三级流水。基线 FP32 有 1 个三级配置编译失败，修复后 6/6 均可执行，行和全部正确。\n- FP16、BF16 输入采用 FP32 累加，同样的列宽和流水组合共 12/12 通过。\n\n测试范围为两种列宽、一至三级流水及 FP32 累加的行归约。\n\n## 复现方法\n\n[U27a-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U27a-repro.zip) · [U27a-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U27a-precision.zip)\n\n在解压目录运行，检查 FP32 六种配置各自的 `bad` 字段均为 0。低精度输入见补充复现包。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 repro.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `U27a` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![流水缓冲区地址空间的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/U27a.png)\n\n</details>\n",
+    "peers": [],
+    "group": "U27a",
+    "scope": "测试范围为两种列宽、一至三级流水及 FP32 累加的行归约。",
+    "source_title": "[BACKEND] Preserve the XPU pipeline buffer address space in GEP lowering",
+    "source_body_sha256": "97dd7c6433a3e20f5a066e767b92e1e573006d334e13f4336f95036ff28421d3",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "U27a",
+        "阶段": "交付补丁",
+        "树标签": "U27a",
+        "源码树": "2a3911620ef804e9fa06cfc7fbc004cc62126890",
+        "测试类型": "实卡",
+        "作业": "U27a",
+        "实测": "1/1",
+        "退出码": "0",
+        "SHA-256": "4aac103f52c1f4713830a407a55559f1b350ffc609b8d276f89967615ad090a2"
+      },
+      {
+        "组": "U27a",
+        "阶段": "交付补丁",
+        "树标签": "U27a",
+        "源码树": "2a3911620ef804e9fa06cfc7fbc004cc62126890",
+        "测试类型": "离线探针",
+        "作业": "U27a",
+        "实测": "6/6",
+        "退出码": "0",
+        "SHA-256": "ea67c9f9198fd7c533e1970780d2ce56cd044e99c5ac082be2f956886c729eb2"
+      },
+      {
+        "组": "U27a",
+        "阶段": "交付补丁",
+        "树标签": "U27a",
+        "源码树": "2a3911620ef804e9fa06cfc7fbc004cc62126890",
+        "测试类型": "实卡",
+        "作业": "precision.U27a",
+        "实测": "12/12",
+        "退出码": "0",
+        "SHA-256": "bb86e49553a1e0be6c30db28a09b64244e23f9cfbaaf4996966c1acf4d13b499"
+      }
+    ],
+    "assets": {
+      "repro/U27a-repro.zip": "67693327c92062ca62d831e9db82aae6a2a174a61634b7db56987bb110db7e46",
+      "repro/U27a-precision.zip": "42f2ab94a73b151f8dddb2da88f9d56bcd9d49822a1c9b9481149de0f09f443a",
+      "screenshots/U27a.png": "363cc29fd0e89b1c740a0fd35992f203f34bf7c5694ca39c20e903c7e88dfafb"
+    },
+    "head": "defd97ade77f8483822d7b01d256ab282ef86667",
+    "branch": "codex/kl3-u27a-310295e32",
+    "verified_tree": "2a3911620ef804e9fa06cfc7fbc004cc62126890",
+    "candidate_tree": "2a3911620ef804e9fa06cfc7fbc004cc62126890",
+    "on_main": "6cc0e95bcf787fb847e5943ab1cfac0733c4eb26",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+        "mode": "100644",
+        "before": "e5b63a878fe11b7bf5db3c2155099ed817f3d6c7",
+        "after": "e5b63a878fe11b7bf5db3c2155099ed817f3d6c7",
+        "nonwhite": false
+      }
+    ],
+    "changed": 0,
+    "full_sha256": "03736930adfb124696ceee201b4ea37925359e8675f4d566a0db080498d949b5",
+    "revision_sha256": null
+  },
+  {
+    "number": 2042,
+    "url": "https://github.com/flagos-ai/FlagTree/pull/2042",
+    "name": "布局分配与循环状态切片",
+    "issues": [
+      "2025",
+      "2026",
+      "2027",
+      "2028",
+      "2029",
+      "2030",
+      "2031",
+      "2032"
+    ],
+    "title": "[BACKEND] Keep XPU index layouts and loop state consistent during tiling",
+    "body": "关联 Issue　#2025、#2026、#2027、#2028、#2029、#2030、#2031、#2032。这 8 个问题共用同一组测试。\n\n分块后继续复用整宽索引、常量或累加器，会让广播与循环参数的形状不一致。Welford 的分支还可能引用仅在另一分支中定义的值，导致 SSA 支配关系校验失败。\n\n## 修改内容\n\n- `Legalize.cpp` 将长度为 1 的索引范围折叠为保留原起点的常量。`TritonToTritonXPUPass.cpp` 在去掉单元素维度前检查使用关系，为需要不同秩的使用点分别构造索引。\n- `UnrollControl.cpp` 按当前切片的类型重建常量和归约初值，保留共享来源，并限制跨分支的状态替换。\n- 对含 `scf.while` 或嵌套整块 DMA 的区域保留整宽执行，避免仅缩小循环体而让条件、参数或传输范围保持原宽。\n\n与 #2035 在同一转换入口添加逻辑。此处的单元素维度折叠仅用于 KL3 非 TLE 路径。\n\n## 验证结果\n\n2026 年 12 月 16 日在 P800 KL3 上验证，使用 XPU Release 和 Python 3.10。对照基线 [`310295e32`](https://github.com/flagos-ai/FlagTree/commit/310295e328731443f3d56b6ee30ee1def30ec34b)，修复结果对应[已测提交 `f8670b42d`](https://github.com/f-zhaoweiming/FlagTree/commit/f8670b42d4219dcd790c02b6e97ba8caa842cdd7)。\n\n- 8 个关联问题共用一组回归。主机测试从 0/24 提升到 24/24，设备环境中的测试从 24/53 提升到 53/53。\n- 53 项中有 21 项循环状态及整块传输测试。两种掩码池化写法各有 8 项短输入结果核对和 8 项长输入编译预热。\n\n池化仅核对短输入的 FP32 结果和保护区，INT64 掩码是输入。长输入仅验证编译。未据此判定低精度池化或 INT64 输出通过。\n\n## 复现方法\n\n[loops-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/loops-repro.zip)\n\n分别在基线和候选构建中运行同一组测试，将循环状态用例与两种池化写法分开核对。\n\n```bash\nexport TRITON_CACHE_DIR=\"$(mktemp -d)\"\npython3 -m pytest -q test_xpu_guarded_reductions.py test_xpu_region_tiles.py\npython3 -m pytest -q test_masked_pool.py test_pool_without_reshape.py\n```\n\n[分项结果](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/results.csv)（筛选 `loops` 组） · [附件校验值](https://github.com/f-zhaoweiming/FlagTree/blob/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/SHA256SUMS)\n\n<details>\n<summary>查看验证截图</summary>\n\n![布局分配与循环状态切片的验证记录](https://raw.githubusercontent.com/f-zhaoweiming/FlagTree/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/screenshots/loops.png)\n\n</details>\n",
+    "peers": [
+      "2035"
+    ],
+    "group": "loops",
+    "scope": "池化仅核对短输入的 FP32 结果和保护区，INT64 掩码是输入。长输入仅验证编译。未据此判定低精度池化或 INT64 输出通过。",
+    "source_title": "[BACKEND] XPU 在布局分配和循环切片时同步索引、初值与循环状态",
+    "source_body_sha256": "5d11b29abe8e998b71fd705bbadf94b98cee6809233b71bf819f2dddde1c1f05",
+    "base": "310295e328731443f3d56b6ee30ee1def30ec34b",
+    "main": "e9c0b247fe61a2e0b2b73692ee84d2c7c35dc72a",
+    "verification": [
+      {
+        "组": "loops",
+        "阶段": "交付补丁",
+        "树标签": "loops",
+        "源码树": "e6caf67b543fdf89eac42b195f95d45976327f6e",
+        "测试类型": "实卡",
+        "作业": "loops",
+        "实测": "53/53",
+        "退出码": "0",
+        "SHA-256": "5c23efa61947f8f665d0a4b54e620d9a7488fb9f24cb71c6f479257aa721ba5b"
+      },
+      {
+        "组": "loops",
+        "阶段": "交付补丁",
+        "树标签": "loops",
+        "源码树": "e6caf67b543fdf89eac42b195f95d45976327f6e",
+        "测试类型": "主机套件",
+        "作业": "loops",
+        "实测": "24/24",
+        "退出码": "0",
+        "SHA-256": "8b90c49cfe3a5ab0c8ba99336b679238289b98b66d51d185b7144bab48487b09"
+      }
+    ],
+    "assets": {
+      "repro/loops-repro.zip": "945a74d296816974b6026e103052500eb4c480980bebd17688994ec77474e29c",
+      "screenshots/loops.png": "9c438ff936350bcdbd305561d832330c985497b2f6bdba0387189c305758c39b"
+    },
+    "head": "f8670b42d4219dcd790c02b6e97ba8caa842cdd7",
+    "branch": "codex/kl3-loops-310295e32",
+    "verified_tree": "e6caf67b543fdf89eac42b195f95d45976327f6e",
+    "candidate_tree": "7323f02abe3eef41e7520cf8f7abf9e26e995eee",
+    "on_main": "d159bff20baed15d8a83fb4c26c0e200e7a1ec23",
+    "files": [
+      {
+        "path": "third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp",
+        "mode": "100644",
+        "before": "98291231dbc89f1931184555cd6973e84c59c3cc",
+        "after": "98291231dbc89f1931184555cd6973e84c59c3cc",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp",
+        "mode": "100644",
+        "before": "1527a91f8a88a122f73f55b3bb8a7ccf71d3f3e9",
+        "after": "1527a91f8a88a122f73f55b3bb8a7ccf71d3f3e9",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
+        "mode": "100644",
+        "before": "4a341c6c573586f6b9624552fb8abdd16673e3f9",
+        "after": "4a341c6c573586f6b9624552fb8abdd16673e3f9",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/backends/test_xpu_guarded_reductions.py",
+        "mode": "100644",
+        "before": "8a2b1a0699e97ef328088d82d3fff239c07fb771",
+        "after": "928a81a5373984f1da0430d9eb6c99e74636e756",
+        "nonwhite": false
+      },
+      {
+        "path": "third_party/xpu/python/test/unit/language/test_xpu_region_tiles.py",
+        "mode": "100644",
+        "before": "4ddbb056bcac0f04fae9b0cba1e74434ee5d8606",
+        "after": "02515617fd4c325ed4aee91f35f397bb0f978c37",
+        "nonwhite": false
+      }
+    ],
+    "changed": 2,
+    "full_sha256": "dd9e3ae03643f79ad621e716b0adeb89b56e81f6254792c656c64b02c4a07529",
+    "revision_sha256": "8703af572a082511485b49f5abc9ec4934012e78c37397c9bdd45ddf135a2d53"
+  }
+]

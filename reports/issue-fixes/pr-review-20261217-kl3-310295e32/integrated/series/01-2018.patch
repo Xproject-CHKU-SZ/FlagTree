@@ -1,0 +1,111 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
+index 098945bfc317130833fa42642599c78e07b9e3dc..4e540edac4c0f0e97a7efa7310a6db92b1ab4ed5 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
+@@ -982,6 +982,45 @@ public:
+       }
+     });
+ 
++    // A tuple reduction must see contributions from every core. Branching
++    // on lane zero of a tail predicate skips the entire combine on a core
++    // with no active input. Keep the original per-lane predicates (including
++    // the tail of a row/column AND) on its DMA operations instead. Do
++    // this before changing the mask to a suffix length, while the load's
++    // other value and the store predicate are still available.
++    if (!this->isUseMaskZero) {
++      SmallVector<Operation *> keep;
++      for (Operation *cmp : cmpiOps) {
++        for (Operation *op = cmp->getNextNode(); op; op = op->getNextNode()) {
++          WalkResult result = op->walk([&](triton::xpu::ReduceOp r) {
++            if (r.getNumResults() < 2)
++              return WalkResult::advance();
++            // A vector row bound guards the output DMA for unassigned
++            // rows. A scalar predicate instead belongs to the whole
++            // program. Keep it in the per-lane mask so an inner tail can
++            // forward all components of its loop-carried state.
++            auto pred = dyn_cast<RankedTensorType>(cmp->getResult(0).getType());
++            auto input = dyn_cast<RankedTensorType>(r.getOperand(0).getType());
++            if (pred && input && pred.hasStaticShape() &&
++                pred.getNumElements() > 1 &&
++                pred.getRank() == input.getRank() &&
++                r.getAxis() < pred.getRank() &&
++                pred.getDimSize(r.getAxis()) == 1)
++              return WalkResult::advance();
++            return WalkResult::interrupt();
++          });
++          if (result.wasInterrupted()) {
++            keep.push_back(cmp);
++            break;
++          }
++        }
++      }
++      for (Operation *cmp : keep) {
++        cmpiOps.remove(cmp);
++        maskUsersMap.erase(cmp);
++      }
++    }
++
+     // Step 2 Replace the mask of LoadOp/StoreOp
+     for (const auto &pair : maskUsersMap) {
+       Value rhs;
+diff --git a/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py b/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f0fd8c133d8e06d5ba9582fd40baf4ca9b11c41
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py
+@@ -0,0 +1,55 @@
++"""Reduction outputs must be guarded against the current slice, even on idle programs."""
++import pytest
++import torch
++from torch._inductor.runtime import triton_helpers as th
++
++import triton
++import triton.language as tl
++from triton._C import libtriton
++
++pytestmark = pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(),
++                                reason="requires a visible XPU")
++
++
++@triton.jit
++def _sliced_moments(X, Y, C, M: tl.constexpr, N: tl.constexpr, R: tl.constexpr, W: tl.constexpr):
++    r = tl.program_id(0) * R + tl.arange(0, R)
++    c = tl.arange(0, W)
++    a = tl.full((R, W), 0., tl.float32)
++    b = tl.full((R, W), 0., tl.float32)
++    z = tl.full((R, W), 0., tl.float32)
++    for start in range(0, N, W):
++        col = c + start
++        valid = (r[:, None] < M) & (col[None, :] < N)
++        x = tl.load(X + r[:, None] * N + col[None, :], valid, other=0.).to(tl.float32)
++        mean, m2, size = th.welford_reduce(x, a, b, z, start == 0)
++        a = tl.where(valid, mean, a)
++        b = tl.where(valid, m2, b)
++        z = tl.where(valid, size, z)
++    avg, ss, nn = th.welford(a, b, z, 1)
++    tl.store(C + r, nn, r < M)
++    for off in range(0, N, W):
++        col = c + off
++        valid = (r[:, None] < M) & (col[None, :] < N)
++        i = r[:, None] * N + col[None, :]
++        x = tl.load(X + i, valid, other=0.).to(tl.float32)
++        tl.store(Y + i, (x - avg[:, None]) * tl.rsqrt(ss[:, None] / nn[:, None] + 0.001), valid)
++
++
++@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("rows,active", [(16, 3), (32, 17), (32, 32), (32, 33), (64, 63), (64, 65)])
++def test_sliced_reduction_dma(dtype, rows, active):
++    width = 257
++    grid = triton.cdiv(active, rows) + 1
++    capacity = grid * rows + 128
++    x = torch.randn((capacity, width), generator=torch.Generator().manual_seed(463)).to(dtype)
++    y = torch.full((capacity, width), -331., device="cuda", dtype=torch.float32)
++    count = torch.full((capacity, ), -447., device="cuda", dtype=torch.float32)
++    _sliced_moments[(grid, )](x.cuda(), y, count, active, width, rows, 512, is_sdnn=False, num_warps=4, num_stages=1)
++    target = torch.nn.functional.layer_norm(x[:active].double(), (width, ), eps=0.001)
++    actual = y.cpu()
++    sizes = count.cpu()
++    assert sizes[:active].tolist() == [width] * active
++    assert (sizes[active:] == -447.).all()
++    assert (actual[active:] == -331.).all()
++    torch.testing.assert_close(actual[:active].double(), target, rtol=3e-4, atol=3e-4)

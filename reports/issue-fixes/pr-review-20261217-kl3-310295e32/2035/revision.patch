@@ -1,0 +1,173 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp b/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
+index c01d3f45575d818ae012fce65115b12ffdcd9666..8715162811c5424c3dc4060fe59ab0f71f6ee616 100644
+--- a/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
++++ b/third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp
+@@ -1076,8 +1076,10 @@ static void stageTleBf16GlobalAccesses(ModuleOp mod) {
+     auto pointer = dyn_cast<triton::PointerType>(tensor.getElementType());
+     if (!pointer || pointer.getAddressSpace() != 1 ||
+         !pointer.getPointeeType().isBF16() ||
+-        (load ? load.getCache() : store.getCache()) != triton::CacheModifier::NONE ||
+-        (load ? load.getEvict() : store.getEvict()) != triton::EvictionPolicy::NORMAL)
++        (load ? load.getCache() : store.getCache()) !=
++            triton::CacheModifier::NONE ||
++        (load ? load.getEvict() : store.getEvict()) !=
++            triton::EvictionPolicy::NORMAL)
+       continue;
+ 
+     Value base, origin;
+@@ -1091,7 +1093,7 @@ static void stageTleBf16GlobalAccesses(ModuleOp mod) {
+         tensor.getDimSize(1) % 8 != 0)
+       continue;
+     auto alignment = func.getArgAttrOfType<IntegerAttr>(arg.getArgNumber(),
+-                                                       "tt.divisibility");
++                                                        "tt.divisibility");
+     if (!alignment || alignment.getInt() < 16 || alignment.getInt() % 16 != 0)
+       continue;
+     triton::gpu::MemDescType memTy;
+@@ -1107,8 +1109,8 @@ static void stageTleBf16GlobalAccesses(ModuleOp mod) {
+       if (scope && scope.getValue() == "smem")
+         return;
+       // The generated local indices describe an unswizzled row-major tile.
+-      auto layout = dyn_cast<triton::gpu::SwizzledSharedEncodingAttr>(
+-          ty.getEncoding());
++      auto layout =
++          dyn_cast<triton::gpu::SwizzledSharedEncodingAttr>(ty.getEncoding());
+       if (layout && layout.getVec() == 1 && layout.getPerPhase() == 1 &&
+           layout.getMaxPhase() == 1 &&
+           layout.getOrder() == ArrayRef<unsigned>({1, 0}))
+@@ -1125,8 +1127,9 @@ static void stageTleBf16GlobalAccesses(ModuleOp mod) {
+     Value off = b.create<arith::MulIOp>(loc, origin, c);
+     Value gm = b.create<triton::AddPtrOp>(loc, base.getType(), base, off);
+     SmallVector<Value> sizes{r, c};
+-    SmallVector<Value> strides{b.create<arith::ConstantIntOp>(loc, shape[1], 64),
+-                               b.create<arith::ConstantIntOp>(loc, 1, 64)};
++    SmallVector<Value> strides{
++        b.create<arith::ConstantIntOp>(loc, shape[1], 64),
++        b.create<arith::ConstantIntOp>(loc, 1, 64)};
+     SmallVector<int32_t> block{static_cast<int32_t>(shape[0]),
+                                static_cast<int32_t>(shape[1])};
+     Value desc = b.create<triton::MakeTensorDescOp>(
+@@ -1141,15 +1144,16 @@ static void stageTleBf16GlobalAccesses(ModuleOp mod) {
+       SmallVector<int64_t> expandedShape(2, 1);
+       expandedShape[d] = shape[d];
+       auto expandTy = RankedTensorType::get(expandedShape, elem);
+-      Value expand = b.create<triton::ExpandDimsOp>(loc, expandTy, range, 1 - d);
++      Value expand =
++          b.create<triton::ExpandDimsOp>(loc, expandTy, range, 1 - d);
+       Value index = b.create<triton::BroadcastOp>(
+           loc, RankedTensorType::get(shape, elem), expand);
+       indices.push_back(index);
+     }
+     auto ptrTy = RankedTensorType::get(
+         shape, triton::PointerType::get(pointer.getPointeeType(), 0));
+-    Value local = b.create<triton::xpu::TLELocalPtrOp>(
+-        loc, ptrTy, buffer, indices, Value());
++    Value local = b.create<triton::xpu::TLELocalPtrOp>(loc, ptrTy, buffer,
++                                                       indices, Value());
+     if (load) {
+       b.create<triton::xpu::TLECopyGlobalToLocalOp>(loc, desc, zeros, buffer,
+                                                     strides, sizes, true);
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+index fe4fcdbec1fb666828aef8fc8b78e0752dc45406..f20439193cb513289415231aaa02c88da92b7f3a 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -4469,9 +4469,11 @@ struct XPUMakeTensorDescOpConversion
+     : public ConvertOpToLLVMPattern<triton::MakeTensorDescOp> {
+   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+ 
+-  LogicalResult matchAndRewrite(triton::MakeTensorDescOp op, OpAdaptor adaptor,
+-                                ConversionPatternRewriter &rewriter) const override {
+-    if (adaptor.getBase().getType() != getTypeConverter()->convertType(op.getType()))
++  LogicalResult
++  matchAndRewrite(triton::MakeTensorDescOp op, OpAdaptor adaptor,
++                  ConversionPatternRewriter &rewriter) const override {
++    if (adaptor.getBase().getType() !=
++        getTypeConverter()->convertType(op.getType()))
+       return rewriter.notifyMatchFailure(op, "expected a global memory base");
+     rewriter.replaceOp(op, adaptor.getBase());
+     return success();
+diff --git a/third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py b/third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py
+index e87337338d00af571cb1a8f755160b9c563401fc..7ef69aa70aae716e01c1c0bd1804fad5d2580219 100644
+--- a/third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py
++++ b/third_party/xpu/python/test/unit/language/test_bf16_tle_global_boundary.py
+@@ -8,15 +8,15 @@ from triton.tools.tensor_descriptor import TensorDescriptor
+ 
+ 
+ @triton.jit
+-def bf16_gelu(X, B, Y, raw, out, N: tl.constexpr, R: tl.constexpr,
+-              GLOBAL_INPUT: tl.constexpr, GLOBAL_OUTPUT: tl.constexpr):
++def bf16_gelu(X, B, Y, raw, out, N: tl.constexpr, R: tl.constexpr, GLOBAL_INPUT: tl.constexpr,
++              GLOBAL_OUTPUT: tl.constexpr):
+     row = tl.program_id(0) * R
+     data = tle.gpu.alloc([R, N], dtype=tl.bfloat16, scope=tle.gpu.lmem)
+     bias = tle.gpu.alloc([N], dtype=tl.bfloat16, scope=tle.gpu.lmem)
+     rows = tl.broadcast_to(tl.arange(0, R)[:, None], (R, N))
+     cols = tl.broadcast_to(tl.arange(0, N)[None, :], (R, N))
+     p = tle.gpu.local_ptr(data, (rows, cols))
+-    bp = tle.gpu.local_ptr(bias, (tl.arange(0, N),))
++    bp = tle.gpu.local_ptr(bias, (tl.arange(0, N), ))
+     tle.gpu.copy(B, bias, [N], [0])
+     if GLOBAL_INPUT:
+         x = tl.load(raw + (row + rows) * N + cols)
+@@ -35,7 +35,6 @@ def bf16_gelu(X, B, Y, raw, out, N: tl.constexpr, R: tl.constexpr,
+         tle.gpu.copy(data, Y, [R, N], [row, 0])
+ 
+ 
+-
+ @pytest.mark.parametrize("global_input", [False, True], ids=["dma_in", "gm_in"])
+ @pytest.mark.parametrize("global_output", [False, True], ids=["dma_out", "gm_out"])
+ @pytest.mark.parametrize("m,n,r,seed,offset", [(64, 1024, 4, 61, 0), (32, 512, 8, 103, 16)])
+@@ -47,7 +46,7 @@ def test_bf16_tle_global_boundary(global_input, global_output, m, n, r, seed, of
+     bias = torch.randn(n, generator=gen).to(torch.bfloat16)
+     expected = F.gelu((x + bias).float(), approximate="tanh").bfloat16()
+     edge = n + offset
+-    backing = torch.full((2 * edge + x.numel(),), 93, dtype=x.dtype, device="cuda")
++    backing = torch.full((2 * edge + x.numel(), ), 93, dtype=x.dtype, device="cuda")
+     src = backing[edge:-edge].view(m, n)
+     src.copy_(x)
+     guarded = torch.full_like(backing, -777)
+@@ -56,8 +55,7 @@ def test_bf16_tle_global_boundary(global_input, global_output, m, n, r, seed, of
+     xd = TensorDescriptor.from_tensor(src, [r, n])
+     bd = TensorDescriptor.from_tensor(b, [n])
+     yd = TensorDescriptor.from_tensor(dst, [r, n])
+-    bf16_gelu[(m // r,)](xd, bd, yd, src, dst, n, r, global_input,
+-                         global_output, num_warps=4, num_stages=1)
++    bf16_gelu[(m // r, )](xd, bd, yd, src, dst, n, r, global_input, global_output, num_warps=4, num_stages=1)
+     torch.testing.assert_close(dst.cpu().float(), expected.float(), rtol=0.003, atol=0.03)
+     assert torch.equal(src.cpu(), x)
+     assert torch.equal(b.cpu(), bias)
+diff --git a/third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py b/third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py
+index f8bfa13a9513b6a49f73c84b8563f65575d261e7..1d9e7c485f12144f8372ad6d5da3f4235ed20e4f 100644
+--- a/third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py
++++ b/third_party/xpu/python/test/unit/language/test_tle_bf16_staging_ir.py
+@@ -68,8 +68,17 @@ module {{
+ 
+ 
+ @pytest.mark.parametrize("variant", [
+-    "dense", "permuted", "pitched", "unaligned", "masked", "cache", "evict",
+-    "immutable", "column_major", "cluster_shared", "typed_shared",
++    "dense",
++    "permuted",
++    "pitched",
++    "unaligned",
++    "masked",
++    "cache",
++    "evict",
++    "immutable",
++    "column_major",
++    "cluster_shared",
++    "typed_shared",
+ ])
+ def test_descriptor_staging_scope(tmp_path, variant):
+     output = convert_tile(tmp_path, variant)
+diff --git a/third_party/xpu/python/test/unit/language/test_tle_in_kernel_descriptor.py b/third_party/xpu/python/test/unit/language/test_tle_in_kernel_descriptor.py
+index 1645675f41766637624a24ebf0d0d46c7df601cc..24bf7873b0e4ae5296cdfd23ae3f24ce70d1689f 100644
+--- a/third_party/xpu/python/test/unit/language/test_tle_in_kernel_descriptor.py
++++ b/third_party/xpu/python/test/unit/language/test_tle_in_kernel_descriptor.py
+@@ -24,5 +24,5 @@ def test_pitched_in_kernel_descriptor():
+     out = torch.full((16, 160), -17, dtype=torch.bfloat16, device="cuda")
+     expected = out.cpu()
+     expected[:15, 16:144] = src.cpu()[1:, 8:136]
+-    _copy_tile[(15,)](src, out, num_warps=4, num_stages=1)
++    _copy_tile[(15, )](src, out, num_warps=4, num_stages=1)
+     torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0)

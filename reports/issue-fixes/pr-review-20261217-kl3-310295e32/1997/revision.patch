@@ -1,0 +1,174 @@
+diff --git a/python/test/unit/runtime/test_xpu_coverage.py b/python/test/unit/runtime/test_xpu_coverage.py
+index 482c7d5b5a8a20ae6f969d1e7f9974030d43f9e2..e0cd7cbf22107252302b1f607a0fa50f670716c3 100644
+--- a/python/test/unit/runtime/test_xpu_coverage.py
++++ b/python/test/unit/runtime/test_xpu_coverage.py
+@@ -23,7 +23,6 @@ def _copy(a, b):
+     b.store([row, 0], a.load([row, 0]))
+ 
+ 
+-
+ @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+ @pytest.mark.parametrize("sdnn", [False, True])
+ @pytest.mark.parametrize("pad", ["zero", "nan"])
+@@ -40,12 +39,11 @@ def test_descriptor_independent_bounds(dtype, sdnn, pad):
+         b = TensorDescriptor.from_tensor(dst[:16, 2:2 + out_width], [1, 128])
+         with knobs.runtime.scope():
+             knobs.runtime.disable_launch_fast_path = j == 1
+-            k = _copy[(16,)](a, b, is_sdnn=sdnn)
++            k = _copy[(16, )](a, b, is_sdnn=sdnn)
+         assert k.metadata.is_sdnn == sdnn and k.metadata.expanded_descriptors
+         torch.testing.assert_close(dst.cpu(), ref, atol=0, rtol=0, equal_nan=True)
+ 
+ 
+-
+ @triton.jit
+ def _row_to_vector(a, b, read: tl.constexpr):
+     r = tl.program_id(0)
+@@ -68,16 +66,15 @@ def test_descriptor_single_row_copy(sdnn, dtype, read):
+         arg = TensorDescriptor.from_tensor(x[:16, 1:110], [1, 128])
+         ref.flatten()[:2048].view(16, 128)[:, :109] = src[:16, 1:110]
+         ref.flatten()[:2048].view(16, 128)[:, 109:] = 0
+-        k = _row_to_vector[(16,)](arg, dst, True, is_sdnn=sdnn)
++        k = _row_to_vector[(16, )](arg, dst, True, is_sdnn=sdnn)
+     else:
+         arg = TensorDescriptor.from_tensor(dst[:16, 1:110], [1, 128])
+         ref[:16, 1:110] = src.flatten()[:2048].view(16, 128)[:, :109]
+-        k = _row_to_vector[(16,)](x, arg, False, is_sdnn=sdnn)
++        k = _row_to_vector[(16, )](x, arg, False, is_sdnn=sdnn)
+     assert k.metadata.is_sdnn == sdnn and k.metadata.expanded_descriptors
+     assert torch.equal(dst.cpu(), ref)
+ 
+ 
+-
+ @triton.jit
+ def _nested(inputs, dst):
+     i = tl.program_id(0) * 256 + tl.arange(0, 256)
+@@ -88,9 +85,14 @@ def _nested(inputs, dst):
+ 
+ @pytest.mark.parametrize("sdnn", [False, True])
+ @pytest.mark.parametrize("left,right", [
+-    (torch.float32, torch.float32), (torch.float16, torch.float16), (torch.bfloat16, torch.bfloat16),
+-    (torch.float32, torch.float16), (torch.float16, torch.float32),
+-    (torch.float32, torch.bfloat16), (torch.bfloat16, torch.float32), (torch.int32, torch.int32),
++    (torch.float32, torch.float32),
++    (torch.float16, torch.float16),
++    (torch.bfloat16, torch.bfloat16),
++    (torch.float32, torch.float16),
++    (torch.float16, torch.float32),
++    (torch.float32, torch.bfloat16),
++    (torch.bfloat16, torch.float32),
++    (torch.int32, torch.int32),
+ ])
+ def test_nested_runtime_args(sdnn, left, right):
+     for j in range(3):
+@@ -100,6 +102,6 @@ def test_nested_runtime_args(sdnn, left, right):
+         y = torch.full_like(a, -80, dtype=torch.promote_types(left, right))
+         with knobs.runtime.scope():
+             knobs.runtime.disable_launch_fast_path = j == 1
+-            k = _nested[(2,)]((a, (b, 1)), y, is_sdnn=sdnn)
++            k = _nested[(2, )]((a, (b, 1)), y, is_sdnn=sdnn)
+         assert k.metadata.is_sdnn == sdnn and getattr(k.run, "_bound_operands", None) is None
+         assert torch.equal(y.cpu(), (2 * x + 2).to(y.dtype))
+diff --git a/third_party/xpu/backend/driver.py b/third_party/xpu/backend/driver.py
+index 0d9bfe1066a9cf1f5680d0579d1520f4eeabb3b6..ff2cb895b48ab1fd852caa973ded873ce1fd7636 100644
+--- a/third_party/xpu/backend/driver.py
++++ b/third_party/xpu/backend/driver.py
+@@ -713,8 +713,8 @@ def make_launcher(signature, metadata):
+     if (xpu_arch == 3 and 1 <= len(signature) <= 23
+             and all(ty.startswith("*") or ty in word_types for ty in signature.values())):
+         types = "".join("p" if ty.startswith("*") else word_types[ty] for ty in signature.values())
+-        args = ", ".join(f"(void *)(uintptr_t)v[{i}], sizes[{i}]" if ty.startswith("*")
+-                         else f"({ty_to_cpp(ty)})v[{i}]" for i, ty in signature.items())
++        args = ", ".join(f"(void *)(uintptr_t)v[{i}], sizes[{i}]" if ty.startswith("*") else f"({ty_to_cpp(ty)})v[{i}]"
++                         for i, ty in signature.items())
+         packet_code = f"""
+ struct DenseLaunchABI {{
+   const char *types;
+@@ -1052,9 +1052,9 @@ class XPULauncher(object):
+         # their live values by name, preserving order and dropping constexprs.
+         from operator import itemgetter
+         self._bound_operands = None
+-        if (not getattr(self, "_implicit_dist", False) and
+-                all(isinstance(k, str) and isinstance(t, str) and not t.startswith(("tensordesc", "*tensordesc"))
+-                    for k, t in self._signature.items())):
++        if (not getattr(self, "_implicit_dist", False) and all(
++                isinstance(k, str) and isinstance(t, str) and not t.startswith(("tensordesc", "*tensordesc"))
++                for k, t in self._signature.items())):
+             names = tuple(k for k, t in self._signature.items() if t != "constexpr")
+             if len(names) > 1:
+                 self._bound_operands = itemgetter(*names)
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
+index 0d019a96e674c7011a94e2770280a3291769982e..aba718a531375133afeb50619ab9ef7a115108cf 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
+@@ -27,11 +27,14 @@ bool keepDescriptorRow(StoreOp store) {
+   if (from.getRank() == 2 && from.getDimSize(0) == 1 && to.getRank() == 1 &&
+       load->hasAttr(kDescRead) && !store.getMask()) {
+     OpBuilder b(store);
+-    store.getPtrMutable().set(ExpandDimsOp::create(b, store.getLoc(), store.getPtr(), 0));
+-  } else if (from.getRank() == 1 && to.getRank() == 2 && to.getDimSize(0) == 1 &&
+-             store->hasAttr(kDescWrite) && !load.getMask()) {
++    store.getPtrMutable().set(
++        ExpandDimsOp::create(b, store.getLoc(), store.getPtr(), 0));
++  } else if (from.getRank() == 1 && to.getRank() == 2 &&
++             to.getDimSize(0) == 1 && store->hasAttr(kDescWrite) &&
++             !load.getMask()) {
+     OpBuilder b(load);
+-    load.getPtrMutable().set(ExpandDimsOp::create(b, load.getLoc(), load.getPtr(), 0));
++    load.getPtrMutable().set(
++        ExpandDimsOp::create(b, load.getLoc(), load.getPtr(), 0));
+     load.getResult().setType(to);
+   } else {
+     return false;
+@@ -55,7 +58,9 @@ DenseFPElementsAttr splat(Value v) {
+   if (!c)
+     return {};
+   auto attr = dyn_cast<DenseFPElementsAttr>(c.getValue());
+-  return attr && attr.isSplat() && attr.getElementType().isBF16() ? attr : DenseFPElementsAttr();
++  return attr && attr.isSplat() && attr.getElementType().isBF16()
++             ? attr
++             : DenseFPElementsAttr();
+ }
+ 
+ bool isPadding(Value v) {
+@@ -70,7 +75,8 @@ Value payload(OpBuilder &b, Value v) {
+     auto type = cast<RankedTensorType>(v.getType()).clone(b.getF16Type());
+     auto bits = c.getSplatValue<APFloat>().bitcastToAPInt();
+     APFloat raw(APFloat::IEEEhalf(), bits);
+-    return arith::ConstantOp::create(b, v.getLoc(), DenseElementsAttr::get(type, raw));
++    return arith::ConstantOp::create(b, v.getLoc(),
++                                     DenseElementsAttr::get(type, raw));
+   }
+   auto sel = v.getDefiningOp<arith::SelectOp>();
+   auto yes = payload(b, sel.getTrueValue());
+@@ -105,7 +111,8 @@ bool lowerStorageGroup(FuncOp fn, SmallVector<Value> pointers) {
+     return false;
+   for (auto ld : loads)
+     for (auto *user : ld->getUsers())
+-      if (!isa<StoreOp>(user) || !llvm::is_contained(stores, cast<StoreOp>(user)))
++      if (!isa<StoreOp>(user) ||
++          !llvm::is_contained(stores, cast<StoreOp>(user)))
+         return false;
+   for (auto st : stores) {
+     auto v = st.getValue();
+@@ -162,8 +169,8 @@ bool lowerStorage(FuncOp fn) {
+ bool markKL3Descriptors(ModuleOp mod) {
+   bool host = llvm::any_of(mod.getOps<FuncOp>(), [](FuncOp fn) {
+     return fn.isPublic() && llvm::any_of(fn.getArgumentTypes(), [](Type t) {
+-      return isa<TensorDescType>(t);
+-    });
++             return isa<TensorDescType>(t);
++           });
+   });
+   if (!host)
+     return false;
+@@ -197,7 +204,8 @@ bool prepareKL3Storage(ModuleOp mod, bool sdnn) {
+     ld.getOtherMutable().clear();
+     OpBuilder b(ld);
+     b.setInsertionPointAfter(ld);
+-    auto value = arith::SelectOp::create(b, ld.getLoc(), ld.getMask(), ld.getResult(), fill);
++    auto value = arith::SelectOp::create(b, ld.getLoc(), ld.getMask(),
++                                         ld.getResult(), fill);
+     ld.getResult().replaceAllUsesExcept(value.getResult(), value);
+     changed = true;
+   });

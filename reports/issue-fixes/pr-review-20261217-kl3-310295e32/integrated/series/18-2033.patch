@@ -1,0 +1,17 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp
+index 9c7b954a2a0716bc6c1d71c5cbbc0f719122dee7..f6dd14a5af3809c665a9544cdb59863b2fcf217c 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp
+@@ -415,6 +415,12 @@ struct TritonXPUCoreTilingPass
+                   return;
+                 auto rangeOp =
+                     findDefOpBwd<triton::MakeRangeOp>(lm2gmOp.getValue());
++                // A loop-carried reduction can hide the value's range. For a
++                // rank-one write, use its actual offset as a secondary anchor.
++                auto ty =
++                    dyn_cast<RankedTensorType>(lm2gmOp.getValue().getType());
++                if (!rangeOp && ty && ty.getRank() == 1)
++                  rangeOp = findDefOpBwd<triton::MakeRangeOp>(lm2gmOp.getPtr());
+                 if (!rangeOp)
+                   return;
+                 if (innerChain.contains(rangeOp)) {

@@ -1,0 +1,32 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
+index bc953e6e1b2a7e2cf29fa3c72bc5512fb27ca7fd..4e540edac4c0f0e97a7efa7310a6db92b1ab4ed5 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
+@@ -991,8 +991,7 @@ public:
+     if (!this->isUseMaskZero) {
+       SmallVector<Operation *> keep;
+       for (Operation *cmp : cmpiOps) {
+-        for (Operation *op = cmp->getNextNode(); op;
+-             op = op->getNextNode()) {
++        for (Operation *op = cmp->getNextNode(); op; op = op->getNextNode()) {
+           WalkResult result = op->walk([&](triton::xpu::ReduceOp r) {
+             if (r.getNumResults() < 2)
+               return WalkResult::advance();
+diff --git a/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py b/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py
+index fa3f7e7b1021f4f8d839085504d024cd5ffa474d..6f0fd8c133d8e06d5ba9582fd40baf4ca9b11c41 100644
+--- a/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py
++++ b/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py
+@@ -44,10 +44,9 @@ def test_sliced_reduction_dma(dtype, rows, active):
+     capacity = grid * rows + 128
+     x = torch.randn((capacity, width), generator=torch.Generator().manual_seed(463)).to(dtype)
+     y = torch.full((capacity, width), -331., device="cuda", dtype=torch.float32)
+-    count = torch.full((capacity,), -447., device="cuda", dtype=torch.float32)
+-    _sliced_moments[(grid,)](x.cuda(), y, count, active, width, rows, 512, is_sdnn=False,
+-                             num_warps=4, num_stages=1)
+-    target = torch.nn.functional.layer_norm(x[:active].double(), (width,), eps=0.001)
++    count = torch.full((capacity, ), -447., device="cuda", dtype=torch.float32)
++    _sliced_moments[(grid, )](x.cuda(), y, count, active, width, rows, 512, is_sdnn=False, num_warps=4, num_stages=1)
++    target = torch.nn.functional.layer_norm(x[:active].double(), (width, ), eps=0.001)
+     actual = y.cpu()
+     sizes = count.cpu()
+     assert sizes[:active].tolist() == [width] * active

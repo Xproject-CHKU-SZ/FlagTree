@@ -1,0 +1,63 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
+@@ -964,12 +964,12 @@
+         setEnc(st.getValue());
+     });
+ 
+-    // An identity cast (for example fp32 to fp32) leaves a masked load
++    // An identity cast (for example fp32 to fp32) leaves a local load
+     // directly feeding a different, unencoded output pointer. Restore the
+     // output layout at that use without changing the load's other users.
+     mod.walk([&](triton::StoreOp st) {
+       auto ld = st.getValue().getDefiningOp<triton::LoadOp>();
+-      if (!ld || !ld.getMask() ||
++      if (!ld ||
+           !ld.getPtr().getDefiningOp<triton::xpu::TLELocalPtrOp>() ||
+           !st.getPtr().getDefiningOp<triton::xpu::TLELocalPtrOp>())
+         return;
+diff --git a/third_party/xpu/test/test_masked_local_load.py b/third_party/xpu/test/test_masked_local_load.py
+--- a/third_party/xpu/test/test_masked_local_load.py
++++ b/third_party/xpu/test/test_masked_local_load.py
+@@ -47,6 +47,41 @@
+     if mode == 2:
+         keep = keep & (r % 2 == 0)
+     expected = torch.where(keep, host.float(), -7.0)
++    assert torch.equal(src.cpu(), host)
+     got = guarded.cpu()
+     assert torch.equal(got[1:-1], expected)
+     assert (got[[0, -1]] == -137.0).all()
++
++
++@triton.jit
++def _full_tile(src, dst, R: tl.constexpr, C: tl.constexpr, DT: tl.constexpr):
++    source = tle.gpu.alloc([R, C], dtype=DT, scope=tle.gpu.lmem)
++    result = tle.gpu.alloc([R, C], dtype=tl.float32, scope=tle.gpu.lmem)
++    rows = tl.broadcast_to(tl.arange(0, R)[:, None], (R, C))
++    cols = tl.broadcast_to(tl.arange(0, C)[None, :], (R, C))
++    tle.gpu.copy(src, source, [R, C], [0, 0])
++    source_ptr = tle.gpu.local_ptr(source, (rows, cols))
++    result_ptr = tle.gpu.local_ptr(result, (rows, cols))
++    values = tl.load(source_ptr)
++    tl.store(result_ptr, values.to(tl.float32))
++    tle.gpu.copy(result, dst, [R, C], [0, 0])
++
++
++@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
++@pytest.mark.parametrize("scalar",[False,True])
++def test_unmasked_local_load(dtype,scalar):
++    assert triton.runtime.driver.active.get_current_target().arch == 3
++    rows, cols = 64, 128
++    host = (torch.arange(rows * cols).reshape(rows, cols) % 17 + 1).to(dtype)
++    src = host.cuda()
++    guarded = torch.full((rows + 2, cols), -137.0, dtype=torch.float32, device="cuda")
++    tile = [rows, cols]
++    _full_tile[(1,)](TensorDescriptor.from_tensor(src, tile),
++                       TensorDescriptor.from_tensor(guarded[1:-1], tile), rows, cols,
++                       getattr(tl, str(dtype).split(".")[-1]),
++                       is_sdnn=False,isCloseVectorization=scalar, num_warps=4, num_stages=1)
++    expected = host.float()
++    assert torch.equal(src.cpu(), host)
++    got = guarded.cpu()
++    assert torch.equal(got[1:-1], expected)
++    assert (got[[0, -1]] == -137.0).all()

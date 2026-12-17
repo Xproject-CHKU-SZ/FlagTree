@@ -1,0 +1,260 @@
+diff --git a/third_party/xpu/lib/Analysis/TileAnalysis.cpp b/third_party/xpu/lib/Analysis/TileAnalysis.cpp
+index e2d3e98c86cd925feaec2f1ff1f7a25529cb2ff0..4c3fba5d2c546d8b9dd3d802bf05b9cadc5fa1f9 100644
+--- a/third_party/xpu/lib/Analysis/TileAnalysis.cpp
++++ b/third_party/xpu/lib/Analysis/TileAnalysis.cpp
+@@ -298,9 +298,16 @@ Fit vectorFitsValue(Value value, FitQuery query, unsigned wantWidth) {
+   case FitQuery::WholeVectors:
+     // `wantWidth == 0` is unreachable today (it is 512 / elemWidth for an
+     // int-or-float element type), the guard only keeps the division defined.
+-    return (wantWidth != 0 && numElems != 0 && numElems % wantWidth == 0)
+-               ? Fit::Yes
+-               : Fit::No;
++    if (!wantWidth || !numElems || numElems % wantWidth)
++      return Fit::No;
++    // Vectorize packs the trailing dimension. Two short rows may fill
++    // one register in aggregate but cannot each supply a complete vector.
++    if (auto tensor = dyn_cast<RankedTensorType>(value.getType())) {
++      if (!tensor.getRank() || tensor.isDynamicDim(tensor.getRank() - 1) ||
++          tensor.getShape().back() % wantWidth)
++        return Fit::No;
++    }
++    return Fit::Yes;
+   case FitQuery::SingleElem:
+     return numElems == 1 ? Fit::Yes : Fit::No;
+   case FitQuery::AtLeastWidth:
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+index 56186c004338a50ef299695dd0c2952cd7dca0f7..ee017050803b37fbb2c6b6cee90994a9a0e76d99 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -1801,6 +1801,28 @@ protected:
+   bool isBf16Fast = false;
+ };
+ 
++// The pointer describes the full LM tile. The indexed value describes a
++// column window in each row. A single column already uses the normal stride.
++static unsigned getRowWindowCols(Type ty, int32_t rowSize, unsigned capacity,
++                                 unsigned elements) {
++  auto tensor = dyn_cast<RankedTensorType>(ty);
++  if (!tensor || tensor.getRank() != 2 || rowSize <= 0)
++    return 0;
++  auto layout =
++      dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(tensor.getEncoding());
++  if (!layout || layout.getSizePerCore().size() != 2)
++    return 0;
++  unsigned cols = layout.getSizePerCore()[1];
++  if (cols <= 1 || cols > static_cast<unsigned>(rowSize) || rowSize % cols ||
++      capacity % rowSize || elements != cols * (capacity / rowSize))
++    return 0;
++  return cols;
++}
++
++static unsigned rowWindowSlot(unsigned lane, unsigned cols, unsigned rowSize) {
++  return (lane / cols) * rowSize + lane % cols;
++}
++
+ struct XPULoadOpConversion : public ConvertOpToLLVMPattern<triton::xpu::LoadOp>,
+                              public LoadStoreConversionBase {
+   XPULoadOpConversion(LLVMTypeConverter &converter,
+@@ -1964,23 +1986,10 @@ struct XPULoadOpConversion : public ConvertOpToLLVMPattern<triton::xpu::LoadOp>,
+     // here as a load carrying `index = k` and need the same remap, or they
+     // read the wrong LM slots.  windowCols comes from the result tile, whose
+     // sizePerCore UnrollControl partitioned per window.
+-    int64_t windowCols = 0;
+-    if (auto resTensorTy = dyn_cast<RankedTensorType>(resTy)) {
+-      if (resTensorTy.getRank() == 2) {
+-        if (auto layout = dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(
+-                resTensorTy.getEncoding())) {
+-          if (layout.getSizePerCore().size() > 1)
+-            windowCols = layout.getSizePerCore()[1];
+-        }
+-      }
+-    }
+-    bool rowMajorWindow = coreDealMultiRows && index && !op.getSVOpt() &&
+-                          !op.getIsDiscrete() && !isVectorized && colSize > 0 &&
+-                          windowCols > 1 && windowCols <= colSize &&
+-                          colSize % windowCols == 0 &&
+-                          ptrNumElems % colSize == 0 &&
+-                          resNumElems == static_cast<unsigned>(windowCols) *
+-                                             (ptrNumElems / colSize);
++    unsigned windowCols = 0;
++    if (index && !op.getSVOpt() && !op.getIsDiscrete() && !isVectorized)
++      windowCols = getRowWindowCols(resTy, colSize, ptrNumElems, resNumElems);
++    bool rowMajorWindow = windowCols != 0;
+     if (index && !op.getIsDiscrete()) {
+       ptrNumElems = resNumElems;
+       unsigned _stride =
+@@ -2114,8 +2123,7 @@ struct XPULoadOpConversion : public ConvertOpToLLVMPattern<triton::xpu::LoadOp>,
+       // same remap to window 0, so consecutive windows read disjoint slots
+       // and every DMA-written slot is read exactly once.
+       for (unsigned e = 0; e < resNumElems; ++e) {
+-        int64_t slot =
+-            static_cast<int64_t>(e / windowCols) * colSize + (e % windowCols);
++        unsigned slot = rowWindowSlot(e, windowCols, colSize);
+         Value elemPtr = gep(ptr_ty(ctx, 0), ptrElemScalarTy, lmBasePtr,
+                             i32_val(static_cast<int32_t>(slot)));
+         Value loaded = load(ptrElemScalarTy, elemPtr);
+@@ -2415,12 +2423,18 @@ struct XPUStoreOpConversion
+ 
+     Value lmBasePtr = bitcast(llPtrs[0], ptr_ty(ctx, 0));
+     unsigned stride = 1;
++    unsigned windowCols = 0;
++    if (index && !isVectorized && valueVecSize == 1)
++      windowCols =
++          getRowWindowCols(valueTy, colSize, ptrNumElems, valueNumElems);
+     if (index) {
+       ptrNumElems = valueNumElems;
+       unsigned _stride = (fp32Tobf16 && isVectorized)
+                              ? std::ceil(static_cast<double>(ptrNumElems) / 2)
+                              : ptrNumElems;
+-      _stride = coreDealMultiRows ? 1 : _stride;
++      // Match the indexed load. Advance by a window, not a single slot.
++      if (coreDealMultiRows)
++        _stride = windowCols ? windowCols : 1;
+       if (valueElemScalarTy.isInteger(32) && ptrElemScalarTy.isInteger(8)) {
+         Value idx = mul(llIndex, i32_val(valueNumElems * valueVecSize));
+         lmBasePtr = gep(ptr_ty(ctx, 0), ptrElemScalarTy, lmBasePtr, idx);
+@@ -2496,8 +2510,11 @@ struct XPUStoreOpConversion
+           if (fp32Tobf16) {
+             elem = rewriter.create<LLVM::FPTruncOp>(loc, ptrElemScalarTy, elem);
+           }
+-          Value elemPtr = gep(ptr_ty(ctx, 0), ptrElemScalarTy, lmBasePtr,
+-                              i32_val(elemIdx * stride));
++          unsigned slot = windowCols
++                              ? rowWindowSlot(elemIdx, windowCols, colSize)
++                              : elemIdx * stride;
++          Value elemPtr =
++              gep(ptr_ty(ctx, 0), ptrElemScalarTy, lmBasePtr, i32_val(slot));
+           store(elem, elemPtr);
+         }
+       }
+@@ -2946,7 +2963,9 @@ struct XPUGM2LMOpConversion
+         readBytes = mul(i32_val(tensorColSize), elemBytes);
+         for (int i = 0; i < tensorRowSize; ++i) {
+           Value dstPtr = bitcast(llLMPtrs[i * shape[1]], ptr_ty(ctx, 0));
+-          Value srcPtr = bitcast(llGMPtrs[i * tensorColSize], ptr_ty(ctx, 1));
++          // Each pointer row includes the masked columns. Only the DMA
++          // byte count uses the active width. Row pitch in GM may differ.
++          Value srcPtr = bitcast(llGMPtrs[i * shape[1]], ptr_ty(ctx, 1));
+           createGuardedGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes,
+                                readBytes);
+         }
+diff --git a/third_party/xpu/python/test/unit/language/test_pitched_row_softmax.py b/third_party/xpu/python/test/unit/language/test_pitched_row_softmax.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..374142506bed682c6adf7935d7c05853cd77e0e6
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_pitched_row_softmax.py
+@@ -0,0 +1,40 @@
++"""Masked softmax should use the start of each physical bias row."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _window_bias(x, bias, out, WIDTH: tl.constexpr, PITCH: tl.constexpr,
++                 ROWS: tl.constexpr, COLS: tl.constexpr):
++    r = tl.program_id(0) * 128 + tl.arange(0, 128)[:, None]
++    c = tl.arange(0, COLS)[None, :]
++    m = (r < ROWS) & (c < WIDTH)
++    v = tl.load(x + r * WIDTH + c, m, other=0.).to(tl.float32)
++    b = tl.load(bias + r * PITCH + c, m, other=0.).to(tl.float32)
++    scores = tl.where(m, v + b, -float('inf'))
++    a = tl.exp(scores - tl.max(scores, 1)[:, None])
++    tl.store(out + r * WIDTH + c, a / tl.sum(a, 1)[:, None], m)
++
++
++@pytest.mark.parametrize('pitch', [12, 16, 29, 8192])
++@pytest.mark.parametrize('scalar', [True, False])
++@pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16, torch.float32])
++def test_pitched_softmax(pitch, scalar, dtype):
++    n, w = 144, 12
++    rng = torch.Generator().manual_seed(42)
++    x = torch.randn(n, w, generator=rng)
++    b = torch.full((256, pitch), 13.)
++    b[:n, :w] = torch.randn(n, w, generator=rng)
++    x, b = x.to(dtype), b.to(dtype)
++    xg, bg = x.cuda(), b.cuda()
++    ref = (xg.float() + bg[:n, :w].float()).softmax(1).cpu()
++    storage = torch.full((n * w + 128,), -8191., device="cuda")
++    out = storage[64:-64].view(n, w)
++    _window_bias[(2,)](xg, bg, out, w, pitch, n, 16, is_sdnn=False, num_warps=8,
++                       num_stages=1, buffer_size_limit=512, isCloseVectorization=scalar)
++    actual = storage.cpu()
++    assert torch.all(actual[:64] == -8191.) and torch.all(actual[-64:] == -8191.)
++    torch.testing.assert_close(actual[64:-64].view(n, w), ref, atol=3e-4, rtol=3e-4)
++    assert torch.equal(bg.cpu(), b) and torch.equal(xg.cpu(), x)
+diff --git a/third_party/xpu/python/test/unit/language/test_row_window.py b/third_party/xpu/python/test/unit/language/test_row_window.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e970d3065605aa4fc1bbefb365804a4d633ae2d
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_row_window.py
+@@ -0,0 +1,68 @@
++"""Offline KL3 regression for a multi-row reduction with a sliced output."""
++import re
++
++import pytest
++import triton
++import triton.language as tl
++from triton.backends import llvm19_toolchain
++from triton.backends.compiler import GPUTarget
++from triton.compiler import ASTSource
++
++
++@triton.jit
++def _row_softmax(x, ROWS: tl.constexpr, WIDTH: tl.constexpr, BLOCK: tl.constexpr, COLS: tl.constexpr):
++    row = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)[:, None]
++    col = tl.arange(0, COLS)[None, :]
++    valid = (row < ROWS) & (col < WIDTH)
++    offsets = row * WIDTH + col
++    v = tl.load(x + offsets, valid, other=-float('inf')).to(tl.float32)
++    peak = tl.max(v, 1)
++    num = tl.exp(v - peak[:, None])
++    den = tl.sum(tl.where(valid, num, 0.), 1)
++    tl.store(x + offsets, num / den[:, None], valid)
++
++
++def _compile(dtype, block=128, cols=16, width=12, scalar=True):
++    src = ASTSource(_row_softmax, signature={'x': '*' + dtype},
++                    constexprs=dict(ROWS=144, WIDTH=width, BLOCK=block, COLS=cols), attrs={(0, ):
++                                                                                           [('tt.divisibility', 16)]})
++    return triton.compile(
++        src, target=GPUTarget('cuda', 3, 1), options=dict(is_sdnn=False, num_warps=8, num_stages=1,
++                                                          buffer_size_limit=512, isCloseVectorization=scalar))
++
++
++def _check_row_stores(asm, store, size, cols):
++    # Input padding also stores two lanes. Only inspect the computed values
++    # between the final input DMA and the first output DMA.
++    loads = list(re.finditer(r'^\s*l_gm2lm\b', asm, re.M))
++    copies = list(re.finditer(r'^\s*s_lm2gm\b', asm, re.M))
++    # A masked tile can run in two passes of one row per core, or transfer
++    # two rows together. Derive the row count independently of scalar stores.
++    rows = len(copies)
++    assert rows in (1, 2) and len(loads) == rows
++    body = asm[loads[-1].end():copies[0].start()]
++    pattern = r'^\s*' + re.escape(store) + r'\s+r\d+,\s*(-?\d+)\((r\d+)\)\s*$'
++    stores = re.findall(pattern, body, re.M)
++    assert len(stores) == 2 * rows
++    assert len({reg for _, reg in stores}) == 1
++    expected = [(r * cols + c) * size for r in range(rows) for c in range(2)]
++    assert sorted(int(delta) for delta, _ in stores) == expected
++
++
++@pytest.mark.parametrize('cols,width', [(16, 12), (32, 28)])
++@pytest.mark.parametrize('dtype,store,size', [('fp32', 'storeli.w', 4), ('fp16', 'store.h', 2), ('bf16', 'store.h', 2)])
++def test_row_slice_store(dtype, store, size, cols, width, tmp_path, monkeypatch):
++    # Inspect the kernel without launching an unsafe baseline image.
++    assembly = []
++    original = llvm19_toolchain.llir_to_asm
++
++    def capture(*args, **kwargs):
++        result = original(*args, **kwargs)
++        assembly.append(result.decode() if isinstance(result, bytes) else result)
++        return result
++
++    monkeypatch.setattr(triton.knobs.cache, "dir", str(tmp_path))
++    monkeypatch.setattr(llvm19_toolchain, "llir_to_asm", capture)
++    _compile(dtype, 128, cols, width, True)
++    assert len(assembly) == 1
++    _check_row_stores(assembly[0], store, size, cols)

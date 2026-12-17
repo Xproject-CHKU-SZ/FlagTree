@@ -1,0 +1,28 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+index bed784005801994b3150386cec2e22ffad4820e5..bc8573f00179ab3a0b6bd80a300c1dbc4e9dc416 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -5625,7 +5625,8 @@ struct XPUTLETritonStoreOpConversion
+       if (masks.size() != llPtrs.size() || llVals.size() != llPtrs.size())
+         return op.emitOpError("inconsistent masked LM store lane counts");
+       for (unsigned i = 0; i < llPtrs.size(); ++i) {
+-        if (!masks[i].getType().isInteger(1) || isa<VectorType>(llVals[i].getType()))
++        if (!masks[i].getType().isInteger(1) ||
++            isa<VectorType>(llVals[i].getType()))
+           return op.emitOpError("masked LM stores require scalar lanes");
+         emitGuardedDma(rewriter, loc, masks[i], [&]() {
+           Value v = llVals[i];
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
+index 3f4d00e1769e66ce48da17110195ac3c59e81126..6a4e76d1308aa582a4b0b2e65e22c9fb1731443e 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp
+@@ -956,7 +956,8 @@ struct TritonXPUTLECoreTilingPass
+         if (!ty || ty.getEncoding() == layout)
+           continue;
+         OpBuilder builder(st);
+-        auto dst = RankedTensorType::get(ty.getShape(), ty.getElementType(), layout);
++        auto dst =
++            RankedTensorType::get(ty.getShape(), ty.getElementType(), layout);
+         auto pred = builder.create<triton::xpu::ConvertLayoutOp>(
+             st.getLoc(), dst, st.getMask());
+         st.getMaskMutable().assign(pred.getResult());

@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-16",
+  "updated": "2026-12-17",
   "scope": "保留原始 101 项编号，补充 10 项 FlagGems 诊断、8 项整模型接入与 214 项全清单测试记录和 11 项 P800 SDK 接口记录，共 344 条查询记录；这不是 344 个独立且全部已修复的缺陷。",
   "count": 344,
   "group_counts": {
@@ -13933,8 +13933,8 @@
       "solution": "按局部指针布局传递掩码和回填值，避开无谓词向量加载，在私有 LM 的逐元素降层保留谓词。具体变更与复现见本次本地 PR 审核稿。",
       "evidence": "两种 dtype 的 IR 都在 TritonXPUTLECoreTiling 报 mask 与指针类型不匹配，官方文档有对应支持边界。 2026-12-10 源码复测。私有 LM 的 12 组逐元素掩码、非零回填和哨兵测试全部通过。原始两种行宽、两种 dtype 和两种写法共 8 组，补丁后均零错行。私有 LM 以外的普通 GM 掩码控制在基线与诊断候选均有 103 项偏差，独立记录。",
       "group": "FlagTree 源码",
-      "status": "候选编译 18/18，含 FP32 6/6，数值与保护区待实卡复验",
-      "date": "2026-12-16",
+      "status": "掩码和无掩码候选编译 24/24，主机回放通过，25 项新树实卡待验",
+      "date": "2026-12-17",
       "historical_status": "",
       "baseline": "官方固定提交 e6a8799cc；本地条目为历史 v51e 对照。",
       "related": [
@@ -13954,7 +13954,8 @@
         "2026-12-16 官方 main 19c3e5ba5，U26b 组附件复验，独立树 311abf5d542b。按条件读取本地内存时，程序可能无法编译，或在本应跳过的位置返回错误的填充值。`TLECoreTiling.cpp` 中，本地指针变换布局时，掩码和回填值仍保留旧布局。 随指针同步转换掩码和回填值，逐元素保留条件选择。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线离线探针 0/2、实卡 0/13。修复后离线探针 2/2、实卡 13/13。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。U26b 组，交付树 23c79d9daa71。按条件读取本地内存时，程序可能无法编译，或在本应跳过的位置返回错误的填充值。`TLECoreTiling.cpp` 中，本地指针变换布局时，掩码和回填值仍保留旧布局。随指针同步转换掩码和回填值，逐元素保留条件选择。基线离线探针 0/2、实卡 0/13。修复后离线探针 2/2、实卡 13/13。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。U26b 组树 23c79d9daa71。基线离线探针 0/2、实卡 0/13。修复后离线探针 2/2、实卡 13/13。补测 FP32 的尾部、空掩码及逐行回填 0/6。FP32 基线在加载时掩码类型不符，修复后在写回时值与指针的布局不符。暂缓。 结论限于所列类型与测试。",
-        "2026-12-16 官方 310295e32，离线复查。FP32 同类型转换被消去，带布局的掩码读取直接进入无布局的本地写回。TLECoreTiling.cpp 在确定指针布局后只转换该写回操作数。候选 73b11d1746ce 编译 18/18，其中 FP32 从 0/6 到 6/6。原 12 项低精度二进制保持一致，掩码回填、输入完整性和保护区待设备核对。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。"
+        "2026-12-16 官方 310295e32，离线复查。FP32 同类型转换被消去，带布局的掩码读取直接进入无布局的本地写回。TLECoreTiling.cpp 在确定指针布局后只转换该写回操作数。候选 73b11d1746ce 编译 18/18，其中 FP32 从 0/6 到 6/6。原 12 项低精度二进制保持一致，掩码回填、输入完整性和保护区待设备核对。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。",
+        "2026-12-17 官方基线 310295e32。TLECoreTiling.cpp 的同类型本地读取直接写入另一个无布局的本地指针。旧候选只修带掩码路径，新增无掩码 FP32 在基线和 73b11d1746ce 上均 0/2。放开掩码限制并保留同形及本地指针判断，候选 a362a7ad6a14 编译 24/24，18 份掩码目标代码逐字节未变。主机检查含 108 个原掩码汇编配置及 6 个无掩码 LLVM 回放，数值、写入次数和保护区通过。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
       ],
       "refs": [
         {
@@ -14212,6 +14213,38 @@
         {
           "label": "候选写回编译",
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/follow-up/inspect/U26bfix/U26b/fp32-0-0/receipt.json"
+        },
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "U26b 逐项验收",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/U26b.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "最小增量与回归",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/patches/U26b-unmasked-delta.patch"
+        },
+        {
+          "label": "相对官方基线的完整候选",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/patches/U26both.patch"
+        },
+        {
+          "label": "原候选无掩码失败",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/receipts/new/added-offline/U26bfix/results.json"
+        },
+        {
+          "label": "新候选编译",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/receipts/new/u26-direct/U26both/results.json"
+        },
+        {
+          "label": "回放及旧二进制比对",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/unmasked-traces.json"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLECoreTiling.cpp",
@@ -22542,6 +22575,26 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/follow-up/inspect/D03D05/D03/fp32-32-0/receipt.json"
         },
         {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "D03 逐项验收",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/D03.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "标量汇编主机轨迹",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/scalar-asm.json"
+        },
+        {
+          "label": "历史宽 32 实卡结果",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/bounds.csv"
+        },
+        {
           "label": "本地源码 third_party/xpu/python/triton/runtime/jit.py",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/python/triton/runtime/jit.py"
         },
@@ -22588,10 +22641,11 @@
         "2026-12-16 官方 main 19c3e5ba5，D03 组附件复验，独立树 6d3a633e41cd。即使两次启动的计算规模相同，只要换了回调函数，系统就可能重新编译同一个内核。`jit.py` 在求值前用网格回调对象作缓存键。 绑定参数后只求值一次，用实际网格维度缓存和发射。 官方 `19c3e5ba5`，XPU Release，Python 3.10，P800 KL3。基线 7 项可调用网格测试全部失败，预热断言失败，未得到有效计时。修复后 7/7，同步主机计时中位数 52.15 微秒。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。D03 组，交付树 57c110dc539c。即使两次启动的计算规模相同，只要换了回调函数，系统就可能重新编译同一个内核。`jit.py` 在求值前用网格回调对象作缓存键。绑定参数后只求值一次，用实际网格维度缓存和发射。基线 7 项可调用网格测试全部失败，预热断言失败，未得到有效计时。修复后 7/7，同步主机计时中位数 50.95 微秒。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。D03 组树 57c110dc539c。基线 7 项可调用网格测试全部失败，预热断言失败，未得到有效计时。修复后 7/7，同步主机计时中位数 46.61 微秒。另测三种浮点输入的网格复用和回写 0/3。加宽输入输出保护区复查后，两版用元组或可调用网格都在宽 32 时多写 32 项，宽 128 时保护区正常。缓存复用有效，短块写回另查。暂缓。 结论限于所列类型与测试。",
-        "2026-12-16 官方 310295e32，离线复查。jit.py 缓存修复独立。官方与 D03 的 12 份目标代码相同，D03 四次连续 JIT 预热 24/24 稳定。宽 32 的历史多写来自独立的短块搬运路径，D05 只用于写回回归。组合 433377bb9729 与最小搬运对照 e282a76f993f 二进制 12/12 一致，实机保护区仍需核对。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。"
+        "2026-12-16 官方 310295e32，离线复查。jit.py 缓存修复独立。官方与 D03 的 12 份目标代码相同，D03 四次连续 JIT 预热 24/24 稳定。宽 32 的历史多写来自独立的短块搬运路径，D05 只用于写回回归。组合 433377bb9729 与最小搬运对照 e282a76f993f 二进制 12/12 一致，实机保护区仍需核对。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。",
+        "2026-12-17 官方基线 310295e32。缓存键修复与短块写回分开。原汇编的主机回放在宽 16、32 预测尾部多写 48、32 项，宽 32 与历史设备一致。D03 加 D05 的 433377bb9729 在 12 个配置均未越界，仍待实际调度和四次重复发射。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
       ],
       "group": "本次 FlagGems 诊断",
-      "date": "2026-12-16",
+      "date": "2026-12-17",
       "historical_status": "",
       "baseline": "2026-11-19 P800 诊断镜像；物理 GPU6 为有效算子与模型对照。 后续运行时及算子回归在 GPU6，最终模型 ON/OFF 对照在 GPU4，详见复验报告。"
     },
@@ -23385,6 +23439,22 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/follow-up/inspect/D05/D03/fp32-32-0/receipt.json"
         },
         {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "D05 逐项验收",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/D05.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "组合回放计数",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/scalar-asm.json"
+        },
+        {
           "label": "本地源码 work/2026-11-19/flaggems-repair/debug_grid.py",
           "path": "/home/f/Documents/FlagTree/work/2026-11-19/flaggems-repair/debug_grid.py"
         },
@@ -23434,10 +23504,11 @@
         "2026-12-16 官方 main 19c3e5ba5，D05 组附件复验，独立树 01eb4695c0dd。只应更新一个 8×8 的区域，实际却改写了区域外的数据，后续累计值也会受影响。`LoadStoreOpToLLVM.cpp` 按静态列宽搬运。`Mask.cpp` 和 `UnrollControl.cpp` 在切片时丢失周期掩码或前缀。 按有效宽度搬运，跨切片传递前缀，逐项判断掩码，展开时同步常量类型并限制分支内替换。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线实卡 18/89（空核 3/18）。修复后实卡 89/89（空核 18/18）。组合对照实卡 233/233。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。D05 组，交付树 fb54d1165ccd。只应更新一个 8×8 的区域，实际却改写了区域外的数据，后续累计值也会受影响。`LoadStoreOpToLLVM.cpp` 按静态列宽搬运。`Mask.cpp` 和 `UnrollControl.cpp` 在切片时丢失周期掩码或前缀。按有效宽度搬运，跨切片传递前缀，逐项判断掩码，展开时同步常量类型并限制分支内替换。基线实卡 18/89（空核 3/18）。修复后实卡 89/89（空核 18/18）。组合对照实卡 233/233。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。D05 组树 fb54d1165ccd。基线实卡 18/89（空核 3/18）。修复后实卡 89/89（空核 18/18）。组合对照实卡 233/233。本组未验证另一份缓存用例的宽 32 路径。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
-        "2026-12-16 官方 310295e32，离线复查。短块保护仅在宽 16、32 时改变 D03 诊断代码，宽 64、128 不变。LoadStoreOpToLLVM.cpp 对超出逻辑块的核心跳过读写，完整补丁和仅搬运保护在三种精度、四种块宽下二进制一致，缓存问题独立。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。"
+        "2026-12-16 官方 310295e32，离线复查。短块保护仅在宽 16、32 时改变 D03 诊断代码，宽 64、128 不变。LoadStoreOpToLLVM.cpp 对超出逻辑块的核心跳过读写，完整补丁和仅搬运保护在三种精度、四种块宽下二进制一致，缓存问题独立。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。",
+        "2026-12-17 官方基线 310295e32。仅作为 D03 短块边界回归。跳过超出逻辑范围的核心后，三种精度和四个宽度的组合树汇编主机回放无漏写、重复写或越界。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
       ],
       "group": "本次 FlagGems 诊断",
-      "date": "2026-12-16",
+      "date": "2026-12-17",
       "historical_status": "",
       "baseline": "FlagTree-official c4133920ea8851ec60f756f3c8b2a75425b7c778，P800 KL3。按补丁树分别验算。"
     },
@@ -471966,10 +472037,10 @@
       "id": "M124",
       "title": "Jina tiny 144×12 FP32 注意力 softmax 的 128 行分块在首次启动后触发 NoC 超时",
       "component": "P800 持久行归约选型及设备执行",
-      "status": "候选编译 24/24、窗口断言 6/6，完整 M197 组合断言 0/6，待实卡复验",
+      "status": "完整 M197 组合窗口检查 6/6，原行距 24 项与新增 24 项待实卡复验",
       "historical_status": "",
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-16",
+      "date": "2026-12-17",
       "baseline": "F06 0.3.81+v51e.inductor64，SDK 5.41.0.0，固定 Jina tiny 修订。",
       "solution": "按实际编译身份在校准前排除单个已确认故障变体，保留其余原生候选及原始数值和计时准入。",
       "evidence": "日志给出的编译哈希、缓存键和设备 ELF 哈希与归档逐一匹配。四种变体的可执行指令段与两台主机的前次运行相同。归约宽度提示为 16，不满足 M58 扩展候选所要求的最小宽度 256。已定位到具体变体和执行边界，尚无法由这份调用栈确定变体内部的故障指令。",
@@ -471999,7 +472070,8 @@
         "2026-12-16 官方 main 19c3e5ba5，M124 组附件复验，独立树 bdc7bb92afd8。一次写回本应留在同一行的两列，却可能落到下一行，覆盖缓冲区外的数据。`LoadStoreOpToLLVM.cpp` 中，标量写回把同一行的两列当作两行，带填充的指针还误用有效列数定位行首。 写回时按列窗口推进，输入行首按物理行宽定位。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线主机套件 0/6。修复后主机套件 6/6、实卡 8/8。只覆盖附件中的行窗口和带行距的 softmax，不含未打包的模型输入。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。M124 组，交付树 3b17ba0fce9e。一次写回本应留在同一行的两列，却可能落到下一行，覆盖缓冲区外的数据。`LoadStoreOpToLLVM.cpp` 中，标量写回把同一行的两列当作两行，带填充的指针还误用有效列数定位行首。写回时按列窗口推进，输入行首按物理行宽定位。基线主机套件 0/6。修复后主机套件 6/6、实卡 8/8。只覆盖附件中的行窗口和带行距的 softmax，不含未打包的模型输入。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。M124 组树 3b17ba0fce9e。基线主机套件 0/6。修复后主机套件 6/6、实卡 8/8。只覆盖附件中的行窗口和带行距的 softmax，不含未打包的模型输入。另测 FP16、BF16 输入转 FP32 后的行距和写回 12/16。BF16 通过 8 项。FP16 关闭向量化通过 4 项，开启向量化时 4 项均在 LLVM 结构打包时报错。基线首个标量对照发生 NoC 超时后已停止。暂缓。 结论限于所列类型与测试。",
-        "2026-12-16 官方 310295e32，离线复查。TileAnalysis.cpp 按每核元素总数选择向量，Vectorize.cpp 却按末维打包，两行各 16 个 FP16 得到零个 32 元向量。M124 加 M197 的末维检查并还原原测试的两次 FP32 转换，候选 7ab1ae201624 编译 24/24，旧窗口断言 6/6，主机解释器 12/12。完整 M197 组合改变每核行数，窗口断言 0/6。基线标量用例旧 NoC 299 的设备原因未确认。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。"
+        "2026-12-16 官方 310295e32，离线复查。TileAnalysis.cpp 按每核元素总数选择向量，Vectorize.cpp 却按末维打包，两行各 16 个 FP16 得到零个 32 元向量。M124 加 M197 的末维检查并还原原测试的两次 FP32 转换，候选 7ab1ae201624 编译 24/24，旧窗口断言 6/6，主机解释器 12/12。完整 M197 组合改变每核行数，窗口断言 0/6。基线标量用例旧 NoC 299 的设备原因未确认。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。",
+        "2026-12-17 官方基线 310295e32。完整 M197 分两轮各处理一行。旧断言误取两次初始化，改为按输入与输出搬运间的写入核对偏移和条数。955fe42bf511 六项窗口及 21 项短行通过，基线和仅末维对照各 0/6。六份窗口和 24 份行距二进制未变。新增整行 FP16 宽 32 对独立参考舍入有 7 处差异，观察前值峰值差 1.49e-8，观察值舍入与公开输出逐位一致。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
       ],
       "refs": [
         {
@@ -472371,6 +472443,38 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/follow-up/STOP.json"
         },
         {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "M124 逐项验收",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/M124.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "断言增量",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/patches/M124-window-check.patch"
+        },
+        {
+          "label": "窗口与行距离线结果",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/proof.json"
+        },
+        {
+          "label": "前值及写回对照",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/fixtures/test_rows_observed.py"
+        },
+        {
+          "label": "原主机差异",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/receipts/new/added-interpreter/rowPairChecked/suite.xml"
+        },
+        {
+          "label": "观察结果",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/receipts/new/observed-host/rowPairChecked/suite.xml"
+        },
+        {
           "label": "本地源码 review-local/f06-all-models-20261119/continuation-20261125/jina-row-variant-precision_diagnostics.py",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/continuation-20261125/jina-row-variant-precision_diagnostics.py"
         },
@@ -472604,7 +472708,7 @@
       "title": "第 23 行 masked pooling + L2 开启候选裁剪时触发 KeyError: 'cluster'",
       "group": "后续整模型集成",
       "component": "F06 图融合 / P800 资源候选与精度校验",
-      "date": "2026-12-16",
+      "date": "2026-12-17",
       "status": "原池化尾批、带孔掩码与 JobBERT-v2 FP32 原配置已在 P800 通过。局部模板的加速收益仍未证实",
       "baseline": "原验收包 0.3.81+v51e.inductor64 加五处文件补丁，另测当前工作区图融合源码。两次成功运行使用同一张 P800 OAM 物理 5 号卡、独立编译缓存及相同的部署编译器。各自的 F06 源码 SHA256 随结果归档。",
       "historical_status": "11 月 27 日原验收在读取 parent._f06_resource_variants()['cluster'] 时中断。关闭裁剪可通过该样例",
@@ -472681,7 +472785,8 @@
         "2026-12-16 官方 main 19c3e5ba5，M128 组附件复验，独立树 f721c674baa4。跨列读取时，程序可能从错误的行取数，还会覆盖原本应保留的填充值。`LoadStoreOpToLLVM.cpp` 在跨列读取时混用全局行距和本地步幅，假谓词搬运还会覆盖回填值。 分开计算物理行首与本地连续槽位，按原谓词搬运，逐列保留回填值。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线实卡 52/233。修复后实卡 233/233。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 依赖复核。官方基线 19c3e5ba5，M128 的本地 Issue 和 PR，独立整合树 ff1b6b8b3400。LoadStoreOpToLLVM.cpp 混用全局行距与本地步幅，谓词为假时覆盖回填值。分开计算位置并逐列保留填充，实卡搬运由 52/233 提升至 233/233。同址换掩码另测 12/12。 结果限于所列附件。",
         "2026-12-16 官方 main 310295e32 复验。M128 组，交付树 0692925861f5。同一地址先后使用不同掩码或填充值时，`MemoryCache.cpp` 可能把上一次读数直接交给下一次。实际搬运又会混用全局行距和本地步幅，并覆盖未选中位置的填充值。仅在掩码、填充值、类型和搬运属性都相同且中间没有冲突写入时复用读数。真正读取时，在 `LoadStoreOpToLLVM.cpp` 中分开计算行首和本地位置，按原掩码搬运，逐列保留填充值。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
-        "2026-12-16 官方 310295e32，P800 KL3 精度复核。M128 组树 0692925861f5。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。覆盖 FP16、BF16、FP32、INT8、INT32、布尔，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。"
+        "2026-12-16 官方 310295e32，P800 KL3 精度复核。M128 组树 0692925861f5。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。覆盖 FP16、BF16、FP32、INT8、INT32、布尔，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
+        "2026-12-17 官方基线 310295e32。M158 的独立双归约用例在拆出的三个布局文件和完整 M128 上分别编译 36/36。XBLOCK=128 主机回放 18/18。只作机制对照，不计作原模型或新设备通过。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
       ],
       "related": [
         "D05",
@@ -473341,6 +473446,26 @@
         {
           "label": "M128 本轮原始回执",
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/runs/fiveLoads/M128/receipt.json"
+        },
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "M128 逐项验收",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/M128.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "M128 独立回归补充",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/patches/pool-tests.patch"
+        },
+        {
+          "label": "编译和回放说明",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/proof.json"
         },
         {
           "label": "本地源码 python/triton/experimental/graph_fusion/_model_inductor.py",
@@ -482846,7 +482971,7 @@
       ]
     },
     {
-      "date": "2026-12-16",
+      "date": "2026-12-17",
       "group": "本地 F06 与集成",
       "historical_status": "",
       "component": "P800 Inductor 掩码平均池化",
@@ -482859,7 +482984,7 @@
       ],
       "id": "M158",
       "title": "FP32 掩码平均池化的双归约在 XBLOCK 128 和非整块序列上算错",
-      "status": "原输入重放确认分块 128 仍算错，仅验证选路规避，暂缓",
+      "status": "仅 Issue，合成池化已定位候选布局问题，原模型与实卡待验证",
       "baseline": "批量 16、序列长 18。关闭和开启直接启动均有 3,815/6,144 个输出元素超差，六层调优图注意力与 eager 一致。",
       "solution": "对 384 列 FP32 与 int64 掩码双归约，在短非二次幂行宽上使用经验证的 32 行分块。二次幂行宽仍按原策略搜索。",
       "evidence": "在相同池化实参下对照 CPU FP64，128 行分块的分子和分母各有 2,835 和 2,880 项错误。序列长度 13、18 时，1、8、32 行均通过。长度 8、16 的四个分块均通过。 终审补充。同一批实际操作数对照 P800 eager FP32，XBLOCK=128 在 16×18 的分子超差 2835 项、分母不等 2880 项，在 16×13 分别为 2455 和 2496 项。CPU FP64 复算得到相同计数。XBLOCK=32 的四个短输入均无偏差超限。历史运行库和基线加 U12 的候选结果一致。 裸基线 8 个输入均先被 xpu86 目标错误阻断。加 U12 且对错误候选增加计时惩罚后，8 个输入的最终输出通过。U12 只校正编译目标。未给出完整任务得分或根修结论。合成短输入 8/8 是实卡对照，合成长输入 8/8 仅生成二进制，均未复现原问题。",
@@ -482875,7 +483000,8 @@
         "2026-12-15 KL3 提交终审。新提交稿。可提交。Inductor 掩码双归约 · _row_host_bench 候选输出。错误已定位到分块候选的两次求和，底层生成错误尚未隔离。即使最终选路通过，错误候选仍可参与计时。未加惩罚的 16×18 回放未通过输出校验。对该模式逐候选核对分子、分母，短非二次幂输入可先用已核对的 XBLOCK=32。同一批实际操作数对照 P800 eager FP32，XBLOCK=128 在 16×18 的分子超差 2835 项、分母不等 2880 项，在 16×13 分别为 2455 和 2496 项。CPU FP64 复算得到相同计数。XBLOCK=32 的四个短输入均无偏差超限。历史运行库和基线加 U12 的候选结果一致。 裸基线 8 个输入均先被 xpu86 目标错误阻断。加 U12 且对错误候选增加计时惩罚后，8 个输入的最终输出通过。U12 只校正编译目标。未给出完整任务得分或根修结论。合成短输入 8/8 是实卡对照，合成长输入 8/8 仅生成二进制，均未复现原问题。",
         "2026-12-16 官方版本 19c3e5ba5 的附件核对。仅核对 5 份历史记录，缺少 MiniLM 原始输入，未重跑整模。未用其他池化测试代替本项。",
         "2026-12-16 官方 main 310295e32 复验。仅通过原附件的 5 项历史记录核对，未附 MiniLM 原始输入，未进行整模上机验收。",
-        "2026-12-16 官方 310295e32，P800 KL3 精度复核。官方运行库加载项目本地的 graph_fusion 调优器重放 MiniLM。官方主线没有这一调优层。固定模型修订 1110a243fdf4，核对检查点和 8 批输入。原始运行库均遇到 xpu86 目标选择错误。仅应用 U12 后，FP32 的前 4 批观察到池化候选，其中 16×18、16×13 的 XBLOCK=128 仍有偏差。XBLOCK=32 的 4 批通过。16×18 保留原计时时完整输出校验失败。对错误候选施加计时惩罚后，FP32 与 FP16 均有 8 批输出通过，FP16 没有观测到上述候选。没有完成底层修复或完整任务得分验收。 16×18 和 16×13 的分子错误分别为 2835、2455 项，计数错误分别为 2880、2496 项。"
+        "2026-12-16 官方 310295e32，P800 KL3 精度复核。官方运行库加载项目本地的 graph_fusion 调优器重放 MiniLM。官方主线没有这一调优层。固定模型修订 1110a243fdf4，核对检查点和 8 批输入。原始运行库均遇到 xpu86 目标选择错误。仅应用 U12 后，FP32 的前 4 批观察到池化候选，其中 16×18、16×13 的 XBLOCK=128 仍有偏差。XBLOCK=32 的 4 批通过。16×18 保留原计时时完整输出校验失败。对错误候选施加计时惩罚后，FP32 与 FP16 均有 8 批输出通过，FP16 没有观测到上述候选。没有完成底层修复或完整任务得分验收。 16×18 和 16×13 的分子错误分别为 2835、2455 项，计数错误分别为 2880、2496 项。",
+        "2026-12-17 官方基线 310295e32。独立短序列池化复现中，重复全局掩码的行步长被用于本地稠密结果。只改行地址仍有计数错误。M128 的独立布局子集 cb25fc1c5154 在 XBLOCK=128 的 18 个主机 LLVM 回放配置中无错误，完整修复加测试树 3db3b7d70a1f 编译和主机解释器各 36/36。合成宽 16 和历史模型现象有差异，缺原模型同输入和实机验证。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
       ],
       "related": [
         "F38",
@@ -483162,6 +483288,34 @@
         {
           "label": "MiniLM fp16 原始回执",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/minilm-f38-whole-20261213/recheck-precision-fp16-1216/verified.json"
+        },
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "M158 逐项验收",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/M158.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "独立布局对照",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/patches/mask-layout-only.patch"
+        },
+        {
+          "label": "独立回归",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/fixtures/test_masked_pool_rows.py"
+        },
+        {
+          "label": "逐核模拟轨迹",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/traces-all.json"
+        },
+        {
+          "label": "旧模型回放",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/M158-checks.csv"
         },
         {
           "label": "本地源码 python/triton/experimental/graph_fusion/_p800_model_schedule.py",
@@ -492692,7 +492846,7 @@
     },
     {
       "id": "M197",
-      "date": "2026-12-16",
+      "date": "2026-12-17",
       "group": "全清单测试与环境兼容",
       "component": "Triton XPU / KL3",
       "historical_status": "",
@@ -492712,7 +492866,8 @@
         "2026-12-16 官方 main 19c3e5ba5，M197 组附件复验，独立树 4f86095244e9。每行只有 15 个元素时，按整个矩阵选取计算宽度可能导致编译失败或写出行尾。`TileAnalysis.cpp` 只检查总元素数，`CoreTiling.cpp` 对多行 DMA 共用逻辑宽度。 同时要求末维可整除向量宽度。二维 i1 掩码的行数超过核数时，每核只处理一行。 官方 `19c3e5ba5`，XPU Release，Python 3.10，P800 KL3。编译从 36/42 提升到 42/42，实卡从 4/31 提升到 31/31。六组独立写入轨迹均无漏写、越界或行尾保护区变化。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。M197 组，交付树 15856c403892。每行只有 15 个元素时，按整个矩阵选取计算宽度可能导致编译失败或写出行尾。`TileAnalysis.cpp` 只检查总元素数，`CoreTiling.cpp` 对多行 DMA 共用逻辑宽度。同时要求末维可整除向量宽度。二维 i1 掩码的行数超过核数时，每核只处理一行。编译从 36/42 提升到 42/42，实卡从 4/31 提升到 31/31。六组独立写入轨迹均无漏写、越界或行尾保护区变化。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。M197 组树 15856c403892。编译从 36/42 提升到 42/42，实卡从 4/31 提升到 31/31。六组独立写入轨迹均无漏写、越界或行尾保护区变化。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。列入本轮确认稿。",
-        "2026-12-16 官方 310295e32，离线复查。独立短行结论保留。末维检查单独排除 M124 的 FP16 编译失败，未解决行窗口。完整 CoreTiling 分行使组合树 2a255eb28bdf 的旧窗口断言 0/6，使用两个写回基址，尚不能判定设备结果。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。"
+        "2026-12-16 官方 310295e32，离线复查。独立短行结论保留。末维检查单独排除 M124 的 FP16 编译失败，未解决行窗口。完整 CoreTiling 分行使组合树 2a255eb28bdf 的旧窗口断言 0/6，使用两个写回基址，尚不能判定设备结果。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。",
+        "2026-12-17 官方基线 310295e32。在原短行回执外，组合树按单行分轮写回核对。原断言偏移取样错误，调整后 6/6，M197 单独也为 6/6，不能据此只归因于 M124。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。"
       ],
       "refs": [
         {
@@ -493062,6 +493217,26 @@
         {
           "label": "末维检查单独对照",
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/follow-up/contrast/window/vector/receipt.json"
+        },
+        {
+          "label": "本轮定位、精度范围和验收缺口",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/diagnosis.md"
+        },
+        {
+          "label": "M197 逐项验收",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/checks/M197.md"
+        },
+        {
+          "label": "本轮原生自检失败及租约关闭",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/health.json"
+        },
+        {
+          "label": "两个补丁顺序与组合树",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/window/plan.json"
+        },
+        {
+          "label": "短行与行窗口记录",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/audit-20261217-kl3-precision-gaps-310295e32/evidence/proof.json"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Analysis/TileAnalysis.cpp",
@@ -495720,7 +495895,7 @@
     },
     {
       "path": "/home/f/Documents/FlagTree/reports/issue-fixes/model-benchmark-updates-20261119.json",
-      "sha256": "892b76348c4d88f0fcdb907860cb2a251642a169e1228a717699a098e735179e"
+      "sha256": "0d255c1cb102b26f2703bf620adb1cc9af6bd1d080e2b256237a2fd5c12758a2"
     },
     {
       "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/issue-handbook-lookups.json",

@@ -1,0 +1,281 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+index 2e70242f17a6150d0a432c1b873974fca89730ad..9aeceb954e950c38335de97505261211254323c7 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -48,12 +48,14 @@ struct LoadStoreConversionBase {
+     }
+   };
+ 
+-  static LogicalTileBranches guardLogicalTileDMA(ConversionPatternRewriter &rewriter,
+-                                  Operation *op, Value ptr, bool reading) {
++  static LogicalTileBranches
++  guardLogicalTileDMA(ConversionPatternRewriter &rewriter, Operation *op,
++                      Value ptr, bool reading) {
+     auto type = dyn_cast<RankedTensorType>(ptr.getType());
+     if (!type || !type.hasStaticShape())
+       return {};
+-    auto layout = dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(type.getEncoding());
++    auto layout =
++        dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(type.getEncoding());
+     if (!layout)
+       return {};
+     auto loc = op->getLoc();
+@@ -70,15 +72,19 @@ struct LoadStoreConversionBase {
+     unsigned coreStride = 1, groupStride = product<unsigned>(perGroup);
+     Value thread, valid;
+     for (unsigned axis : layout.getOrder()) {
+-      unsigned owners = llvm::divideCeil(uint64_t(shape[axis]), uint64_t(perCore[axis]));
++      unsigned owners =
++          llvm::divideCeil(uint64_t(shape[axis]), uint64_t(perCore[axis]));
+       // An input with a singleton broadcast dimension may deliberately supply
+       // the same local value to every replica. Stores need one owner only.
+-      if (owners < perGroup[axis] * groups[axis] && !(reading && shape[axis] == 1)) {
++      if (owners < perGroup[axis] * groups[axis] &&
++          !(reading && shape[axis] == 1)) {
+         if (!thread)
+           thread = mlir::LLVM::XPU::getThreadId(rewriter, loc);
+-        Value core = urem(udiv(thread, i32_val(coreStride)), i32_val(perGroup[axis]));
++        Value core =
++            urem(udiv(thread, i32_val(coreStride)), i32_val(perGroup[axis]));
+         if (groups[axis] > 1) {
+-          Value group = urem(udiv(thread, i32_val(groupStride)), i32_val(groups[axis]));
++          Value group =
++              urem(udiv(thread, i32_val(groupStride)), i32_val(groups[axis]));
+           core = add(core, mul(group, i32_val(perGroup[axis])));
+         }
+         Value owned = icmp_ult(core, i32_val(owners));
+@@ -94,7 +100,8 @@ struct LoadStoreConversionBase {
+     Block *transfer = rewriter.splitBlock(entry, op->getIterator());
+     Block *resume = rewriter.splitBlock(transfer, std::next(op->getIterator()));
+     rewriter.setInsertionPointToEnd(entry);
+-    auto ownerCheck = rewriter.create<LLVM::CondBrOp>(loc, valid, transfer, resume);
++    auto ownerCheck =
++        rewriter.create<LLVM::CondBrOp>(loc, valid, transfer, resume);
+     rewriter.setInsertionPointToEnd(transfer);
+     auto completed = rewriter.create<LLVM::BrOp>(loc, ValueRange{}, resume);
+     rewriter.setInsertionPoint(op);
+@@ -2799,13 +2806,8 @@ struct XPUGM2LMOpConversion
+       */
+       SmallVector<bool> maskLists;
+       if (predMask) {
+-        // Per-element masked load. Each lane gets its own DMA whose address is
+-        // clamped to llGMPtrs[0] for masked-off lanes and whose length stays
+-        // the full element size: a zero-length descriptor is only safe when
+-        // the DMA engine ignores its address field (dma_excp_mask=1), which
+-        // not all runtime stacks guarantee. The clamped full-length copy may
+-        // overwrite a masked-off lane's LM slot with GM[0] data; consumers
+-        // that need the `other` prefill must re-apply the mask downstream.
++        // Clamp the source pointer for inactive lanes. The zero-byte guard
++        // skips their DMA, preserving any prefilled value in private LM.
+         readBytes = elemBytes;
+         for (size_t i = 0; i < llGMPtrs.size(); ++i) {
+           Value laneMask = i < llMasks.size() ? llMasks[i] : llMasks[0];
+@@ -2813,13 +2815,14 @@ struct XPUGM2LMOpConversion
+           Value dstPtr = bitcast(llLMPtrs[i], ptr_ty(ctx, 0));
+           Value srcPtr = bitcast(base, ptr_ty(ctx, 1));
+           createGuardedGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes,
+-                        select(laneMask, readBytes, i32_val(0)));
++                               select(laneMask, readBytes, i32_val(0)));
+         }
+         if (!async)
+           createMfenceLMOp(rewriter, loc);
+         resultStruct = packLLElements(loc, typeConverter, llLMPtrs, rewriter,
+                                       llvmResultStructTy);
+-        rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
++        rewriter.replaceOp(
++            op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
+         return success();
+       }
+       if (coreDealMultiRows) {
+@@ -2892,7 +2895,8 @@ struct XPUGM2LMOpConversion
+ 
+         resultStruct = packLLElements(loc, typeConverter, llLMPtrs, rewriter,
+                                       llvmResultStructTy);
+-        rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
++        rewriter.replaceOp(
++            op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
+         return success();
+       }
+     } else if (offsetState == OffsetState::Discrete) {
+@@ -2970,7 +2974,8 @@ struct XPUGM2LMOpConversion
+         createMfenceLMOp(rewriter, loc);
+       resultStruct = packLLElements(loc, typeConverter, newLmBufPtrs, rewriter,
+                                     llvmResultStructTy);
+-      rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
++      rewriter.replaceOp(
++          op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
+       return success();
+     } else if (offsetState == OffsetState::LocallyContinuous) {
+       int64_t _rowLen = op.getRowLen();
+@@ -3010,7 +3015,8 @@ struct XPUGM2LMOpConversion
+ 
+         resultStruct = packLLElements(loc, typeConverter, llLMPtrs, rewriter,
+                                       llvmResultStructTy);
+-        rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
++        rewriter.replaceOp(
++            op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
+         rewriter.create<LLVM::BrOp>(loc, ValueRange{}, newBlock);
+         return success();
+       }
+@@ -3038,7 +3044,8 @@ struct XPUGM2LMOpConversion
+       if (!async)
+         createMfenceLMOp(rewriter, loc);
+ 
+-      rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
++      rewriter.replaceOp(
++          op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
+       return success();
+     }
+ 
+@@ -3054,7 +3061,8 @@ struct XPUGM2LMOpConversion
+     if (!async)
+       createMfenceLMOp(rewriter, loc);
+ 
+-    rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
++    rewriter.replaceOp(op,
++                       owners.localView(loc, resultStruct, llLMPtr, rewriter));
+     return success();
+   }
+ };
+@@ -3612,7 +3620,8 @@ struct XPUGM2LMMaskOpConversion
+     if (!async)
+       createMfenceLMOp(rewriter, loc);
+ 
+-    rewriter.replaceOp(op, owners.localView(loc, resultStruct, llLMPtr, rewriter));
++    rewriter.replaceOp(op,
++                       owners.localView(loc, resultStruct, llLMPtr, rewriter));
+     return success();
+   }
+ };
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
+index e6e7840b76af08a8ec44c5b65f2928cfaf8b41be..e6df0afb5933bc655533486838fd40598bbae91c 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
+@@ -1828,10 +1828,11 @@ struct SliceLoopCtx {
+       mapping.map(combine.getArgument(1), input);
+       Operation *next = b.clone(combine.front(), mapping);
+       next->getResult(0).setType(input.getType());
+-      Value first = b.create<arith::CmpIOp>(scanOp.getLoc(), arith::CmpIPredicate::eq,
+-                                          loop.getInductionVar(), loop.getLowerBound());
++      Value first =
++          b.create<arith::CmpIOp>(scanOp.getLoc(), arith::CmpIPredicate::eq,
++                                  loop.getInductionVar(), loop.getLowerBound());
+       Value prefix = b.create<arith::SelectOp>(scanOp.getLoc(), first, input,
+-                                              next->getResult(0));
++                                               next->getResult(0));
+       loop.getBody()->getTerminator()->setOperand(it->second, prefix);
+       scanOp->getResult(0).replaceAllUsesWith(prefix);
+       toErase.insert(scanOp);
+@@ -4105,8 +4106,9 @@ static RankedTensorType singleRowScanType(triton::ScanOp scan,
+     return {};
+   Operation &op = body.front();
+   if (!op.hasTrait<OpTrait::Elementwise>() ||
+-      op.getName().getDialectNamespace() != "arith" || op.getNumResults() != 1 ||
+-      op.getNumOperands() != 2 || op.getResult(0).getType() != ty.getElementType() ||
++      op.getName().getDialectNamespace() != "arith" ||
++      op.getNumResults() != 1 || op.getNumOperands() != 2 ||
++      op.getResult(0).getType() != ty.getElementType() ||
+       op.getOperand(0) != body.getArgument(0) ||
+       op.getOperand(1) != body.getArgument(1) ||
+       body.getTerminator()->getOperand(0) != op.getResult(0))
+@@ -4195,7 +4197,8 @@ void OpTree::lowerSlicingLoop() {
+   }
+   llvm::DenseMap<Operation *, unsigned> columnPrefixes;
+   for (Operation *candidate : slicingOps_) {
+-    auto ty = singleRowScanType(dyn_cast<triton::ScanOp>(candidate), iterCount_);
++    auto ty =
++        singleRowScanType(dyn_cast<triton::ScanOp>(candidate), iterCount_);
+     if (!ty)
+       continue;
+     auto zero = builder.getZeroAttr(ty.getElementType());
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
+index 49a52b06f0edc73dba03ab144b6ceed85081d98d..6539869080605e62d3b0396c3725d33d1e09fedc 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp
+@@ -1001,8 +1001,7 @@ public:
+     if (!this->isUseMaskZero) {
+       SmallVector<Operation *> keep;
+       for (Operation *cmp : cmpiOps) {
+-        for (Operation *op = cmp->getNextNode(); op;
+-             op = op->getNextNode()) {
++        for (Operation *op = cmp->getNextNode(); op; op = op->getNextNode()) {
+           WalkResult result = op->walk([&](triton::xpu::ReduceOp r) {
+             if (r.getNumResults() < 2)
+               return WalkResult::advance();
+diff --git a/third_party/xpu/python/test/unit/language/test_logical_tile_dma.py b/third_party/xpu/python/test/unit/language/test_logical_tile_dma.py
+index 1289483e22e520f2e255366f94301c329fb77dd7..8822bf870585a4c32d725f53799b70f9ab4669ce 100644
+--- a/third_party/xpu/python/test/unit/language/test_logical_tile_dma.py
++++ b/third_party/xpu/python/test/unit/language/test_logical_tile_dma.py
+@@ -11,8 +11,7 @@ def _add(a, b):
+ 
+ 
+ @triton.jit
+-def _scan_vectors(x, y, length, stride, AXIS: tl.constexpr, TILE: tl.constexpr,
+-                  HOLES: tl.constexpr):
++def _scan_vectors(x, y, length, stride, AXIS: tl.constexpr, TILE: tl.constexpr, HOLES: tl.constexpr):
+     line = tl.program_id(0)
+     lane = tl.arange(0, TILE)
+     if AXIS == 1:
+@@ -42,16 +41,15 @@ def test_unmasked_narrow_global_tile(width):
+     data = torch.arange(guard * 2 + lines * width, dtype=torch.int64)
+     src = data.cuda()
+     dest = torch.full_like(src, -109)
+-    _narrow_copy[(lines,)](src[guard:], dest[guard:], width)
++    _narrow_copy[(lines, )](src[guard:], dest[guard:], width)
+     expected = torch.full_like(data, -109)
+     expected[guard:-guard] = data[guard:-guard] + 1
+     torch.testing.assert_close(dest.cpu(), expected, rtol=0, atol=0)
+ 
+ 
+ @pytest.mark.parametrize("axis", [0, 1])
+-@pytest.mark.parametrize("tile,length,holes,alias", [
+-    (8, 8, False, False), (16, 13, True, False),
+-    (32, 29, True, True), (64, 64, False, True)])
++@pytest.mark.parametrize("tile,length,holes,alias", [(8, 8, False, False), (16, 13, True, False), (32, 29, True, True),
++                                                     (64, 64, False, True)])
+ def test_narrow_scan_lines_and_guards(axis, tile, length, holes, alias):
+     guard, lines, stride = 128, 3, tile
+     data = torch.arange(guard * 2 + lines * stride, dtype=torch.int64) % 17 - 8
+@@ -63,15 +61,14 @@ def test_narrow_scan_lines_and_guards(axis, tile, length, holes, alias):
+         valid &= torch.arange(tile) % 3 != 1
+     body = data[guard:-guard].view(lines, tile)
+     expected[guard:-guard].view(lines, tile)[:, valid] = torch.where(valid, body, 0).cumsum(1)[:, valid]
+-    _scan_vectors[(lines,)](src[guard:], dest[guard:], length, stride, axis, tile, holes)
++    _scan_vectors[(lines, )](src[guard:], dest[guard:], length, stride, axis, tile, holes)
+     observed = dest.cpu()
+     differs = observed != expected
+     guard_errors = int(differs[:guard].sum() + differs[-guard:].sum())
+     body_errors = int(differs[guard:-guard].sum())
+     assert guard_errors == 0, (f"{guard_errors} modified guard entries; "
+                                f"{body_errors} differing body entries")
+-    torch.testing.assert_close(observed[guard:-guard], expected[guard:-guard],
+-                               rtol=0, atol=0)
++    torch.testing.assert_close(observed[guard:-guard], expected[guard:-guard], rtol=0, atol=0)
+ 
+ 
+ @triton.jit
+@@ -115,5 +112,5 @@ def test_column_prefix(rows, cols, minimum, holes):
+     prefix = masked.cummin(1).values if minimum else masked.cumsum(1)
+     expected[guard:-guard].view(3, rows, cols)[:, valid] = prefix.to(data.dtype)[:, valid]
+     x, y = source.cuda(), torch.full_like(source, -213).cuda()
+-    _column[(3,)](x[guard:], y[guard:], rows, cols, minimum, holes)
++    _column[(3, )](x[guard:], y[guard:], rows, cols, minimum, holes)
+     torch.testing.assert_close(y.cpu(), expected, atol=0, rtol=0)
+diff --git a/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py b/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py
+index fa3f7e7b1021f4f8d839085504d024cd5ffa474d..6f0fd8c133d8e06d5ba9582fd40baf4ca9b11c41 100644
+--- a/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py
++++ b/third_party/xpu/python/test/unit/language/test_xpu_sliced_reduction_dma.py
+@@ -44,10 +44,9 @@ def test_sliced_reduction_dma(dtype, rows, active):
+     capacity = grid * rows + 128
+     x = torch.randn((capacity, width), generator=torch.Generator().manual_seed(463)).to(dtype)
+     y = torch.full((capacity, width), -331., device="cuda", dtype=torch.float32)
+-    count = torch.full((capacity,), -447., device="cuda", dtype=torch.float32)
+-    _sliced_moments[(grid,)](x.cuda(), y, count, active, width, rows, 512, is_sdnn=False,
+-                             num_warps=4, num_stages=1)
+-    target = torch.nn.functional.layer_norm(x[:active].double(), (width,), eps=0.001)
++    count = torch.full((capacity, ), -447., device="cuda", dtype=torch.float32)
++    _sliced_moments[(grid, )](x.cuda(), y, count, active, width, rows, 512, is_sdnn=False, num_warps=4, num_stages=1)
++    target = torch.nn.functional.layer_norm(x[:active].double(), (width, ), eps=0.001)
+     actual = y.cpu()
+     sizes = count.cpu()
+     assert sizes[:active].tolist() == [width] * active

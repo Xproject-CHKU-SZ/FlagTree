@@ -1,0 +1,14 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -2946,7 +2963,9 @@ struct XPUGM2LMOpConversion
+         readBytes = mul(i32_val(tensorColSize), elemBytes);
+         for (int i = 0; i < tensorRowSize; ++i) {
+           Value dstPtr = bitcast(llLMPtrs[i * shape[1]], ptr_ty(ctx, 0));
+-          Value srcPtr = bitcast(llGMPtrs[i * tensorColSize], ptr_ty(ctx, 1));
++          // Each pointer row includes the masked columns. Only the DMA
++          // byte count uses the active width. Row pitch in GM may differ.
++          Value srcPtr = bitcast(llGMPtrs[i * shape[1]], ptr_ty(ctx, 1));
+           createGuardedGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes,
+                                readBytes);
+         }

@@ -1,0 +1,15 @@
+diff --git a/third_party/xpu/test/test_scalar_erf.py b/third_party/xpu/test/test_scalar_erf.py
+index dd3cb857458dbd34f2e5006bf39e5a16d60e25e9..087ffc7d487bde7bf28f26dc56358b3a5315bfb6 100644
+--- a/third_party/xpu/test/test_scalar_erf.py
++++ b/third_party/xpu/test/test_scalar_erf.py
+@@ -26,8 +26,8 @@ def test_scalar_fp32_erf_on_p800():
+     inputs = torch.cat((half_values.float(), edge))
+     device_inputs = inputs.cuda()
+     out = torch.empty_like(device_inputs)
+-    kernel = _erf_block[(triton.cdiv(inputs.numel(), 64),)](
+-        device_inputs, out, inputs.numel(), BLOCK=64, is_sdnn=False)
++    kernel = _erf_block[(triton.cdiv(inputs.numel(), 64), )](device_inputs, out, inputs.numel(), BLOCK=64,
++                                                             is_sdnn=False)
+     if kernel.asm.get("llir"):
+         assert "fdiv double" not in kernel.asm["llir"]
+     actual = out.cpu()

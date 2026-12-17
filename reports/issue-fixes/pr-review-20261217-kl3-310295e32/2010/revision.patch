@@ -1,0 +1,52 @@
+diff --git a/third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py b/third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py
+index aa35ddbd9ee714ecbf0bdbd9fa25dd31e9dc8737..55e9b7452dfb86e3fd5d5f3cf66e7d50bb6729f5 100644
+--- a/third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py
++++ b/third_party/xpu/python/test/unit/language/test_dma_unknown_row_pitch.py
+@@ -6,8 +6,8 @@ import triton.language as tl
+ 
+ 
+ @triton.jit
+-def _read_rows(src, indices, out, WIDTH: tl.constexpr, PITCH: tl.constexpr, GATHER: tl.constexpr,
+-               MASKED: tl.constexpr, BLOCK: tl.constexpr):
++def _read_rows(src, indices, out, WIDTH: tl.constexpr, PITCH: tl.constexpr, GATHER: tl.constexpr, MASKED: tl.constexpr,
++               BLOCK: tl.constexpr):
+     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+     mask = i < 104 * WIDTH
+     row = i // WIDTH
+@@ -40,8 +40,8 @@ def test_unknown_row_pitch(width, pitch, gather, masked, block, dtype):
+     index = (torch.arange(512, dtype=torch.int32) * 7 + 2) % 107
+     n = 104 * width
+     src, table = x.cuda(), index.cuda()
+-    out = torch.full((n + 128,), -99., dtype=dtype, device='cuda')
+-    _read_rows[(triton.cdiv(n, block),)](src, table, out, width, pitch, gather, masked, block)
++    out = torch.full((n + 128, ), -99., dtype=dtype, device='cuda')
++    _read_rows[(triton.cdiv(n, block), )](src, table, out, width, pitch, gather, masked, block)
+     if gather:
+         ref = x.reshape(-1, pitch)[index[:104].long(), :width]
+     else:
+diff --git a/third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py b/third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py
+index 15a2b614b76e7829a96efe83032b128c7368889b..d70bb4cd6a60a5fd9f3cae01827bd4ca8750f101 100644
+--- a/third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py
++++ b/third_party/xpu/python/test/unit/language/test_gm_masked_reduction.py
+@@ -22,8 +22,8 @@ def _masked_sum(a, o, N: tl.constexpr, B: tl.constexpr, MODE: tl.constexpr, OTHE
+     tl.store(o, tl.sum(v, 0))
+ 
+ 
+-CASES = [(33, 64, 0, 0), (33, 64, 0, -2), (47, 128, 1, -2), (47, 128, 2, 0), (0, 64, 0, -2),
+-         (64, 64, 0, -2), (513, 1024, 1, 0), (33, 64, 3, -2)]
++CASES = [(33, 64, 0, 0), (33, 64, 0, -2), (47, 128, 1, -2), (47, 128, 2, 0), (0, 64, 0, -2), (64, 64, 0, -2),
++         (513, 1024, 1, 0), (33, 64, 3, -2)]
+ 
+ 
+ @pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(), reason="requires a visible XPU")
+@@ -39,8 +39,8 @@ def test_masked_sum(dtype, n, b, mode, other):
+     src = (lane + 1 if n == 33 else torch.ones_like(lane)).to(dtype)
+     expected = torch.where(valid, src.to(torch.float64), float(other)).sum().item()
+     out_dtype = torch.int32 if dtype == torch.int32 else torch.float32
+-    dst = torch.full((17,), -777, dtype=out_dtype, device="cuda")
+-    kernel = _masked_sum[(1,)](src.cuda(), dst, n, b, mode, other, num_warps=4, num_stages=1, is_sdnn=False)
++    dst = torch.full((17, ), -777, dtype=out_dtype, device="cuda")
++    kernel = _masked_sum[(1, )](src.cuda(), dst, n, b, mode, other, num_warps=4, num_stages=1, is_sdnn=False)
+     actual = dst.cpu()
+     assert kernel.asm["xpubin"] and actual[0].item() == expected
+     assert torch.all(actual[1:] == -777)

@@ -1,0 +1,85 @@
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
+index 4468a475a4c82e332c372469c6c3c380e8ab58bc..ee7c9a0f0139a5b8ecccecbebfe946ef8ffbc0ca 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Legalize.cpp
+@@ -2,6 +2,7 @@
+ // TODO[dyq]: Pass Description
+ //===----------------------------------------------------------------------===//
+ 
++#include "PredicateDMALayout.h"
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "mlir/IR/BuiltinOps.h"
+ #include "mlir/IR/Diagnostics.h"
+@@ -5541,6 +5542,8 @@ struct TritonXPULegalizePass
+ 
+     // Hoist loop-invariant GM2LM[Mask] chains to FuncOp entry block.
+     hoistGm2lmCacheChains(m);
++    // The offset analysis may be disabled for this pipeline.
++    m.walk([](GM2LMOp transfer) { applyDensePredicateLayout(transfer); });
+   }
+ };
+ 
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp
+index 69f7d217257604056808d2dfbc9313ae4921ea92..9a0c447d649b683da4174d8f1a91a7be9c994b40 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp
+@@ -2,6 +2,7 @@
+ // TODO: Pass Description
+ //===----------------------------------------------------------------------===//
+ 
++#include "PredicateDMALayout.h"
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "triton/Analysis/NewAnalysis/Utility.h"
+ #include "triton/Dialect/Triton/IR/Dialect.h"
+@@ -1506,6 +1507,9 @@ public:
+                    << *gm2lmOp << "\n");
+         ++gm2lmNoLoadConsumer;
+       }
++      // The exact i1 transfer stores a dense LM view even if the
++      // source GM addresses have a non-unit or zero stride.
++      applyDensePredicateLayout(gm2lmOp);
+       if (!handwritten) {
+         fixedStride = INT32_MIN;
+         rowLen = -1;
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f4b34f644fa0a238f42aacd3f6076e2a44add6a8
+--- /dev/null
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/PredicateDMALayout.h
+@@ -0,0 +1,36 @@
++#ifndef TRITON_XPU_TRANSFORMS_PREDICATEDMALAYOUT_H
++#define TRITON_XPU_TRANSFORMS_PREDICATEDMALAYOUT_H
++
++#include "mlir/IR/TypeUtilities.h"
++#include "triton/Analysis/NewAnalysis/Utility.h"
++#include "triton/Dialect/TritonXPU/IR/Dialect.h"
++
++namespace mlir::triton::xpu {
++
++// An i1 length selects individual GM pointers. The DMA writes the selected
++// values into consecutive LM slots, regardless of the GM pointer stride.
++inline bool applyDensePredicateLayout(GM2LMOp transfer) {
++  Value len = transfer.getLen();
++  if (!len || !getElementTypeOrSelf(len.getType()).isInteger(1))
++    return false;
++
++  transfer.setOffsetState(static_cast<int32_t>(OffsetState::Unknown));
++  // A subsequent prefix-mask pass can replace i1 lanes by an integer
++  // suffix length. Unit stride belongs to LM only. Keep GM addresses
++  // independent when the transfer is later lowered as a length.
++  transfer.setFixedStride(INT32_MIN);
++  transfer.setSVOpt(false);
++  for (Operation *user : transfer->getUsers()) {
++    auto load = dyn_cast<LoadOp>(user);
++    if (!load || load.getPtr() != transfer.getResult())
++      continue;
++    load.setStride(1);
++    load.setIsDiscrete(false);
++    load.setSVOpt(false);
++  }
++  return true;
++}
++
++} // namespace mlir::triton::xpu
++
++#endif // TRITON_XPU_TRANSFORMS_PREDICATEDMALAYOUT_H
