@@ -1,16 +1,22 @@
 diff --git a/python/test/unit/runtime/test_xpu_coverage.py b/python/test/unit/runtime/test_xpu_coverage.py
-index 482c7d5b5a8a20ae6f969d1e7f9974030d43f9e2..e0cd7cbf22107252302b1f607a0fa50f670716c3 100644
+index 482c7d5b5a8a20ae6f969d1e7f9974030d43f9e2..2dc18b82f92562c40c7c07607a1a1c75386af764 100644
 --- a/python/test/unit/runtime/test_xpu_coverage.py
 +++ b/python/test/unit/runtime/test_xpu_coverage.py
-@@ -23,7 +23,6 @@ def _copy(a, b):
+@@ -23,10 +23,10 @@ def _copy(a, b):
      b.store([row, 0], a.load([row, 0]))
  
  
 -
- @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+-@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("dtype,pad", [(dt, pad)
++                                       for dt in (torch.float32, torch.float16, torch.bfloat16)
++                                       for pad in ("zero", "nan")] + [(torch.int32, "zero")])
  @pytest.mark.parametrize("sdnn", [False, True])
- @pytest.mark.parametrize("pad", ["zero", "nan"])
-@@ -40,12 +39,11 @@ def test_descriptor_independent_bounds(dtype, sdnn, pad):
+-@pytest.mark.parametrize("pad", ["zero", "nan"])
+ def test_descriptor_independent_bounds(dtype, sdnn, pad):
+     # Reuse the specialization with new widths, values, base offsets and pitches.
+     for j, (width, pitch, out_width) in enumerate([(109, 151, 128), (128, 162, 103), (1, 135, 128)]):
+@@ -40,12 +40,11 @@ def test_descriptor_independent_bounds(dtype, sdnn, pad):
          b = TensorDescriptor.from_tensor(dst[:16, 2:2 + out_width], [1, 128])
          with knobs.runtime.scope():
              knobs.runtime.disable_launch_fast_path = j == 1
@@ -24,7 +30,7 @@ index 482c7d5b5a8a20ae6f969d1e7f9974030d43f9e2..e0cd7cbf22107252302b1f607a0fa50f
  @triton.jit
  def _row_to_vector(a, b, read: tl.constexpr):
      r = tl.program_id(0)
-@@ -68,16 +66,15 @@ def test_descriptor_single_row_copy(sdnn, dtype, read):
+@@ -68,16 +67,15 @@ def test_descriptor_single_row_copy(sdnn, dtype, read):
          arg = TensorDescriptor.from_tensor(x[:16, 1:110], [1, 128])
          ref.flatten()[:2048].view(16, 128)[:, :109] = src[:16, 1:110]
          ref.flatten()[:2048].view(16, 128)[:, 109:] = 0
@@ -43,7 +49,7 @@ index 482c7d5b5a8a20ae6f969d1e7f9974030d43f9e2..e0cd7cbf22107252302b1f607a0fa50f
  @triton.jit
  def _nested(inputs, dst):
      i = tl.program_id(0) * 256 + tl.arange(0, 256)
-@@ -88,9 +85,14 @@ def _nested(inputs, dst):
+@@ -88,9 +86,14 @@ def _nested(inputs, dst):
  
  @pytest.mark.parametrize("sdnn", [False, True])
  @pytest.mark.parametrize("left,right", [
@@ -61,7 +67,7 @@ index 482c7d5b5a8a20ae6f969d1e7f9974030d43f9e2..e0cd7cbf22107252302b1f607a0fa50f
  ])
  def test_nested_runtime_args(sdnn, left, right):
      for j in range(3):
-@@ -100,6 +102,6 @@ def test_nested_runtime_args(sdnn, left, right):
+@@ -100,6 +103,6 @@ def test_nested_runtime_args(sdnn, left, right):
          y = torch.full_like(a, -80, dtype=torch.promote_types(left, right))
          with knobs.runtime.scope():
              knobs.runtime.disable_launch_fast_path = j == 1
@@ -98,10 +104,18 @@ index 0d9bfe1066a9cf1f5680d0579d1520f4eeabb3b6..ff2cb895b48ab1fd852caa973ded873c
              if len(names) > 1:
                  self._bound_operands = itemgetter(*names)
 diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
-index 0d019a96e674c7011a94e2770280a3291769982e..aba718a531375133afeb50619ab9ef7a115108cf 100644
+index 0d019a96e674c7011a94e2770280a3291769982e..252fd50d40167f2197894f31bcbd02c6fd3eccef 100644
 --- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
 +++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
-@@ -27,11 +27,14 @@ bool keepDescriptorRow(StoreOp store) {
+@@ -1,6 +1,7 @@
+ // Keep the KL3 storage ABI independent of compute-type promotion.
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "mlir/IR/BuiltinOps.h"
++#include "mlir/IR/TypeUtilities.h"
+ #include "triton/Dialect/Triton/IR/Dialect.h"
+ #include "llvm/ADT/STLExtras.h"
+ 
+@@ -27,11 +28,14 @@ bool keepDescriptorRow(StoreOp store) {
    if (from.getRank() == 2 && from.getDimSize(0) == 1 && to.getRank() == 1 &&
        load->hasAttr(kDescRead) && !store.getMask()) {
      OpBuilder b(store);
@@ -120,7 +134,7 @@ index 0d019a96e674c7011a94e2770280a3291769982e..aba718a531375133afeb50619ab9ef7a
      load.getResult().setType(to);
    } else {
      return false;
-@@ -55,7 +58,9 @@ DenseFPElementsAttr splat(Value v) {
+@@ -55,7 +59,9 @@ DenseFPElementsAttr splat(Value v) {
    if (!c)
      return {};
    auto attr = dyn_cast<DenseFPElementsAttr>(c.getValue());
@@ -131,7 +145,7 @@ index 0d019a96e674c7011a94e2770280a3291769982e..aba718a531375133afeb50619ab9ef7a
  }
  
  bool isPadding(Value v) {
-@@ -70,7 +75,8 @@ Value payload(OpBuilder &b, Value v) {
+@@ -70,7 +76,8 @@ Value payload(OpBuilder &b, Value v) {
      auto type = cast<RankedTensorType>(v.getType()).clone(b.getF16Type());
      auto bits = c.getSplatValue<APFloat>().bitcastToAPInt();
      APFloat raw(APFloat::IEEEhalf(), bits);
@@ -141,7 +155,7 @@ index 0d019a96e674c7011a94e2770280a3291769982e..aba718a531375133afeb50619ab9ef7a
    }
    auto sel = v.getDefiningOp<arith::SelectOp>();
    auto yes = payload(b, sel.getTrueValue());
-@@ -105,7 +111,8 @@ bool lowerStorageGroup(FuncOp fn, SmallVector<Value> pointers) {
+@@ -105,7 +112,8 @@ bool lowerStorageGroup(FuncOp fn, SmallVector<Value> pointers) {
      return false;
    for (auto ld : loads)
      for (auto *user : ld->getUsers())
@@ -151,7 +165,7 @@ index 0d019a96e674c7011a94e2770280a3291769982e..aba718a531375133afeb50619ab9ef7a
          return false;
    for (auto st : stores) {
      auto v = st.getValue();
-@@ -162,8 +169,8 @@ bool lowerStorage(FuncOp fn) {
+@@ -162,8 +170,8 @@ bool lowerStorage(FuncOp fn) {
  bool markKL3Descriptors(ModuleOp mod) {
    bool host = llvm::any_of(mod.getOps<FuncOp>(), [](FuncOp fn) {
      return fn.isPublic() && llvm::any_of(fn.getArgumentTypes(), [](Type t) {
@@ -162,7 +176,20 @@ index 0d019a96e674c7011a94e2770280a3291769982e..aba718a531375133afeb50619ab9ef7a
    });
    if (!host)
      return false;
-@@ -197,7 +204,8 @@ bool prepareKL3Storage(ModuleOp mod, bool sdnn) {
+@@ -189,7 +197,11 @@ bool prepareKL3Storage(ModuleOp mod, bool sdnn) {
+       changed |= lowerStorage(fn);
+   }
+   mod.walk([&](LoadOp ld) {
+-    if (!ld->removeAttr(kDescRead) || sdnn || !ld.getMask() || !ld.getOther())
++    if (!ld->removeAttr(kDescRead) || !ld.getMask() || !ld.getOther())
++      return;
++    // SDNN short DMA leaves the tail untouched for i32 descriptor loads
++    // with constant zero padding. Keep the native fill for other types.
++    if (sdnn && !getElementTypeOrSelf(ld.getType()).isInteger(32))
+       return;
+     // A descriptor can read a short row and write a full one. Use the
+     // predicate to guard memory and select the actual padding independently.
+@@ -197,7 +209,8 @@ bool prepareKL3Storage(ModuleOp mod, bool sdnn) {
      ld.getOtherMutable().clear();
      OpBuilder b(ld);
      b.setInsertionPointAfter(ld);

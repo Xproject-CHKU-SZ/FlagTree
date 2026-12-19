@@ -1,0 +1,685 @@
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+index 7406404c5..620e04d86 100644
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -384,6 +384,9 @@ class XPUBackend(BaseBackend):
+         TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
+         TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
+ 
++        if opt.arch == 3 and metadata["is_sdnn"] and not metadata["is_tle"]:
++            xpu.round_kl3_sdnn_to_bf16(mod)
++
+         if opt.isClusterOneCoreActOnly and TTXPU_F_OHTER_VALUE_SIM:
+             assert 0, "isClusterOneCoreActOnly and TRITONXPU_OTHER_SIM can't act simultaneously"
+ 
+@@ -457,7 +460,10 @@ class XPUBackend(BaseBackend):
+             passes.common.add_cse(pm)
+             passes.common.add_symbol_dce(pm)
+         elif metadata["is_sdnn"]:
+-            xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
++            # The legacy pass erases every function whose name contains
++            # "conv", including ordinary KL3 kernels such as convert_dtype.
++            if opt.arch != 3:
++                xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
+             if metadata["use_int4_w4a8"] == True:
+                 xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
+             else:
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+index 56186c004..38cee7c77 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp
+@@ -1651,26 +1651,41 @@ struct LoadStoreConversionBase {
+   // `lmBasePtr`, register i covering elements [i*valueVecSize,
+   // (i+1)*valueVecSize).
+ 
+-  // Round an f32 register for bf16 truncation (round-to-nearest-even):
+-  // x += 0x7fff + (x & 1).
+-  Value roundF32ForBf16(mlir::MLIRContext *ctx, Location &loc,
+-                        ConversionPatternRewriter &rewriter, Value vI32,
+-                        VectorType veci32Ty) const {
+-    uint32_t one = 0x0001;
+-    uint32_t magic = 0x7fff;
+-    SmallVector<Value, 4> andOperands({i32_val(one), vI32});
+-    auto vAnd = rewriter.create<LLVM::InlineAsmOp>(
+-        loc, veci32Ty, andOperands, "vand.u.mz $0{mr1}, $1, $2", "=&v,r,v",
+-        /*has_side_effects=*/false,
+-        /*is_align_stack=*/false, LLVM::tailcallkind::TailCallKind::None,
+-        LLVM::AsmDialectAttr::get(ctx, LLVM::AsmDialect::AD_ATT), ArrayAttr());
+-    SmallVector<Value, 4> addOperands({i32_val(magic), vAnd.getRes()});
+-    auto vSvAdd = rewriter.create<LLVM::InlineAsmOp>(
+-        loc, veci32Ty, addOperands, "vadd.u.mz $0{mr1}, $1, $2", "=&v,r,v",
+-        /*has_side_effects=*/false,
+-        /*is_align_stack=*/false, LLVM::tailcallkind::TailCallKind::None,
+-        LLVM::AsmDialectAttr::get(ctx, LLVM::AsmDialect::AD_ATT), ArrayAttr());
+-    return add(vI32, vSvAdd.getRes());
++  static Value wordConstant(Location loc, ConversionPatternRewriter &rewriter,
++                            Type type, uint32_t word) {
++    auto attr = rewriter.getI32IntegerAttr(word);
++    if (auto vt = dyn_cast<VectorType>(type))
++      return rewriter.create<LLVM::ConstantOp>(
++          loc, vt, DenseElementsAttr::get(vt, attr));
++    return rewriter.create<LLVM::ConstantOp>(loc, type, attr);
++  }
++
++  // The retained BF16 low bit breaks ties. Quiet NaNs before their low
++  // payload bits are discarded, including payloads that would round to Inf.
++  static Value roundF32ForBf16(Location loc,
++                               ConversionPatternRewriter &rewriter,
++                               Value bits) {
++    auto word = [&](uint32_t v) {
++      return wordConstant(loc, rewriter, bits.getType(), v);
++    };
++    Value tie = and_(lshr(bits, word(16)), word(1));
++    Value rounded = add(bits, add(word(0x7fff), tie));
++    Value isNan = icmp_ugt(and_(bits, word(0x7fffffff)), word(0x7f800000));
++    return select(isNan, or_(bits, word(0x00400000)), rounded);
++  }
++
++  // Store the high halves explicitly. Otherwise LLVM can narrow
++  // fptrunc(fadd(fpext(a), fpext(b))) to a BF16 add, which the KL3
++  // backend implements with different rounding.
++  static Value bf16Words(Location loc, ConversionPatternRewriter &rewriter,
++                         Value fp) {
++    Type i32 = rewriter.getI32Type(), i16 = rewriter.getI16Type();
++    if (auto vt = dyn_cast<VectorType>(fp.getType())) {
++      i32 = VectorType::get(vt.getShape(), i32);
++      i16 = VectorType::get(vt.getShape(), i16);
++    }
++    Value bits = roundF32ForBf16(loc, rewriter, bitcast(fp, i32));
++    return trunc(i16, lshr(bits, wordConstant(loc, rewriter, i32, 16)));
+   }
+ 
+   // Ordered f32 -> bf16 store: each source register's 16 rounded high halves
+@@ -1701,12 +1716,12 @@ struct LoadStoreConversionBase {
+       Value dstPtr1 =
+           gep(ptr_ty(ctx, 0), halfVecBf16Ty, lmBasePtr, i16_val(2 * i));
+       Value vl = bitcast(valueElems[2 * i], veci32Ty);
+-      vl = roundF32ForBf16(ctx, loc, rewriter, vl, veci32Ty);
++      vl = roundF32ForBf16(loc, rewriter, vl);
+       vl = bitcast(vl, vecI16Ty);
+       rewriter.create<mlir::LLVM::XPU::SCATTER_MHOp>(loc, vl, maskVal, dstPtr1,
+                                                      offsetVec);
+       Value vh = bitcast(valueElems[2 * i + 1], veci32Ty);
+-      vh = roundF32ForBf16(ctx, loc, rewriter, vh, veci32Ty);
++      vh = roundF32ForBf16(loc, rewriter, vh);
+       vh = bitcast(vh, vecI16Ty);
+       Value dstPtr2 =
+           gep(ptr_ty(ctx, 0), halfVecBf16Ty, lmBasePtr, i16_val(2 * i + 1));
+@@ -1718,8 +1733,7 @@ struct LoadStoreConversionBase {
+       Value elemPtr =
+           gep(ptr_ty(ctx, 0), halfVecBf16Ty, lmBasePtr, i32_val(remainedIdx));
+       Value elem = valueElems[remainedIdx];
+-      Value trunc = rewriter.create<LLVM::FPTruncOp>(loc, halfVecBf16Ty, elem);
+-      store(trunc, elemPtr);
++      store(bf16Words(loc, rewriter, elem), elemPtr);
+     }
+     return;
+   }
+@@ -1743,13 +1757,13 @@ struct LoadStoreConversionBase {
+     Value poseVal = i32_val(16);
+     for (int i = 0; i < numElems / 2; ++i) {
+       Value veven = bitcast(valueElems[2 * i], veci32Ty);
+-      veven = roundF32ForBf16(ctx, loc, rewriter, veven, veci32Ty);
++      veven = roundF32ForBf16(loc, rewriter, veven);
+       veven = bitcast(veven, veci16Ty);
+       Value elemPtr = gep(ptr_ty(ctx, 0), vecBf16Ty, lmBasePtr, i32_val(i));
+       rewriter.create<mlir::LLVM::XPU::VSTORE_MHOp>(loc, veven, elemPtr,
+                                                     maskVal);
+       Value vodd = bitcast(valueElems[2 * i + 1], veci32Ty);
+-      vodd = roundF32ForBf16(ctx, loc, rewriter, vodd, veci32Ty);
++      vodd = roundF32ForBf16(loc, rewriter, vodd);
+       Value voddSr = rewriter.create<mlir::LLVM::XPU::SVSRLPOp>(loc, veci32Ty,
+                                                                 poseVal, vodd);
+       voddSr = bitcast(voddSr, veci16Ty);
+@@ -1762,15 +1776,30 @@ struct LoadStoreConversionBase {
+       Value elemPtr =
+           gep(ptr_ty(ctx, 0), halfVecBf16Ty, lmBasePtr, i32_val(remainedIdx));
+       Value elem = valueElems[remainedIdx];
+-      Value trunc = rewriter.create<LLVM::FPTruncOp>(loc, halfVecBf16Ty, elem);
+-      store(trunc, elemPtr);
++      store(bf16Words(loc, rewriter, elem), elemPtr);
+     }
+     return;
+   }
+ 
+-  // TRITONXPU_BF16_FAST: let the device library convert+store a register pair
+-  // (32 bf16 = 64B) in one call. An odd trailing register falls back to fptrunc
+-  // + plain store.
++  // The device helper rounds finite values by adding a bias to their bits.
++  // Pass it representable quiet NaNs: otherwise the bias can carry into the
++  // exponent or sign and turn a NaN into an infinity or zero.
++  static Value prepareForBf16FastStore(Location loc,
++                                       ConversionPatternRewriter &rewriter,
++                                       Value value) {
++    auto fpType = cast<VectorType>(value.getType());
++    auto wordType = VectorType::get(fpType.getShape(), rewriter.getI32Type());
++    auto word = [&](uint32_t n) {
++      return wordConstant(loc, rewriter, wordType, n);
++    };
++    Value bits = bitcast(value, wordType);
++    Value isNan = icmp_ugt(and_(bits, word(0x7fffffff)), word(0x7f800000));
++    Value quiet = or_(and_(bits, word(0xffff0000)), word(0x00400000));
++    return bitcast(select(isNan, quiet, bits), fpType);
++  }
++
++  // Convert and store a register pair (32 BF16 elements) in one device call.
++  // Store an odd trailing register as explicitly rounded BF16 words.
+   void VecFP32ToBF16(Operation *op, mlir::MLIRContext *ctx, Location &loc,
+                      ConversionPatternRewriter &rewriter, int numElems,
+                      int valueVecSize, int ptrDataVecSize,
+@@ -1780,7 +1809,9 @@ struct LoadStoreConversionBase {
+     for (int i = 0; i < numElems / 2; ++i) {
+       Value dstPtr =
+           gep(ptr_ty(ctx, 0), halfVecBf16Ty, lmBasePtr, i32_val(2 * i));
+-      ValueRange args({dstPtr, valueElems[2 * i], valueElems[2 * i + 1]});
++      Value lo = prepareForBf16FastStore(loc, rewriter, valueElems[2 * i]);
++      Value hi = prepareForBf16FastStore(loc, rewriter, valueElems[2 * i + 1]);
++      ValueRange args({dstPtr, lo, hi});
+       LLVM::XPU::createDeviceCall("_ZN3xpu10vstore2_lmEPNS_8bfloat16EDv16_fS2_",
+                                   rewriter, op, args, loc);
+     }
+@@ -1789,8 +1820,7 @@ struct LoadStoreConversionBase {
+       Value elemPtr =
+           gep(ptr_ty(ctx, 0), halfVecBf16Ty, lmBasePtr, i32_val(remainedIdx));
+       Value elem = valueElems[remainedIdx];
+-      Value trunc = rewriter.create<LLVM::FPTruncOp>(loc, halfVecBf16Ty, elem);
+-      store(trunc, elemPtr);
++      store(bf16Words(loc, rewriter, elem), elemPtr);
+     }
+     return;
+   }
+@@ -1983,16 +2013,20 @@ struct XPULoadOpConversion : public ConvertOpToLLVMPattern<triton::xpu::LoadOp>,
+                                              (ptrNumElems / colSize);
+     if (index && !op.getIsDiscrete()) {
+       ptrNumElems = resNumElems;
+-      unsigned _stride =
+-          (bf16Tofp32 && isVectorized)
+-              ? std::ceil(static_cast<double>(ptrNumElems * stride) / 2)
+-              : ptrNumElems * stride;
+-      // A row-major window is one contiguous column block in every row, so
+-      // the window base advances by windowCols words, not by a whole tile.
+-      _stride = rowMajorWindow ? static_cast<unsigned>(windowCols)
+-                               : (coreDealMultiRows ? stride : _stride);
+-      Value idx = mul(llIndex, i32_val(_stride));
+-      lmBasePtr = gep(ptr_ty(ctx, 0), ptrDataVecTy, lmBasePtr, idx);
++      // An indexed slice can contain an odd number of FP32 registers.
++      // Packing two registers per BF16 memory vector must not round up
++      // the distance between slices (one FP32 register is 16 BF16 words).
++      if (bf16Tofp32 && isVectorized && !coreDealMultiRows) {
++        Value idx = mul(llIndex, i32_val(resNumElems * vecSize * stride));
++        lmBasePtr = gep(ptr_ty(ctx, 0), ptrElemScalarTy, lmBasePtr, idx);
++      } else {
++        unsigned step =
++            rowMajorWindow
++                ? static_cast<unsigned>(windowCols)
++                : (coreDealMultiRows ? stride : resNumElems * stride);
++        Value idx = mul(llIndex, i32_val(step));
++        lmBasePtr = gep(ptr_ty(ctx, 0), ptrDataVecTy, lmBasePtr, idx);
++      }
+       stride = coreDealMultiRows
+                    ? std::ceil(static_cast<double>(colSize) / vecSize)
+                    : stride;
+@@ -2417,11 +2451,9 @@ struct XPUStoreOpConversion
+     unsigned stride = 1;
+     if (index) {
+       ptrNumElems = valueNumElems;
+-      unsigned _stride = (fp32Tobf16 && isVectorized)
+-                             ? std::ceil(static_cast<double>(ptrNumElems) / 2)
+-                             : ptrNumElems;
+-      _stride = coreDealMultiRows ? 1 : _stride;
+-      if (valueElemScalarTy.isInteger(32) && ptrElemScalarTy.isInteger(8)) {
++      unsigned _stride = coreDealMultiRows ? 1 : valueNumElems;
++      if ((fp32Tobf16 && isVectorized && !coreDealMultiRows) ||
++          (valueElemScalarTy.isInteger(32) && ptrElemScalarTy.isInteger(8))) {
+         Value idx = mul(llIndex, i32_val(valueNumElems * valueVecSize));
+         lmBasePtr = gep(ptr_ty(ctx, 0), ptrElemScalarTy, lmBasePtr, idx);
+       } else {
+@@ -2494,7 +2526,7 @@ struct XPUStoreOpConversion
+         for (size_t elemIdx = 0; elemIdx < ptrNumElems; elemIdx++) {
+           Value elem = llVals[elemIdx];
+           if (fp32Tobf16) {
+-            elem = rewriter.create<LLVM::FPTruncOp>(loc, ptrElemScalarTy, elem);
++            elem = bf16Words(loc, rewriter, elem);
+           }
+           Value elemPtr = gep(ptr_ty(ctx, 0), ptrElemScalarTy, lmBasePtr,
+                               i32_val(elemIdx * stride));
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
+index 2e2c13f28..dcae6b925 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/CMakeLists.txt
+@@ -5,6 +5,7 @@ add_triton_library(TritonXPUTransforms
+   CoreTiling.cpp
+   CreateGM2LM.cpp
+   DtypeConvert.cpp
++  SDNNRounding.cpp
+   InsertDeviceInit.cpp
+   Legalize.cpp
+   TLEDtypeConvert.cpp
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp
+index 9fa67030a..46482c7e0 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/LegalizeExternEW.cpp
+@@ -84,6 +84,41 @@ struct FastDividefToArithDivfPattern
+   }
+ };
+ 
++// The cluster dtype legalization widens bf16 registers to f32. Preserve the
++// observable rounding of an explicit f32 -> bf16 -> f32 before that pass.
++struct PreserveBF16RoundTrip : public OpRewritePattern<arith::ExtFOp> {
++  using OpRewritePattern::OpRewritePattern;
++  LogicalResult matchAndRewrite(arith::ExtFOp ext,
++                                PatternRewriter &b) const override {
++    auto trunc = ext.getIn().getDefiningOp<arith::TruncFOp>();
++    auto type = dyn_cast<RankedTensorType>(ext.getType());
++    if (!trunc || !type || !type.getElementType().isF32() ||
++        trunc.getIn().getType() != type ||
++        !cast<RankedTensorType>(trunc.getType()).getElementType().isBF16() ||
++        trunc.getRoundingmode().has_value())
++      return failure();
++    Location loc = ext.getLoc();
++    auto i32 = type.clone(b.getI32Type());
++    auto constant = [&](uint32_t value) -> Value {
++      return b.create<arith::ConstantOp>(
++          loc, DenseElementsAttr::get(i32, b.getI32IntegerAttr(value)));
++    };
++    Value bits = b.create<triton::BitcastOp>(loc, i32, trunc.getIn());
++    Value hi = b.create<arith::ShRUIOp>(loc, bits, constant(16));
++    Value tie = b.create<arith::AndIOp>(loc, hi, constant(1));
++    Value bias = b.create<arith::AddIOp>(loc, constant(0x7fff), tie);
++    Value rounded = b.create<arith::AddIOp>(loc, bits, bias);
++    Value abs = b.create<arith::AndIOp>(loc, bits, constant(0x7fffffff));
++    Value nan = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ugt, abs,
++                                        constant(0x7f800000));
++    Value quiet = b.create<arith::OrIOp>(loc, bits, constant(0x00400000));
++    Value selected = b.create<arith::SelectOp>(loc, nan, quiet, rounded);
++    Value result = b.create<arith::AndIOp>(loc, selected, constant(0xffff0000));
++    b.replaceOpWithNewOp<triton::BitcastOp>(ext, type, result);
++    return success();
++  }
++};
++
+ } // namespace
+ 
+ struct TritonXPULegalizeExternEW
+@@ -97,6 +132,7 @@ struct TritonXPULegalizeExternEW
+     RewritePatternSet patterns(context);
+     patterns.add<FastExpfToMathExpPattern, FastDividefToArithDivfPattern>(
+         context);
++    patterns.add<PreserveBF16RoundTrip>(context);
+     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {
+       signalPassFailure();
+     }
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
+new file mode 100644
+index 000000000..5bd3231bf
+--- /dev/null
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/SDNNRounding.cpp
+@@ -0,0 +1,83 @@
++// KL3 SDNN DMA drops the low 16 bits on an f32 -> bf16 transfer.
++#include "mlir/Dialect/Arith/IR/Arith.h"
++#include "mlir/IR/BuiltinOps.h"
++#include "mlir/IR/IRMapping.h"
++#include "triton/Dialect/Triton/IR/Dialect.h"
++
++namespace mlir::triton {
++
++// A BF16 load shared between a wide accumulator and a BF16 binary
++// expression is promoted by the KL3 converter. Its binary result can retain
++// the old type. Make the promotion explicit and keep the original rounding
++// point before any FP32 consumer (including the sum of squares).
++static void normalizeSharedBF16(ModuleOp module) {
++  SmallVector<Operation *> ops;
++  module.walk([&](Operation *op) {
++    if (!isa<arith::MulFOp, arith::AddFOp, arith::SubFOp>(op))
++      return;
++    auto ty = dyn_cast<RankedTensorType>(op->getResult(0).getType());
++    if (!ty || !ty.getElementType().isBF16())
++      return;
++    bool shared = llvm::any_of(op->getOperands(), [](Value input) {
++      return input.getDefiningOp<LoadOp>() &&
++             llvm::any_of(input.getUsers(), [](Operation *user) {
++               return isa<arith::ExtFOp>(user);
++             });
++    });
++    if (shared)
++      ops.push_back(op);
++  });
++  for (Operation *op : ops) {
++    OpBuilder b(op);
++    Location loc = op->getLoc();
++    auto ty = cast<RankedTensorType>(op->getResult(0).getType());
++    auto wide = ty.clone(b.getF32Type());
++    IRMapping map;
++    for (Value input : op->getOperands())
++      if (!map.contains(input))
++        map.map(input, arith::ExtFOp::create(b, loc, wide, input));
++    Operation *math = b.clone(*op, map);
++    math->getResult(0).setType(wide);
++    Value rounded = arith::TruncFOp::create(b, loc, ty, math->getResult(0));
++    op->getResult(0).replaceAllUsesWith(rounded);
++    op->erase();
++  }
++}
++
++void roundKL3SDNNToBF16(ModuleOp module) {
++  normalizeSharedBF16(module);
++  module.walk([&](arith::TruncFOp trunc) {
++    auto type = dyn_cast<RankedTensorType>(trunc.getIn().getType());
++    if (!type || !type.getElementType().isF32() ||
++        !cast<RankedTensorType>(trunc.getType()).getElementType().isBF16() ||
++        (trunc.getRoundingmode() &&
++         *trunc.getRoundingmode() != arith::RoundingMode::to_nearest_even))
++      return;
++    OpBuilder b(trunc);
++    Location loc = trunc.getLoc();
++    auto i32 = type.clone(b.getI32Type());
++    auto constant = [&](uint32_t value) -> Value {
++      return arith::ConstantOp::create(
++          b, loc, DenseElementsAttr::get(i32, b.getI32IntegerAttr(value)));
++    };
++    Value bits = triton::BitcastOp::create(b, loc, i32, trunc.getIn());
++    Value high = arith::ShRSIOp::create(b, loc, bits, constant(16));
++    Value tie = arith::AndIOp::create(b, loc, high, constant(1));
++    Value bias = arith::AddIOp::create(b, loc, tie, constant(0x7fff));
++    Value rounded = arith::AddIOp::create(b, loc, bits, bias);
++    // abs(bits) + 0x7fffff has bit 31 set exactly for NaNs. Keep their
++    // payload and set the quiet bit instead of rounding to infinity or zero.
++    Value abs = arith::AndIOp::create(b, loc, bits, constant(0x7fffffff));
++    Value flags = arith::AddIOp::create(b, loc, abs, constant(0x007fffff));
++    Value nan = arith::ShRSIOp::create(b, loc, flags, constant(31));
++    Value quiet = arith::OrIOp::create(b, loc, bits, constant(0x00400000));
++    Value diff = arith::XOrIOp::create(b, loc, quiet, rounded);
++    Value mask = arith::AndIOp::create(b, loc, diff, nan);
++    Value result = arith::XOrIOp::create(b, loc, rounded, mask);
++    // Present an exact BF16 value to any consumer of this conversion, even
++    // if the backend later eliminates an adjoining extension.
++    Value exact = arith::AndIOp::create(b, loc, result, constant(0xffff0000));
++    trunc->setOperand(0, triton::BitcastOp::create(b, loc, type, exact));
++  });
++}
++} // namespace mlir::triton
+diff --git a/third_party/xpu/python/test/unit/backends/test_sdnn_kernel_names.py b/third_party/xpu/python/test/unit/backends/test_sdnn_kernel_names.py
+new file mode 100644
+index 000000000..e21ea10c3
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/backends/test_sdnn_kernel_names.py
+@@ -0,0 +1,30 @@
++"""A KL3 SDNN kernel name must not discard observable loads or stores."""
++import pytest
++
++import triton
++import triton.language as tl
++from triton.backends.compiler import GPUTarget
++from triton.compiler.compiler import ASTSource
++
++
++@triton.jit
++def _convert_dtype(src, dst):
++    idx = tl.arange(0, 256)
++    tl.store(dst + idx, tl.load(src + idx) + 1.)
++
++
++@triton.jit
++def _unconventional(src, dst):
++    idx = tl.arange(0, 256)
++    tl.store(dst + idx, tl.load(src + idx))
++
++
++@pytest.mark.parametrize("kernel", [_convert_dtype, _unconventional])
++def test_sdnn_program_name_keeps_dma(kernel, monkeypatch, tmp_path):
++    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "cache"))
++    monkeypatch.setenv("TRITON_REPRODUCER_PATH", str(tmp_path / "stage"))
++    src = ASTSource(kernel, {"src": "*fp32", "dst": "*fp32"}, constexprs={})
++    k = triton.compile(src, target=GPUTarget("cuda", 3, 1), options={"is_sdnn": True})
++    assert k.metadata.is_sdnn and k.asm["xpubin"]
++    ir = (tmp_path / "stage.make_llir.repro.mlir").read_text()
++    assert "sdnn.dma in" in ir and "sdnn.dma out" in ir
+diff --git a/third_party/xpu/python/test/unit/language/test_kl3_bf16_rounding.py b/third_party/xpu/python/test/unit/language/test_kl3_bf16_rounding.py
+new file mode 100644
+index 000000000..193f768d7
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_kl3_bf16_rounding.py
+@@ -0,0 +1,93 @@
++"""KL3 BF16 conversions must round finite ties and preserve observable outputs."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@pytest.fixture(scope="module", autouse=True)
++def kl3():
++    if not torch.cuda.is_available():
++        pytest.skip("requires P800")
++    target = triton.runtime.driver.active.get_current_target()
++    if target.arch != 3 or target.warp_size != 1:
++        pytest.skip("requires KL3")
++
++
++@triton.jit
++def _broadcast_add(src, bias, rounded, stored, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
++    idx = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    a = tl.load(src + idx).to(tl.float32)
++    b = tl.load(bias + idx % WIDTH).to(tl.float32)
++    total = a + b
++    tl.store(rounded + idx, total.to(tl.bfloat16).to(tl.float32))
++    tl.store(stored + idx, total)
++
++
++@triton.jit
++def _cast_only(src, rounded, stored, BLOCK: tl.constexpr):
++    idx = tl.arange(0, BLOCK)
++    value = tl.load(src + idx)
++    tl.store(rounded + idx, value.to(tl.bfloat16).to(tl.float32))
++    tl.store(stored + idx, value)
++
++
++def _mismatches(actual, expected):
++    # Check the sign of zero and every finite bit; NaN payload selection may vary.
++    word = torch.int32 if actual.dtype == torch.float32 else torch.int16
++    same_bits = actual.view(word) == expected.view(word)
++    return int((~(same_bits | (actual.isnan() & expected.isnan()))).sum())
++
++
++@pytest.mark.parametrize("block", [1024, 2048, 4096, 8192])
++def test_broadcast_rounding(block):
++    rng = torch.Generator().manual_seed(61)
++    a = torch.randn((16, 1024), generator=rng).bfloat16()
++    bias = torch.randn(1024, generator=rng).bfloat16()
++    a[:, :4] = torch.tensor([1., 1.0078125, -1., -1.0078125])
++    bias[:4] = torch.tensor([1 / 256, 1 / 256, -1 / 256, -1 / 256])
++    bias[4:7] = torch.tensor([float("nan"), float("inf"), -float("inf")])
++    expected = (a.float() + bias.float()).bfloat16()
++    # A finite sentinel also catches unwritten elements at NaN positions.
++    rounded = torch.full(a.shape, -999., dtype=torch.float32, device="cuda")
++    stored = torch.full_like(rounded, -999., dtype=torch.bfloat16)
++    _broadcast_add[(a.numel() // block, )](a.cuda(), bias.cuda(), rounded, stored, 1024, block, num_warps=4,
++                                           num_stages=1, is_sdnn=False)
++    counts = (_mismatches(rounded.cpu(), expected.float()), _mismatches(stored.cpu(), expected))
++    assert counts == (0, 0), f"block={block}: roundtrip={counts[0]}, store={counts[1]}"
++
++
++def test_cast_boundaries():
++    # Encode inputs by bits to retain signed zero and ties with both retained parities.
++    bits = [
++        0x00000000, 0x80000000, 0x3f807fff, 0x3f808000, 0x3f808001, 0x3f817fff, 0x3f818000, 0x3f818001, 0xbf808000,
++        0xbf818000, 0x7f800000, 0xff800000, 0x7fc00001, 0xffc10000, 0x3e800000, 0x40800000
++    ]
++    x = torch.tensor(bits, dtype=torch.int64).int().view(torch.float32).repeat(64)
++    expected = x.bfloat16()
++    rounded = torch.full_like(x, -999., device="cuda")
++    stored = torch.full_like(rounded, -999., dtype=torch.bfloat16)
++    _cast_only[(1, )](x.cuda(), rounded, stored, x.numel(), num_warps=4, num_stages=1, is_sdnn=False)
++    counts = (_mismatches(rounded.cpu(), expected.float()), _mismatches(stored.cpu(), expected))
++    assert counts == (0, 0), f"cast-only: roundtrip={counts[0]}, store={counts[1]}"
++
++
++@triton.jit
++def _store_only(src, dst, BLOCK: tl.constexpr):
++    idx = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    tl.store(dst + idx, tl.load(src + idx))
++
++
++@pytest.mark.parametrize("block", [1024, 2048, 4096, 8192])
++def test_store_only_nan_and_finite_boundaries(block):
++    # No second user of the loaded value: this also exercises the ordered pair-store path.
++    bits = [
++        0, 0x80000000, 0x3f808000, 0x3f818000, 0x7f7f8000, 0x7f800000, 0xff800000, 0x7f800001, 0xff800001, 0x7fffffff,
++        0xffffffff, 0x7fc00001, 0x00800000, 0x00008000, 0x00008001, 0xff7f8000
++    ]
++    x = torch.tensor(bits, dtype=torch.int64).int().view(torch.float32).repeat(1024)
++    expected = x.bfloat16()
++    actual = torch.full(x.shape, -999., dtype=torch.bfloat16, device="cuda")
++    _store_only[(x.numel() // block, )](x.cuda(), actual, block, num_warps=4, num_stages=1, is_sdnn=False)
++    count = _mismatches(actual.cpu(), expected)
++    assert count == 0, f"block={block}: store_only={count}"
+diff --git a/third_party/xpu/python/test/unit/language/test_kl3_store_precision.py b/third_party/xpu/python/test/unit/language/test_kl3_store_precision.py
+new file mode 100644
+index 000000000..58a78b894
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_kl3_store_precision.py
+@@ -0,0 +1,70 @@
++"""Exercise RNE through SDNN independently of the cluster conversion passes."""
++import pytest
++import torch
++
++import triton
++import triton.language as tl
++
++
++@pytest.fixture(scope="module", autouse=True)
++def kl3():
++    if not torch.cuda.is_available():
++        pytest.skip("requires P800")
++    t = triton.runtime.driver.active.get_current_target()
++    if (t.arch, t.warp_size) != (3, 1):
++        pytest.skip("requires KL3")
++
++
++@triton.jit
++def _affine(x, y, a, BLOCK: tl.constexpr):
++    idx = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    tl.store(y + idx, tl.load(x + idx) * a + 1.)
++
++
++@triton.jit
++def _convert(x, y, n: tl.constexpr, BLOCK: tl.constexpr, WIDEN: tl.constexpr):
++    idx = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    v = tl.load(x + idx, idx < n, 0.)
++    if WIDEN:
++        v = v.to(tl.bfloat16, fp_downcast_rounding="rtne").to(tl.float32)
++    tl.store(y + idx, v, idx < n)
++
++
++def _compare(actual, expected):
++    word = torch.int32 if actual.dtype == torch.float32 else torch.int16
++    equal = (actual.view(word) == expected.view(word)) | (actual.isnan() & expected.isnan())
++    assert equal.all(), (int((~equal).sum()), actual[~equal][:6], expected[~equal][:6])
++
++
++@pytest.mark.parametrize("a", [2., 3., -3., 0.5])
++@pytest.mark.parametrize("block", [256, 1024, 8192])
++def test_sdnn_affine_rounding(a, block):
++    raw = torch.arange(-256, 256, dtype=torch.float32).bfloat16().repeat(32)
++    x = raw.cuda()
++    before = torch.full(raw.shape, -999., device="cuda")
++    stored = torch.full_like(x, -999.)
++    for y in (before, stored):
++        k = _affine[(x.numel() // block, )](x, y, a, BLOCK=block, is_sdnn=True)
++        assert k.metadata.is_sdnn
++    _compare(before.cpu(), raw.float() * a + 1.)
++    _compare(stored.cpu(), before.cpu().bfloat16())
++    _compare(x.cpu(), raw)
++
++
++@pytest.mark.parametrize("block", [256, 1024, 8192])
++@pytest.mark.parametrize("tail", [0, 13])
++@pytest.mark.parametrize("widen", [False, True])
++def test_sdnn_conversion_bits(block, tail, widen):
++    # Cross each BF16 exponent and retained mantissa with both sides of a
++    # midpoint. Include subnormals, sNaN, qNaN, infinities, signed zero and overflow.
++    hi = torch.arange(1 << 16, dtype=torch.int64)[:, None] << 16
++    low = torch.tensor([0, 1, 0x7fff, 0x8000, 0x8001, 0xffff])
++    raw = (hi | low).int().flatten().view(torch.float32)
++    n = raw.numel() - tail
++    out = torch.full((raw.numel() + 256, ), -999., dtype=torch.float32 if widen else torch.bfloat16, device="cuda")
++    k = _convert[(triton.cdiv(n, block), )](raw.cuda(), out, n, block, widen, is_sdnn=True)
++    assert k.metadata.is_sdnn
++    expected = raw[:n].bfloat16().to(out.dtype)
++    got = out.cpu()
++    _compare(got[:n], expected)
++    assert (got[n:] == -999.).all()
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_shared_bf16.py b/third_party/xpu/python/test/unit/language/test_sdnn_shared_bf16.py
+new file mode 100644
+index 000000000..16f334faf
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_shared_bf16.py
+@@ -0,0 +1,45 @@
++"""A direct BF16 load can have both narrow arithmetic and wide users."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++from triton._C import libtriton
++
++
++@triton.jit
++def _shared(src, rhs, dst, B: tl.constexpr, OP: tl.constexpr):
++    i = tl.program_id(0) * B + tl.arange(0, B)
++    x = tl.load(src + i)
++    y = tl.load(rhs + i)
++    if OP == 0:
++        z = x * x
++    elif OP == 1:
++        z = x * y
++    elif OP == 2:
++        z = x + y
++    else:
++        z = y - x
++    tl.store(dst + i, x.to(tl.float32) + z.to(tl.float32))
++
++
++@pytest.mark.skipif(not hasattr(libtriton, "xpu") or not torch.cuda.is_available(), reason="requires a visible XPU")
++@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
++@pytest.mark.parametrize("block", [256, 1024])
++@pytest.mark.parametrize("op", [0, 1, 2, 3])
++def test_shared_load_preserves_rounding(dtype, block, op):
++    target = triton.runtime.driver.active.get_current_target()
++    if (target.arch, target.warp_size) != (3, 1):
++        pytest.skip("requires KL3")
++    rng = torch.Generator().manual_seed(42)
++    x, y = (torch.randn(4 * block, generator=rng).to(dtype) for _ in range(2))
++    z = (x * x, x * y, x + y, y - x)[op]
++    wide = (x.float() * x.float(), x.float() * y.float(), x.float() + y.float(), y.float() - x.float())[op]
++    ref = x.float() + z.float()
++    if dtype == torch.bfloat16:
++        assert torch.count_nonzero(ref != x.float() + wide).item() > 0
++    dst = torch.full((4 * block + 16, ), -711., device="cuda")
++    kernel = _shared[(4, )](x.cuda(), y.cuda(), dst, block, op, is_sdnn=True, num_warps=8, num_stages=1)
++    assert kernel.metadata.is_sdnn and kernel.asm["xpubin"]
++    result = dst.cpu()
++    assert torch.all(result[4 * block:] == -711.)
++    assert torch.equal(result[:4 * block], ref)
+diff --git a/third_party/xpu/triton_xpu.cc b/third_party/xpu/triton_xpu.cc
+index c0820c85e..80cff7525 100644
+--- a/third_party/xpu/triton_xpu.cc
++++ b/third_party/xpu/triton_xpu.cc
+@@ -408,6 +408,10 @@ static void amendLLVMFunc(llvm::Function *func, const XPUMetadata &metadata,
+ 
+ using ret = py::return_value_policy;
+ 
++namespace mlir::triton {
++void roundKL3SDNNToBF16(ModuleOp);
++} // namespace mlir::triton
++
+ void init_triton_xpu_llvm(py::module &&m) {
+ 
+   m.def("get_kernel_name", [](llvm::Module &mod) {
+@@ -557,6 +561,7 @@ void init_triton_xpu(py::module &&m) {
+     return hasTLEOp;
+   });
+ 
++  m.def("round_kl3_sdnn_to_bf16", &mlir::triton::roundKL3SDNNToBF16);
+   m.def("get_tensor_args", [](mlir::ModuleOp &mod,
+                               std::vector<int64_t> &tensorArgs) {
+     mod.walk([&](mlir::triton::FuncOp funcOp) {

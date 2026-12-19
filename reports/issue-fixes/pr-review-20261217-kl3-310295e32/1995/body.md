@@ -19,6 +19,12 @@
 
 旧版 FP16 回读曾报错 716，本轮未重放该异常内核。
 
+## 26 份草稿的整合复测
+
+在官方 [`2f003bd86`](https://github.com/flagos-ai/FlagTree/commit/2f003bd868f6b89826aa45f6e5f958c6dded8a3d) 上整合本批修改。P800 KL3 实际加载交付树 `b07735ed2165` 的 XPU Release，使用 Python 3.10、9 月版 XPyTorch，启动前设置 `FLAGTREE_BACKEND=xpu` 与 `XMLIR_LAYER_NORM_ALIGN_GPU=1`。本项主计划 11/11 通过。主机 9/9 通过。
+
+2026 年 12 月 18 日在整合版上直接发射 FP16 tanh，块宽 256，覆盖全部 65,536 种 FP16 输入位型。对 P800 eager FP32 和 CPU FP64 无超差，零符号、极小值、饱和及非有限分类正确。与 CPU FP64 舍入结果有 10 个有限值位型不同，均在 FP16 相对误差阈值内。#1995 和 #2021 共用这项实测。
+
 ## 复现方法
 
 [kl3-raw-tanh-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/kl3-raw-tanh-repro.zip)

@@ -1,0 +1,42 @@
+diff --git a/python/test/unit/runtime/test_xpu_coverage.py b/python/test/unit/runtime/test_xpu_coverage.py
+index e0cd7cbf22107252302b1f607a0fa50f670716c3..2dc18b82f92562c40c7c07607a1a1c75386af764 100644
+--- a/python/test/unit/runtime/test_xpu_coverage.py
++++ b/python/test/unit/runtime/test_xpu_coverage.py
+@@ -23,9 +23,10 @@ def _copy(a, b):
+     b.store([row, 0], a.load([row, 0]))
+ 
+ 
+-@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
++@pytest.mark.parametrize("dtype,pad", [(dt, pad)
++                                       for dt in (torch.float32, torch.float16, torch.bfloat16)
++                                       for pad in ("zero", "nan")] + [(torch.int32, "zero")])
+ @pytest.mark.parametrize("sdnn", [False, True])
+-@pytest.mark.parametrize("pad", ["zero", "nan"])
+ def test_descriptor_independent_bounds(dtype, sdnn, pad):
+     # Reuse the specialization with new widths, values, base offsets and pitches.
+     for j, (width, pitch, out_width) in enumerate([(109, 151, 128), (128, 162, 103), (1, 135, 128)]):
+diff --git a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
+index aba718a531375133afeb50619ab9ef7a115108cf..252fd50d40167f2197894f31bcbd02c6fd3eccef 100644
+--- a/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
++++ b/third_party/xpu/lib/Dialect/TritonXPU/Transforms/KL3Storage.cpp
+@@ -1,6 +1,7 @@
+ // Keep the KL3 storage ABI independent of compute-type promotion.
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "mlir/IR/BuiltinOps.h"
++#include "mlir/IR/TypeUtilities.h"
+ #include "triton/Dialect/Triton/IR/Dialect.h"
+ #include "llvm/ADT/STLExtras.h"
+ 
+@@ -196,7 +197,11 @@ bool prepareKL3Storage(ModuleOp mod, bool sdnn) {
+       changed |= lowerStorage(fn);
+   }
+   mod.walk([&](LoadOp ld) {
+-    if (!ld->removeAttr(kDescRead) || sdnn || !ld.getMask() || !ld.getOther())
++    if (!ld->removeAttr(kDescRead) || !ld.getMask() || !ld.getOther())
++      return;
++    // SDNN short DMA leaves the tail untouched for i32 descriptor loads
++    // with constant zero padding. Keep the native fill for other types.
++    if (sdnn && !getElementTypeOrSelf(ld.getType()).isInteger(32))
+       return;
+     // A descriptor can read a short row and write a full one. Use the
+     // predicate to guard memory and select the actual padding independently.

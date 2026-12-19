@@ -16,6 +16,10 @@ P800 的 PyTorch CUDA 兼容层向 Inductor 报告 SM86。XPU 后端直接使用
 
 实测仅覆盖活动 KL3 设备上的两种目标入口，其他架构号未做兼容映射。
 
+## 26 份草稿的整合复测
+
+在官方 [`2f003bd86`](https://github.com/flagos-ai/FlagTree/commit/2f003bd868f6b89826aa45f6e5f958c6dded8a3d) 上整合本批修改。P800 KL3 实际加载交付树 `b07735ed2165` 的 XPU Release，使用 Python 3.10、9 月版 XPyTorch，启动前设置 `FLAGTREE_BACKEND=xpu` 与 `XMLIR_LAYER_NORM_ALIGN_GPU=1`。本项主计划 5/5 通过。主机 2/2 通过。另有 4 项补测通过，包含重复覆盖时单独计数。
+
 ## 复现方法
 
 [U12-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U12-repro.zip) · [U12-precision.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U12-precision.zip)

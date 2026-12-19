@@ -14,9 +14,19 @@
 - 用 512 × 1024 的高偏移 FP32 输入对照 CPU FP64，按 `atol = rtol = 0.0003` 逐项检查。恒等仿射下超差数从 191 降到 0，最大绝对误差从 0.000345 降到 0.00000124。
 - 随机仿射下两版均无超差。
 
-改动位于公共教程，实测范围为 KL3 上的 FP32 前向，未覆盖反向和其他后端。
+改动位于公共教程，上述历史验证覆盖 KL3 上的 FP32 前向，未覆盖反向和其他后端。
+
+## 26 份草稿的整合复测
+
+在官方 [`2f003bd86`](https://github.com/flagos-ai/FlagTree/commit/2f003bd868f6b89826aa45f6e5f958c6dded8a3d) 上整合本批修改。P800 KL3 实际加载交付树 `b07735ed2165` 的 XPU Release，使用 Python 3.10、9 月版 XPyTorch，启动前设置 `FLAGTREE_BACKEND=xpu` 与 `XMLIR_LAYER_NORM_ALIGN_GPU=1`。本项主计划 1/1 通过。主机 1/1 通过。
+
+**低精度补测在对齐配置下 4/4。** 同一张 P800、同一套 XPyTorch `XMLIR--973b654ed-dev+2026091814`、XHPC 70600918，在启动前移除 `XMLIR_LAYER_NORM_ALIGN_GPU` 时 0/4。原生 LayerNorm 逆标准差有 52/64 行超差。独立进程打开对齐后为 0/64 行。编译输出对 P800 eager FP32 的超差数从 14,113/65,536 降为 0，最大绝对差 5.72×10⁻⁶。
+
+使用 16×1024 原始高偏置输入，ε=0.001，种子 61。FP16、BF16 各测恒等和随机仿射。写回前 FP32 值按 `atol=rtol=0.003` 核对 eager，按 `0.0003` 核对 CPU FP64 公式转 FP32。输入、仿射参数、编译前向和低精度写回的哈希不变，保护区和逐位舍入检查通过。此配置影响原生参考路径。未修改全局 SDK，旧运行库及其他形状仍需分别验证。
 
 ## 复现方法
+
+下方历史附件用于 FP32。重跑上述补测时先选择相同 XPyTorch，再在 Python 启动前设置 `XMLIR_LAYER_NORM_ALIGN_GPU=1`。未设置时保留为负对照。
 
 [U20-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/U20-repro.zip)
 

@@ -16,6 +16,10 @@
 
 本项覆盖多结果归约的尾部和空核，#1998 已包含这部分改动，并额外处理周期掩码和扫描。
 
+## 26 份草稿的整合复测
+
+在官方 [`2f003bd86`](https://github.com/flagos-ai/FlagTree/commit/2f003bd868f6b89826aa45f6e5f958c6dded8a3d) 上整合本批修改。P800 KL3 实际加载交付树 `b07735ed2165` 的 XPU Release，使用 Python 3.10、9 月版 XPyTorch，启动前设置 `FLAGTREE_BACKEND=xpu` 与 `XMLIR_LAYER_NORM_ALIGN_GPU=1`。本项主计划 60/60 通过。主机 6/6 通过。另有 18 项补测通过，包含重复覆盖时单独计数。
+
 ## 复现方法
 
 [M175-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/M175-repro.zip) · [empty-cores-repro.zip](https://github.com/f-zhaoweiming/FlagTree/raw/abd0666303a6012e02b741a6f25fb61907182216/kl3-validation-310295e32/repro/empty-cores-repro.zip)

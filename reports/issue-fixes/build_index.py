@@ -349,6 +349,42 @@ add('M08','矩阵补齐的 GPU 图校准可在冷编译时等待','模型选路�
         ('同卡回归对照',MODEL/'comparison.json')],related=['D01','N18','F41','N24'],
     notes=['当前稳态结果和 117 项模板通过，均不证明冷启动等待已彻底解决。'],**model_common)
 
+bge_work = ROOT / 'work/2026-12-18/pr32-flaggems-749'
+bge_runs = ROOT / 'review-local/f06-all-models-20261119/results/pr32-flaggems-749-20261218'
+bge_diag = bge_runs / 'diagnosis'
+bge_trace = bge_diag / 'bge19-h3-1797647299065530346/raw'
+bge_ir = bge_diag / 'isa19/replay/old-fixed'
+bge_wf = bge_diag / 'welford-gems19'
+add('D11','BGE 的 FP16 LayerNorm 在平方时溢出，整行输出变为偏置',
+    'FlagGems Kunlunxin / layernorm_fwd_kernel','分块 Welford 已本地移植，解释器和离线编译通过，P800 整模对照已排队',
+    '宽度 768 的通用前向内核先用 FP16 计算 x × x，乘积溢出后才扩展为 FP32。进程内先验证了提升平方精度的最小改动。随后在 FlagGems 独立工作树移植分块 Welford，先提升到 FP32 并减去行首值，按有效列数合并均值和二阶中心矩，保留原输入、参数和三项写回类型。未改动正式安装包。',
+    '原整合版 BAAI/bge-base-en-v1.5 在 NanoMSMARCO 的 NDCG@10 为 FP32 0.64890、FP16 0.11403。相对同批 A100 关闭 FlagGems 的 0.64979，偏差为 0.137% 和 82.451%。第 5 层输出归一化首次出现整行失真。固定输入 10 行、首批 16 行在 SEP 标记上标准差倒数归零。实发机码先 vmul.hf，再 vfp162float。两组重编镜像均与原任务字节一致。相同实际输入对 P800 eager FP32 的局部超差数分别由 7590 和 12143 降到 0。',
+    ['src/flag_gems/runtime/backend/_kunlunxin/ops/layernorm.py:layernorm_fwd_kernel'],
+    [('诊断图和复核方法',bge_diag/'README.md'),('原任务 FP16 得分',bge_runs/'runs/m033-float16-h0-1797617450064334175/raw/eval.json'),
+     ('原任务 FP32 得分',bge_runs/'runs/m033-float32-h0-1797617323872580682/raw/eval.json'),
+     ('原核与对照实测',bge_diag/'bge19-h3-1797647208542232533/raw/replay.json'),
+     ('逐层、写回与输入核验',bge_diag/'verified19.json'),('同操作数设备对照',bge_trace/'native-fixed.json'),
+     ('实测内核源文件',bge_diag/'isa19/fixed/ops/layernorm.py'),('Triton IR',bge_ir/'stage.make_ttxir.repro.mlir'),
+     ('LLVM IR',bge_ir/'lowered.ll'),('实发指令',bge_ir/'layernorm_fwd_kernel.isa'),
+     ('任务镜像核验',bge_diag/'isa19/batch/proof.json'),('候选补丁',bge_work/'layernorm-fp32-square.patch'),
+     ('算子重放',bge_work/'replay19.py'),('回执检查',bge_work/'verify19.py'),
+     ('F28 分块 Welford 对照',bge_diag/'welford19/README.md'),
+     ('Welford 复算与上游误差',bge_diag/'welford19/verified.json'),
+     ('Welford 离线 LLVM IR',bge_diag/'welford19/f28.ll'),
+     ('Welford 离线机器码',bge_diag/'welford19/f28.isa'),
+     ('FlagGems 移植和整模对照',bge_wf/'README.md'),('移植补丁',bge_work/'layernorm-welford19.patch'),
+     ('Triton 解释器验证',bge_wf/'validation.json'),('移植后离线编译',bge_wf/'compile.json'),
+     ('同卡进度',bge_wf/'pair/progress.json'),('同卡精度及性能',bge_wf/'pair/comparison.json'),
+     ('XMLIR 对齐开关对照',bge_diag/'xmlir-align19/README.md'),
+     ('环境、实发镜像与复算核验',bge_diag/'xmlir-align19/verified.json')],
+    related=['D10','F28','U06'],
+    notes=['原 FP16、FP32 整模均已设置 XMLIR_LAYER_NORM_ALIGN_GPU=1。9 月版 XPyTorch 原生路径的 20 组实发内核均会切换。原 FlagGems 通用内核在两组 BGE 形状上的独立进程离线编译，未设置和设为 1 的镜像均与对应实发镜像一致，仍有 FP16 平方溢出。未取得 GPU 逐位参考。',
+           '只改第 5 层后，第 10 和第 11 层仍出现同类溢出。对全部 25 次归一化提升平方精度后，固定输入及首批写回前超差分别由 7122/7680、11459/12288 降到 0。仅作诊断，不抵扣正式失败。不据此推断其他模型、其他位宽或性能。',
+           '用 F28 的 FP32 分块 Welford 在 CPU 复算两组各 7 个已存位置，共 4612608 项。结合同操作数 P800 eager FP32 回执，局部超差为零。第 5 层对独立整模参考保留上游的 3 项和 2 项超差。整合包工具链离线生成的 4 处中心化平方均为 vmul.f。原任务未调用 F06。',
+           'FlagGems 工作树 2f3f890b2747 上的移植版源码 SHA-256 前缀 bc9e7926e2c0。Triton 解释器重放 14 组实际输入和 9 组边界输入，输出及两项统计量均通过。8 组整合版离线编译通过，BGE 的平方为 FP32。P800 对照依次测同卡预热前向和完整检索任务，结果按原版及移植版分别记录，未用离线结果抵扣失败。'],
+    baseline='20261119 批次，模型 a5beb1e3e68b，32 个 FlagTree PR 整合树 bd5fd4103697，libtriton.so 899b9d350f86，FlagGems 0.0+g36a2e186a.p800fix5，F06 关闭。原任务在 0 号机，诊断在 3 号机物理卡 6。')
+items[-1]['date']='2026-12-19'
+
 benchmark_updates_path = OUT / 'model-benchmark-updates-20261119.json'
 benchmark_updates = json.loads(benchmark_updates_path.read_text())
 by_id = {i['id']: i for i in items}
@@ -402,7 +438,7 @@ for issue_id, note in {
 }.items():
     by_id[issue_id]['notes'].append(note)
     by_id[issue_id]['refs'].append(ref('P800 eager 逐模型修复对照', OUT/'P800-eager-修复对照-20261126.md'))
-assert len(items)==119+len(benchmark_updates['items'])+len(sdk_records) and len({i['id'] for i in items})==len(items)
+assert len(items)==120+len(benchmark_updates['items'])+len(sdk_records) and len({i['id'] for i in items})==len(items)
 assert {i['id'] for i in items[:101]}=={i['id'] for i in source['items']}
 ids={i['id'] for i in items}
 for i in items:
@@ -415,7 +451,7 @@ for i in items:
             if r not in i['refs']:i['refs'].append(r)
 
 groups=['本次 FlagGems 诊断','后续整模型集成','全清单测试与环境兼容','FlagTree 源码','XPU 工具包与预编译链路','本地 F06 与集成','历史线索与未解决项']
-scope=f"保留原始 101 项编号，补充 10 项 FlagGems 诊断、8 项整模型接入与 {len(benchmark_updates['items'])} 项全清单测试记录和 {len(sdk_records)} 项 P800 SDK 接口记录，共 {len(items)} 条查询记录；这不是 {len(items)} 个独立且全部已修复的缺陷。"
+scope=f"保留原始 101 项编号，补充 11 项 FlagGems 诊断、8 项整模型接入与 {len(benchmark_updates['items'])} 项全清单测试记录和 {len(sdk_records)} 项 P800 SDK 接口记录，共 {len(items)} 条查询记录。部分问题尚未修复，不同条目也可能涉及相同的根因。"
 latest = max(i['date'] for i in items)
 intro='''# FlagTree 问题修复索引
 
@@ -424,6 +460,10 @@ intro='''# FlagTree 问题修复索引
 这份索引把问题症状、处置方式、验证范围、代码及原始证据放在一起。可按原编号（如 F24、U09）、报错（如 invalid device function）、算子（如 LayerNorm）或机制（如缓存、grid、非连续）搜索。旧编号保持不变；D、M 是本地查询编号，不是 GitHub Issue 编号。
 
 {scope}
+
+[FlagTree 统一修复分支](../work/2026-12-19/pr32-f06-749/unified/README.md) · [逐项提交与运行器对照](../work/2026-12-19/pr32-f06-749/unified/issues.csv)
+
+在 `codex/flagtree-unified-fixes` 维护原生修复和回归用例。编译器提交、独立运行器版本和实际设备回执分别登记。新增修复在提交说明末行标注对应问题号，重建索引时同步对照表。
 
 ## 当前目标的持续要求
 
@@ -463,6 +503,7 @@ M 系列来自另一轮 `f06.compile_model` 安装包与三模型验证，不与
 | invalid device function、non-contiguous、copy_ | D02；拼接代码生成问题另看 M05 |
 | attn_bias is not supported、注意力 mask | D06 |
 | MiniLM 实际注意力入口、mask 修好仍慢、LayerNorm-384、mm 准备开销 | D08、D10 |
+| BGE-base-en-v1.5 FP16 检索分数下降、LayerNorm 平方溢出、整行只剩偏置 | D11 |
 | randperm、FakeTensor data_ptr、导入后编译非法访存 | D07 |
 | 卡在 synchronize、xpu_wait、冷启动超时 | D01、M08、N18；先做原生 OFF 对照 |
 | cache miss、重复编译、grid、lambda、热调用成本 | D03、D04、F15、F38、N09、N10、N26 |
@@ -546,6 +587,10 @@ def publish_text(path, content):
 
 
 OUT.mkdir(exist_ok=True,parents=True)
+unified_dir = ROOT/'work/2026-12-19/pr32-f06-749/unified'
+if (unified_dir/'FlagTree/.git').is_file() and (unified_dir/'branch.json').is_file():
+    from unified_branch import sync
+    inventory['unified_branch'] = sync(inventory)
 publish_text(OUT/'index.json',json.dumps(inventory,ensure_ascii=False,indent=2))
 md_path=ROOT/'reports/FlagTree问题修复索引.md'
 publish_text(md_path,'\n'.join(md))
@@ -579,5 +624,8 @@ page+='<p>'+a(ref('Markdown 完整文档',md_path))+' · '+a(ref('结构化索�
 page+='<p>官方 FlagGems 36a2e186a 的本地 p800fix4 已完成 LayerNorm-384 与矩阵准备路径优化，FlagGems/copy_ 保持开启。187 项检查通过、4 项既有问题 xfail；预留 GPU6 后三方共 9 条模型路径及换输入图重放通过。QKV encode 13.157→10.561 ms，设备 6.360→3.002 ms，仍慢于 OFF 6.568/1.649 ms。mask 优化见 <a href="#D08">D08</a>，正式复测见 <a href="#D10">D10</a>，非方形序列边界见 <a href="#D09">D09</a>。不表示官方已合入；'+a(ref('完整优化报告',MINILM_RESIDUAL/'README.md'))+'。</p>'
 page+='<div class="toolbar"><input id="q" aria-label="搜索问题" placeholder="搜索：copy_、grid、BF16、U09…"><select id="group" aria-label="按归属筛选"><option value="">全部归属</option>'+options(groups)+'</select><select id="status" aria-label="按状态筛选"><option value="">全部状态</option>'+options(sorted({i['status'] for i in items}))+'</select><button id="expand">展开结果</button><button id="collapse">收起</button><span id="count" aria-live="polite"></span></div>'
 page+=''.join(cards)+'<p class="small">更新记录时保留触发条件、版本指纹、修补位置、复现与前后验证、部署范围；不要把过滤规避、诊断或性能测量改写成底层已根修。</p><script>'+javascript+'</script></body></html>'
+branch_links = ('<p><a href="../work/2026-12-19/pr32-f06-749/unified/README.md">FlagTree 统一修复分支</a>'
+                ' · <a href="../work/2026-12-19/pr32-f06-749/unified/issues.csv">逐项提交与运行器对照</a></p>')
+page = page.replace('<div class="intro">', '<div class="intro">'+branch_links, 1)
 publish_text(ROOT/'reports/FlagTree问题修复索引.html',page)
 print(json.dumps({'records':len(items),'groups':inventory['group_counts'],'markdown':str(md_path)},ensure_ascii=False,indent=2))

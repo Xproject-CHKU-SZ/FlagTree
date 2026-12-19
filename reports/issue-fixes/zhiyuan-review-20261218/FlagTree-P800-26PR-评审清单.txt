@@ -1,0 +1,107 @@
+FlagTree｜26 份 XPU PR 评审清单与 P800 KL3 实测结果
+2026 年 12 月 18 日 · flagos-ai/FlagTree
+
+智源各位老师好，FlagTree 这批 26 份 XPU PR 已全部转为正式评审，烦请协助按访存与 DMA、布局与归约、数学与精度、构建与运行时四个方向安排评审。各 PR 正文末尾均附本次兼容性测试结果。
+
+以官方 main 2f003bd868f6 为基线，整合全部 26 份改动并处理 3 对冲突后，在 P800 KL3 上完成回归。704 条历史失败记录（设备 493、主机 211）均按对应范围复测通过，110 条原待测记录均已上卡通过。
+
+请重点核对 #2037。FP32 教程前向已通过。另 4 项低精度补测的差异定位到 XPyTorch 动态库 libxdnn_pytorch.so 的默认 LayerNorm 路径，原生 FP32 参考值最先在逆标准差上出现偏差。同一版本默认 0/4，Python 启动前设置 XMLIR_LAYER_NORM_ALIGN_GPU=1 后为 4/4。默认路径仍需运行库维护者跟进。
+
+建议优先协调以下三组改动。整合版已处理冲突，分支合入时仍请复核。
+1. 访存与掩码  #2018 → #1998 → #2010
+2. 布局与归约  #2035 → #2042
+3. 数学函数  #2021 → #1995
+
+【实测范围】
+整合源码树 b07735ed2165，XPyTorch XMLIR--973b654ed-dev+2026091814。
+P800 主计划 45 组 998/998，补测 11 组 73/73，追加实机验证 25/25。主机检查 28 组 277/277，构建专项 2/2。
+主计划含计时和 16 项长输入编译预热。追加上卡 25 项包括这 16 项和 9 项低精度测试，其中 #2042 占 24 项，#2021 与 #1995 共享 1 项。各批次有重叠，请分开看。
+逐项数字为整合版中与该 PR 对应的通过数/检查数，未对 26 个分支分别独立跑卡。范围为编译、算子和运行时回归，未覆盖整模任务。
+
+【A  访存与 DMA · 6 份】
+
+#1993 短行向量宽度与 DMA 边界 · 主计划 31/31，主机 42/42
+https://github.com/flagos-ai/FlagTree/pull/1993
+
+#1994 私有 LM 掩码写入与同步 · 主计划 94/94，主机 12/12
+https://github.com/flagos-ai/FlagTree/pull/1994
+
+#1998 窄块写回与周期掩码 · 主计划 89/89
+https://github.com/flagos-ai/FlagTree/pull/1998
+
+#2010 掩码读取复用与物理行距 · 主计划 245/245，主机 90/90
+https://github.com/flagos-ai/FlagTree/pull/2010
+
+#2039 短 DMA 后的描述符填充 · 主计划 30/30，主机 2/2
+https://github.com/flagos-ai/FlagTree/pull/2039
+
+#2044 Softmax 行距与写回窗口 · 主计划 48/48，补测 24/24，主机 6/6（补测与主计划有重复）
+https://github.com/flagos-ai/FlagTree/pull/2044
+
+【B  布局、归约与流水线 · 7 份】
+
+#2018 多结果归约与空核计数 · 主计划 60/60，补测 18/18，主机 6/6
+https://github.com/flagos-ai/FlagTree/pull/2018
+
+#2020 短行逐点计算的多核分工 · 主计划 25/25，主机 25/25
+https://github.com/flagos-ai/FlagTree/pull/2020
+
+#2033 循环归约后的写回索引 · 主计划 3/3，主机 1/1
+https://github.com/flagos-ai/FlagTree/pull/2033
+
+#2035 核内描述符与 BF16 暂存 · 主计划 11/11，主机 16/16
+https://github.com/flagos-ai/FlagTree/pull/2035
+
+#2040 按列归约的输出列保留 · 主计划 138/138，主机 8/8
+https://github.com/flagos-ai/FlagTree/pull/2040
+
+#2041 流水线缓冲区地址空间 · 主计划 13/13，主机 6/6
+https://github.com/flagos-ai/FlagTree/pull/2041
+
+#2042 索引布局与循环状态切片 · 主计划 53/53，主机 24/24，追加上卡 24/24
+https://github.com/flagos-ai/FlagTree/pull/2042
+
+【C  数学与精度 · 6 份】
+
+#1995 设备库选择与数学函数重载 · 主计划 11/11，主机 9/9
+https://github.com/flagos-ai/FlagTree/pull/1995
+
+#2016 标量 erf 精度与负零 · 主计划 3/3，补测 2/2，主机 1/1
+https://github.com/flagos-ai/FlagTree/pull/2016
+
+#2021 FP32 tanh 饱和及极小输入 · 主计划 5/5，补测 1/1，主机 1/1，追加上卡 1/1（与 #1995 共享）
+https://github.com/flagos-ai/FlagTree/pull/2021
+
+#2036 连续 FP32 激活双缓冲 · 主计划 44/44，补测 6/6，主机 5/5
+https://github.com/flagos-ai/FlagTree/pull/2036
+
+#2037 LayerNorm 教程前向精度 · 主计划 1/1，补测 4/4，主机 1/1（低精度需开启对齐）
+https://github.com/flagos-ai/FlagTree/pull/2037
+
+#2038 FP32 exp2 溢出与性能 · 主计划 3/3，补测 2/2，主机 1/1
+https://github.com/flagos-ai/FlagTree/pull/2038
+
+【D  构建与运行时 · 7 份】
+
+#1996 SDNN 预编译对象与 ABI · 主计划 3/3，主机 1/1
+https://github.com/flagos-ai/FlagTree/pull/1996
+
+#1997 主机描述符与内核启动参数 · 主计划 40/40，补测 2/2，主机 6/6
+https://github.com/flagos-ai/FlagTree/pull/1997
+
+#2008 长内核名与 ELF 转换 · 主计划 5/5，补测 8/8，主机 3/3
+https://github.com/flagos-ai/FlagTree/pull/2008
+
+#2017 IR 重试与缓冲预算下限 · 主计划 3/3，主机 8/8
+https://github.com/flagos-ai/FlagTree/pull/2017
+
+#2019 并行冷构建的 TableGen 依赖 · 主计划 3/3
+https://github.com/flagos-ai/FlagTree/pull/2019
+
+#2034 SM86 兼容目标解析 · 主计划 5/5，补测 4/4，主机 2/2
+https://github.com/flagos-ai/FlagTree/pull/2034
+
+#2046 按实际网格维度复用 JIT 缓存 · 主计划 32/32，补测 2/2，主机 1/1（含与 #1998 联测）
+https://github.com/flagos-ai/FlagTree/pull/2046
+
+烦请协助确认各组评审人及合入顺序，谢谢！
