@@ -29,9 +29,10 @@ PATCHES = Path("reports/issue-fixes/submission-20261216-kl3-precision-310295e32"
 # The old F24 aggregate includes regression-only cases and patches outside
 # PR 1643. Keep the historical association, but only count the code in the PR.
 F24_SCOPE = {"F24","M170","U43"}
-BUILDS = ["build3", "build4", "build5"]
+BUILDS = ["build3", "build4", "build5", "build7"]
 DIAG = "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219/diagnosis/priority10"
 RETEST = Path(DIAG).parents[1].with_name("pr32-f06-749-20261219-build5-v25")
+OPS = RETEST.with_name("pr32-f06-749-20261219-build5-queue") / "diagnosis/delegated-tuning/paired/operators"
 # These native commits predate the issue trailer convention.
 EARLY = {"7aa2fb2be": ["M204", "M205"], "f3a4777f7": ["M204"]}
 REVIEW = {"M01": "F06 动态 Linear 覆盖不足", "M160": "F06 可选候选未部署，模型 FP16 溢出",
@@ -140,6 +141,40 @@ def verified_build5(builds):
     return f"SDNN 并发 64/64。v25 实卡 [BGE、MiniLM、Jina 六项](../../../../{RETEST}/entry-check.md) 各 320/320 批，得分与 A100 一致"
 
 
+def verified_build7(builds):
+    v = read(OPS/"masks49/result.json")
+    d = Path(v["receipt"])
+    run = read(d/"raw/execution.json")
+    b = builds[run["tree"]]
+    assert b["build"] == "build7" and run["lib"] == b["lib"] and v["commit"] == b["commit"]
+    assert sha(d/"receipts.tgz") == v["archive"] == read(d/"verified.json")["archive"]
+    assert v["rc"] == 0 and read(d/"release.json")["closed"]
+    assert all(read(d/(k+".json"))["health.json"]["state"] == "passed"
+               for k in ("native-health", "native-health-after"))
+    assert len(run["rows"]) == len({r["name"] for r in run["rows"]}) == 2460
+    assert all(r["guarded"] and r["launches"] == 1 and r["mismatches"] == 0 for r in run["rows"])
+    assert run["extra"] == [63,64,65,127,128,129,195,257,513]
+    label = f"[位置扫描 2460/2460 和 9 种宽度保护区](../../../../{OPS}/masks49/result.json)，编译器树 {b['tree'][:12]}"
+    for precision in ("32", "16"):
+        path = OPS/f"jina{precision}"/"verified-run.json"
+        if not path.is_file():
+            continue
+        check = read(path)
+        if not check.get("verified") or not check.get("score_pass"):
+            continue
+        assert check["lib"] == b["lib"] and check["tree"] == b["tree"]
+        assert check["dtype"] == "float"+precision and check["items"] == 78700
+        folder = Path(check["receipt"])
+        assert sha(folder/"receipts.tgz") == check["archive"] == read(folder/"verified.json")["archive"]
+        assert read(folder/"release.json")["closed"] and check["native_pre"] and check["native_post"]
+        actual = read(folder/"raw/execution.json")
+        assert actual["phase"] == "done" and actual["task_calls"] == actual["covered_batches"] == 2460
+        assert read(folder/"raw/eval.json")["main_score"] == check["score"]
+        assert abs(check["score"]/check["a100"]-1) < 0.05
+        label += f" · [m049 新调度 FP{precision} 得分 {check['score']:.5f}](../../../../{path})"
+    return label
+
+
 def component_for(files):
     runtime = [p.startswith("scripts/kl3_f06/") for p in files]
     if any(runtime):
@@ -217,6 +252,17 @@ def sync(index, check=False):
         builds[meta["tree"]] = dict(build=name, tree=meta["tree"], lib=meta["lib"], compiler=meta["compiler"],
                                     stage=sha(d/"stage.json"), staged_files=len(stage),
                                     combined_patch=sha(d/"combined.patch"),native_patch=sha(d/"native.patch"))
+        # Later unified commits also contain runner code. Match an explicit
+        # compiler-only export only after comparing every other tracked file.
+        if (d/"origin.json").is_file():
+            origin = read(d/"origin.json")
+            commit = origin["commit"]
+            assert git("rev-parse",commit+"^{tree}") == origin["checkout"]
+            assert meta["tree"] == origin["compiler"]
+            delta = git("diff","--name-only",commit,meta["tree"]).splitlines()
+            assert delta == origin["excluded"] and all(x.startswith("scripts/kl3_f06/") for x in delta)
+            assert not git("diff","--name-only",commit,meta["tree"],"--",".",":(exclude)scripts/kl3_f06")
+            builds[meta["tree"]].update(source_commit=commit,checkout=origin["checkout"],origin=sha(d/"origin.json"))
     git("merge-base","--is-ancestor", RELEASE, head)
     pending = []
     for commit in git("rev-list","--reverse","--first-parent",pr_head+".."+head).splitlines():
@@ -233,9 +279,13 @@ def sync(index, check=False):
             for key in dict.fromkeys(keys):
                 ledger[key].append(commit)
         tree = git("rev-parse",commit+"^{tree}")
-        if tree in builds:builds[tree]["commit"] = commit
+        match = [v for t,v in builds.items() if t == tree or v.get("source_commit") == commit]
+        assert len(match) <= 1
+        if match:
+            assert component == "FlagTree"
+            match[0]["commit"] = commit
         native.append(dict(commit=commit,tree=tree,issues="|".join(keys),component=component,title=message.splitlines()[0],
-                           files="|".join(files),build=builds.get(tree,{}).get("build","")))
+                           files="|".join(files),build=match[0]["build"] if match else ""))
     assert all("commit" in x for x in builds.values())
     if check and pending:
         raise ValueError(f"Unregistered issues: {pending}")
@@ -278,6 +328,7 @@ flowchart LR
  P --> A["M204、M205<br/>build3"]
  A --> B["M209 独立掩码写回<br/>build4"]
  B --> C["M210 SDNN 并发转换<br/>build5"]
+ C --> D["M212 行扫描同步<br/>build7"]
  A -. 原批次搭配 .-> R["F06 v19 与任务运行器"]
 ~~~
 
@@ -287,7 +338,8 @@ flowchart LR
 |---|---|---|---|---|---|
 """
     labels = {"build3":"四机原回执，10 项整模复核", "build4":"P800 融合核及独立掩码回归，整模见复测报告",
-              "build5":verified_build5(builds) or "编译器离线并发重放"}
+              "build5":verified_build5(builds) or "编译器离线并发重放",
+              "build7":verified_build7(builds)}
     proof = Path(DIAG)/"attribution.json"
     if proof.is_file():
         pair = read(proof).get("paired",{})
@@ -299,6 +351,8 @@ flowchart LR
         doc += f"| {item['build']} | {item['commit'][:12]} | {item['lib'][:12]} | {item['compiler'][:12]} | {labels.get(item['build'],'待登记验证范围')} | {links} |\n"
     doc += f"""
 [原 10 项诊断与回执](../../../../{DIAG}/coverage.md) · [运行器、F06 与厂商组件](runtime/README.md) · [原始 PR 重放顺序](../compiler/replay.csv)
+
+[M212、M213 实卡验收与 m010 逐算子对照](../../../../{OPS}/README.md) · [新候选与重放说明](FlagTree/scripts/kl3_f06/cost_aware/README.md)
 
 [build5 与 F06 v25 复测](../../../../{RETEST}/restart.md) · [原失败 10 项单独统计](../../../../{RETEST}/diagnosis/priority10/README.md) · [57 项限制核查的历史版本](../../../../{RETEST}/diagnosis/priority10/limits57.md)
 

@@ -41787,6 +41787,2303 @@
       "notes": [
         "2026-12-19 CLIP 静态入口重编译上限复核。build5 加 F06 v25，两种精度的图像塔均为 32/32，文本塔均为 54/157。assess.py 传入 32，但 tensor_entry.bind 的适配器分支直接返回，Dynamo 实际上限仍是 8。独立补丁将上限应用于构建和每次实际调用。原环境 CPU 上 forward、encode_texts、encode_images 按 12 种长度测试，显式传入 32 时各从 8/12 提升至 12/12，未指定上限时保持 8/12。修订尚未上卡，现有实卡结果不变，FP32 与 FP16 的公开输出写回超差仍待定位。"
       ]
+    },
+    {
+      "id": "M01",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。三项 FP32 均在公开输出的动态任务入口调用 torch._C._nn.linear 时重现。v19 与 v25 的 refresh_graph_metadata 第 300 至 360 行相同。第 319 行只识别 aten.linear.default，第 342 行通用分支触发符号张量 numel()。失败节点未进入设备代码生成。"
+      ],
+      "refs": [
+        {
+          "label": "原 10 项 build5 与 v25 实卡核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/README.md"
+        },
+        {
+          "label": "编译器、F06、运行器及数值归因",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/findings.md"
+        },
+        {
+          "label": "本轮实际版本和诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/audit.json"
+        },
+        {
+          "label": "build5 m004-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m004-float32-h0-1797691147048734246/raw/execution.json"
+        },
+        {
+          "label": "build5 m004-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m004-float32-h0-1797691147048734246/raw/stdout.txt"
+        },
+        {
+          "label": "build5 m010-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float32-h0-1797689582975071386/raw/execution.json"
+        },
+        {
+          "label": "build5 m010-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float32-h0-1797689582975071386/raw/stdout.txt"
+        },
+        {
+          "label": "build5 m030-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m030-float32-h0-1797692148496505586/raw/execution.json"
+        },
+        {
+          "label": "build5 m030-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m030-float32-h0-1797692148496505586/raw/stdout.txt"
+        },
+        {
+          "label": "v19 和 v25 逐函数及错误行对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/source.json"
+        }
+      ],
+      "status": "v25 的 3 项 FP32 动态 Linear 仍失败，保留其他路径的既有验收"
+    },
+    {
+      "id": "M208",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。Nomic v2 MoE 的 FP32 在任务绑定后失败，FP16 前 128/320 批进入图内发射随后中断。两版 _p800_candidate_capture.py 一致，执行闭包第 91 行访问未绑定的 f06_candidate_lowering。上下文首次丢失位置待查。"
+      ],
+      "refs": [
+        {
+          "label": "原 10 项 build5 与 v25 实卡核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/README.md"
+        },
+        {
+          "label": "编译器、F06、运行器及数值归因",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/findings.md"
+        },
+        {
+          "label": "本轮实际版本和诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/audit.json"
+        },
+        {
+          "label": "build5 m034-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float32-h0-1797693658436548810/raw/execution.json"
+        },
+        {
+          "label": "build5 m034-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float32-h0-1797693658436548810/raw/stdout.txt"
+        },
+        {
+          "label": "build5 m034-float16 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float16-h0-1797693988756939831/raw/execution.json"
+        },
+        {
+          "label": "build5 m034-float16 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float16-h0-1797693988756939831/raw/stdout.txt"
+        },
+        {
+          "label": "v19 和 v25 逐函数及错误行对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/source.json"
+        },
+        {
+          "label": "FP16 中断前逐批记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float16-h0-1797693988756939831/raw/f06-batches.json"
+        }
+      ],
+      "status": "v25 两种精度均重现执行上下文缺失，整模没有得分"
+    },
+    {
+      "id": "M195",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。Qwen3 的原 RMSNorm 返回别名报错本轮未再出现。保护函数仅识别 rms_layer_norm 签名，FP32 两条候选及 FP16 一条候选均因 fused_rope_forward 的 q_emb、k_emb 双写返回别名遭 AOT 功能化拒绝，两项均无设备二进制。作为同类适配覆盖缺口登记。"
+      ],
+      "refs": [
+        {
+          "label": "原 10 项 build5 与 v25 实卡核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/README.md"
+        },
+        {
+          "label": "编译器、F06、运行器及数值归因",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/findings.md"
+        },
+        {
+          "label": "本轮实际版本和诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/audit.json"
+        },
+        {
+          "label": "build5 m008-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m008-float32-h0-1797696017921883040/raw/execution.json"
+        },
+        {
+          "label": "build5 m008-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m008-float32-h0-1797696017921883040/raw/stdout.txt"
+        },
+        {
+          "label": "build5 m008-float16 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m008-float16-h0-1797696071547918522/raw/execution.json"
+        },
+        {
+          "label": "build5 m008-float16 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m008-float16-h0-1797696071547918522/raw/stdout.txt"
+        },
+        {
+          "label": "v19 和 v25 逐函数及错误行对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/source.json"
+        },
+        {
+          "label": "v25 的 RMSNorm 签名保护",
+          "path": "python/triton/experimental/graph_fusion/_operator_precision.py"
+        }
+      ],
+      "status": "v25 的原 RMSNorm 报错未再现，Qwen3 两种精度仍受 fused_rope_forward 写入返回别名阻断"
+    },
+    {
+      "id": "M160",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。EmbeddingGemma-300M 的普通路径 output[1] 有 7680 个非有限值不一致。v25 启用 inductor_fp16_residual 后非有限值不一致消失，output[0] 仍有 9319 个有限值超差。参照采用候选图相同实际操作数提升到 FP32 的设备 eager。这是子图输出校验，未取得写回前实际值和首差算子。无完整任务得分，该模型 A100 为空。"
+      ],
+      "refs": [
+        {
+          "label": "原 10 项 build5 与 v25 实卡核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/README.md"
+        },
+        {
+          "label": "编译器、F06、运行器及数值归因",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/findings.md"
+        },
+        {
+          "label": "本轮实际版本和诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/audit.json"
+        },
+        {
+          "label": "build5 m004-float16 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m004-float16-h0-1797691191362905578/raw/execution.json"
+        },
+        {
+          "label": "build5 m004-float16 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m004-float16-h0-1797691191362905578/raw/stdout.txt"
+        },
+        {
+          "label": "本次残差候选入口",
+          "path": "work/2026-12-19/pr32-f06-749/unified/retest-build5-v25/segmented_execution.py"
+        },
+        {
+          "label": "v19 和 v25 逐函数及错误行对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/source.json"
+        }
+      ],
+      "status": "v25 的 P800 残差候选消除非有限值，子图仍超差。AraGemma 既有结论单列"
+    },
+    {
+      "id": "M200",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。CLIP FP32 recall_at_10 0.9256 对 A100 0.9252，相对差 0.0432339%。图像 32/32，文本 54/157，另 103 批没有发射。assess.py 第 183 行传 32，但 tensor_entry.py 第 75 至 78 行提前返回，未进入第 93 行配置，日志第 77 至 79 行实际仍限制为 8。任务入口 4 个输出 1545059 个元素超差，数值原因另待查。"
+      ],
+      "refs": [
+        {
+          "label": "原 10 项 build5 与 v25 实卡核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/README.md"
+        },
+        {
+          "label": "编译器、F06、运行器及数值归因",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/findings.md"
+        },
+        {
+          "label": "本轮实际版本和诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/audit.json"
+        },
+        {
+          "label": "build5 m003-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m003-float32-h0-1797694645996228851/raw/execution.json"
+        },
+        {
+          "label": "图像和文本逐批发射",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m003-float32-h0-1797694645996228851/raw/f06-batches.json"
+        },
+        {
+          "label": "任务入口 8 个输出",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m003-float32-h0-1797694645996228851/raw/bound-public.json"
+        },
+        {
+          "label": "CLIP 配置作用域",
+          "path": "work/2026-12-19/pr32-f06-749/unified/retest-build5-v25/tensor_entry.py"
+        }
+      ]
+    },
+    {
+      "id": "M204",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。原 4 项均未复现对应 KLRM 异常。旧故障镜像均未命中，3 个修复镜像命中。另一个未找到相同形状。缓存不能证明具体发射。"
+      ],
+      "refs": [
+        {
+          "label": "原 10 项 build5 与 v25 实卡核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/README.md"
+        },
+        {
+          "label": "编译器、F06、运行器及数值归因",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/findings.md"
+        },
+        {
+          "label": "本轮实际版本和诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/audit.json"
+        },
+        {
+          "label": "build5 m003-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m003-float32-h0-1797694645996228851/raw/execution.json"
+        },
+        {
+          "label": "build5 m004-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m004-float32-h0-1797691147048734246/raw/execution.json"
+        },
+        {
+          "label": "build5 m004-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m004-float32-h0-1797691147048734246/raw/stdout.txt"
+        },
+        {
+          "label": "build5 m034-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float32-h0-1797693658436548810/raw/execution.json"
+        },
+        {
+          "label": "build5 m034-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float32-h0-1797693658436548810/raw/stdout.txt"
+        },
+        {
+          "label": "build5 m034-float16 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float16-h0-1797693988756939831/raw/execution.json"
+        },
+        {
+          "label": "build5 m034-float16 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float16-h0-1797693988756939831/raw/stdout.txt"
+        },
+        {
+          "label": "10 个独占窗口与机器码指纹",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/driver.csv"
+        }
+      ]
+    },
+    {
+      "id": "M205",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。原 3 项均未复现对应 KLRM 异常。旧故障镜像均未命中，2 个修复镜像命中。另一个未找到相同形状。缓存不能证明具体发射。"
+      ],
+      "refs": [
+        {
+          "label": "原 10 项 build5 与 v25 实卡核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/README.md"
+        },
+        {
+          "label": "编译器、F06、运行器及数值归因",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/findings.md"
+        },
+        {
+          "label": "本轮实际版本和诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/audit.json"
+        },
+        {
+          "label": "build5 m010-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float32-h0-1797689582975071386/raw/execution.json"
+        },
+        {
+          "label": "build5 m010-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float32-h0-1797689582975071386/raw/stdout.txt"
+        },
+        {
+          "label": "build5 m010-float16 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float16-h0-1797689767874588625/raw/execution.json"
+        },
+        {
+          "label": "build5 m030-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m030-float32-h0-1797692148496505586/raw/execution.json"
+        },
+        {
+          "label": "build5 m030-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m030-float32-h0-1797692148496505586/raw/stdout.txt"
+        },
+        {
+          "label": "10 个独占窗口与机器码指纹",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/driver.csv"
+        }
+      ]
+    },
+    {
+      "id": "M209",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。EmbeddingGemma-2 FP16 选中 inductor_p800_fp16_lm，NanoMSMARCORetrieval 5093 个样本，320/320 批图内发射，ndcg_at_10 为 0.51112，与 A100 一致。旧漏写镜像消失。两个固定入口各 49152 项写回无超差。三个末端归一化镜像与已解码的最近舍入代码相同，写回前归一化误差区间上界 0.00048828125。FP32 仍受 M01 阻断。"
+      ],
+      "refs": [
+        {
+          "label": "原 10 项 build5 与 v25 实卡核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/README.md"
+        },
+        {
+          "label": "编译器、F06、运行器及数值归因",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/findings.md"
+        },
+        {
+          "label": "本轮实际版本和诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/audit.json"
+        },
+        {
+          "label": "build5 m010-float16 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float16-h0-1797689767874588625/raw/execution.json"
+        },
+        {
+          "label": "实测任务分数",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float16-h0-1797689767874588625/raw/eval.json"
+        },
+        {
+          "label": "本次机器码清单",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float16-h0-1797689767874588625/raw/binary-manifest.json"
+        },
+        {
+          "label": "逐批证据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float16-h0-1797689767874588625/raw/f06-batches.json"
+        }
+      ],
+      "status": "build5 和 v25 的 m010 FP16 完整验收通过，320/320 批，得分与 A100 一致"
+    },
+    {
+      "id": "M210",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。四机部署清单均为 build5，原失败 10 项实际运行在 0 号机 0 和 3 号卡。原 4 个 FP32 任务的 72 条 PassManager 相关消息和 24 次分配异常本轮均未复现。编译策略和运行器也有变化。因果证据仍以原 16 份 IR 并发重放为准，未单独量化串行化的编译耗时。"
+      ],
+      "refs": [
+        {
+          "label": "原 10 项 build5 与 v25 实卡核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/README.md"
+        },
+        {
+          "label": "编译器、F06、运行器及数值归因",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/findings.md"
+        },
+        {
+          "label": "本轮实际版本和诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/audit.json"
+        },
+        {
+          "label": "build5 m003-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m003-float32-h0-1797694645996228851/raw/execution.json"
+        },
+        {
+          "label": "build5 m010-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float32-h0-1797689582975071386/raw/execution.json"
+        },
+        {
+          "label": "build5 m010-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float32-h0-1797689582975071386/raw/stdout.txt"
+        },
+        {
+          "label": "build5 m030-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m030-float32-h0-1797692148496505586/raw/execution.json"
+        },
+        {
+          "label": "build5 m030-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m030-float32-h0-1797692148496505586/raw/stdout.txt"
+        },
+        {
+          "label": "build5 m034-float32 执行记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float32-h0-1797693658436548810/raw/execution.json"
+        },
+        {
+          "label": "build5 m034-float32 报错行",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float32-h0-1797693658436548810/raw/stdout.txt"
+        },
+        {
+          "label": "10 个独占窗口与机器码指纹",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/driver.csv"
+        },
+        {
+          "label": "四机运行包核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/inputs-verified.json"
+        }
+      ],
+      "status": "离线并发 64/64 通过。build5 实卡原 4 项未再出现分配异常，原 10 项均已复核"
+    },
+    {
+      "id": "M01",
+      "notes": [
+        "2026-12-20 build5 与 F06 v26 的 15 项复验准备。本地统一分支 a3ce7ed351ad 保持原 build5 编译器和库，仅修订 F06 与运行器。m004、m010、m014、m026、m030 的 FP32 在 v25 同一处失败。Dynamo 给出函数式 Linear，旧形状推导只识别 ATen 形式，符号维度进入元素计数。现对两种形式复用收缩维度及输出元数据检查。8 个模拟平台的 CPU 符号用例及非法维度拒绝通过。本条仅登记历史定位和主机回归，v26 整模需另验实卡。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/followup15.patch",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cpu_regression.py"
+      ],
+      "refs": [
+        {
+          "label": "本次 15 项范围及回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/README.md"
+        },
+        {
+          "label": "v25 原始回执定位",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/original.csv"
+        },
+        {
+          "label": "v26 只读构建清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/receipt.json"
+        },
+        {
+          "label": "v26 CPU 回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/cpu.json"
+        },
+        {
+          "label": "v26 独立复验清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/standalone/pinned.json"
+        },
+        {
+          "label": "函数式与 ATen 入口对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/symbol-control.json"
+        }
+      ]
+    },
+    {
+      "id": "M208",
+      "notes": [
+        "2026-12-20 build5 与 F06 v26 的 15 项复验准备。本地统一分支 a3ce7ed351ad 保持原 build5 编译器和库，仅修订 F06 与运行器。m034 的两种精度均在上限 8 触发后进入旧候选帧，此时上下文已退出。Nomic MoE 使用独立候选，任务前清理该模型进程的 Dynamo 代码缓存，重编译上限在任务期间生效。含断图和 53 种特化的合成 CPU 模型 320/320 次进入任务后端。本条仅登记历史定位和主机回归，v26 整模需另验实卡。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/followup15.patch",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cpu_regression.py"
+      ],
+      "refs": [
+        {
+          "label": "本次 15 项范围及回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/README.md"
+        },
+        {
+          "label": "v25 原始回执定位",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/original.csv"
+        },
+        {
+          "label": "v26 只读构建清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/receipt.json"
+        },
+        {
+          "label": "v26 CPU 回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/cpu.json"
+        },
+        {
+          "label": "v26 独立复验清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/standalone/pinned.json"
+        },
+        {
+          "label": "旧候选缓存的独立对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/cache-control.json"
+        },
+        {
+          "label": "含断图的完整次数主机回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/stress.json"
+        }
+      ]
+    },
+    {
+      "id": "M160",
+      "notes": [
+        "2026-12-20 build5 与 F06 v26 的 15 项复验准备。本地统一分支 a3ce7ed351ad 保持原 build5 编译器和库，仅修订 F06 与运行器。m004 FP16 在 v25 的残差路径消除了两项子图输出的非有限差异，首项仍有 9,319 个超差。候选改为按相同操作数检验子图输出，并尝试更宽的内部运算。合成算术有限值检查通过。保留真实参数精度，实际使用的 FP32 内部路径须单列。m004 缺同批 A100 基准。本条仅登记历史定位和主机回归，v26 整模需另验实卡。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/followup15.patch",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cpu_regression.py"
+      ],
+      "refs": [
+        {
+          "label": "本次 15 项范围及回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/README.md"
+        },
+        {
+          "label": "v25 原始回执定位",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/original.csv"
+        },
+        {
+          "label": "v26 只读构建清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/receipt.json"
+        },
+        {
+          "label": "v26 CPU 回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/cpu.json"
+        },
+        {
+          "label": "v26 独立复验清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/standalone/pinned.json"
+        },
+        {
+          "label": "m004 的两条子图拒绝原因",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m004-float16-h0-1797691191362905578/raw/execution.json"
+        }
+      ]
+    },
+    {
+      "id": "M200",
+      "notes": [
+        "2026-12-20 build5 与 F06 v26 的 15 项复验准备。本地统一分支 a3ce7ed351ad 保持原 build5 编译器和库，仅修订 F06 与运行器。m002 FP32、m003 双精度、m014 和 m026 FP16、m029 FP32 覆盖不足，均记录了重编译到达上限。CLIP 的静态入口此前提前返回。现在从构造到延迟调用都按各自原始批次数加一次公开探针设置上限，结束后恢复。用原版 x-benchmark 方法配合合成模型，文本 157/157 和图像 32/32 次均走 CPU 记录后端。本条仅登记历史定位和主机回归，v26 整模需另验实卡。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/followup15.patch",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cpu_regression.py"
+      ],
+      "refs": [
+        {
+          "label": "本次 15 项范围及回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/README.md"
+        },
+        {
+          "label": "v25 原始回执定位",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/original.csv"
+        },
+        {
+          "label": "v26 只读构建清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/receipt.json"
+        },
+        {
+          "label": "v26 CPU 回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/cpu.json"
+        },
+        {
+          "label": "v26 独立复验清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/standalone/pinned.json"
+        },
+        {
+          "label": "原始上限及触发位置",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/limits.csv"
+        },
+        {
+          "label": "实际入口方法的 CPU 记录",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/stress.json"
+        }
+      ]
+    },
+    {
+      "id": "M06",
+      "notes": [
+        "2026-12-20 build5 与 F06 v26 的 15 项复验准备。本地统一分支 a3ce7ed351ad 保持原 build5 编译器和库，仅修订 F06 与运行器。m003 两种精度、m014 和 m030 FP16 的 v25 任务得分相对差全部低于 5%，但这 4 项的 15 条旧候选记录均有公开输出超差。m030 初始入口 3,960 个，绑定后 3,959 个。新增相同操作数的子图核对与原生候选对独立 FP32 的分项记录。已存储的值不能单独确定首次偏差或舍入前状态。本条仅登记历史定位和主机回归，v26 整模需另验实卡。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/followup15.patch",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cpu_regression.py"
+      ],
+      "refs": [
+        {
+          "label": "本次 15 项范围及回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/README.md"
+        },
+        {
+          "label": "v25 原始回执定位",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/original.csv"
+        },
+        {
+          "label": "v26 只读构建清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/receipt.json"
+        },
+        {
+          "label": "v26 CPU 回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/cpu.json"
+        },
+        {
+          "label": "v26 独立复验清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/standalone/pinned.json"
+        },
+        {
+          "label": "15 条旧候选记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/old-routes.csv"
+        },
+        {
+          "label": "两入口与全部候选逐输出核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/fixed-outputs.csv"
+        }
+      ]
+    },
+    {
+      "id": "M01",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 失败机制复核，build5 39add7eea 与 F06 v25 f9127cfe12c9，FlagGems 关闭。原 10 项有 3 项，全量另有 Nomic v1 和 v1.5 的合并 QKV 投影，共 5 项 FP32。五个日志均定位到 _model_inductor.py 第 342 行。v25 原包和同版 Torch 2.9.0 的 CPU FakeTensor 对照仅模拟 P800 平台判断。固定形状两种 Linear 均通过。符号长度时 torch._C._nn.linear 未进入保护，复现 numel 异常，aten.linear.default 调用一次 _linear_fake 并保留符号长度。两种入口需要共用受限形状推导。"
+      ],
+      "refs": [
+        {
+          "label": "执行失败原因及对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/causes.md"
+        },
+        {
+          "label": "全量与原 10 项的独立计数和回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/failure-evidence.json"
+        },
+        {
+          "label": "M01 symbol-control.json",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/symbol-control.json"
+        },
+        {
+          "label": "m014-float32 实卡 FX 栈",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m014-float32-h0-1797691597294708356/raw/stdout.txt"
+        },
+        {
+          "label": "m026-float32 实卡 FX 栈",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m026-float32-h0-1797693495725694419/raw/stdout.txt"
+        }
+      ]
+    },
+    {
+      "id": "M195",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 失败机制复核，build5 39add7eea 与 F06 v25 f9127cfe12c9，FlagGems 关闭。Qwen3 两精度在返回别名检查处终止，设备二进制均为 0。实机 torch_xmlir/nn/rope.py 第 38 至 60 行自建 q_emb 和 k_emb，忽略写入算子的两个别名返回值。CPU 合成算子同签名对照中，两精度均复现 AOT 拒绝，保持双写并去掉算子的别名返回、由外层返回原缓冲区后均与 eager 一致。尚未核验该接入方式在设备上的数值。"
+      ],
+      "refs": [
+        {
+          "label": "执行失败原因及对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/causes.md"
+        },
+        {
+          "label": "全量与原 10 项的独立计数和回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/failure-evidence.json"
+        },
+        {
+          "label": "M195 schema-control.json",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/schema-control.json"
+        }
+      ]
+    },
+    {
+      "id": "M208",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 失败机制复核，build5 39add7eea 与 F06 v25 f9127cfe12c9，FlagGems 关闭。两份实卡日志在退出静态选优后，均出现 modeling_hf_nomic_bert.py 第 1665 行外层达到重编译上限 8 的警告，内层第 1248 行或第 1172 行随后进入旧静态候选闭包。静态路径结束已正常恢复路由，复用闭包时第 91 行读取未绑定 ContextVar。用原 v25 和同版 Torch 的真实嵌套 compile_forward 在 CPU 重现，外层转入 RUN_ONLY 后第 9 次报同一错误。清缓存后异常消失，但 10 次仅 8 次走任务后端。保留旧图并提高上限到 16 时 10 次均执行。该对照支持缓存跨阶段复用，实机未记录缓存对象地址，仍须逐批核实发射。"
+      ],
+      "refs": [
+        {
+          "label": "执行失败原因及对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/causes.md"
+        },
+        {
+          "label": "全量与原 10 项的独立计数和回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/failure-evidence.json"
+        },
+        {
+          "label": "M208 cache-control.json",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/cache-control.json"
+        }
+      ]
+    },
+    {
+      "id": "M160",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 失败机制复核，build5 39add7eea 与 F06 v25 f9127cfe12c9，FlagGems 关闭。EmbeddingGemma-300M 的实卡残差候选在逐词隐藏状态 [10,40,768] 报告 9319 项超差，句向量为下一返回值。入口及两种末端的 build5 重编二进制与缓存逐字节一致。入口融合缩放与 RMSNorm，投影前保留 FP16 舍入。核对同修订 16 份文件及原 10 条文本后，CPU 上用原 v25 的 48 处残差累加变换进行逐节点对照。第一层 Q 投影首次越界 33 项，同操作数 FP32 与 CPU FP64 复算均为局部 0 项、上游 33 项。仅 RMSNorm 舍入的 CPU 前缀为 10 项。CPU 末端写回前超差 8060，写回后 8082，新增 210、掩盖 188，回写逐位一致。P800 未取得同一候选的中间值，不能直接照搬 CPU 首差或超差计数。"
+      ],
+      "refs": [
+        {
+          "label": "执行失败原因及对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/causes.md"
+        },
+        {
+          "label": "全量与原 10 项的独立计数和回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/failure-evidence.json"
+        },
+        {
+          "label": "M160 gemma-control.json",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/gemma-control.json"
+        },
+        {
+          "label": "M160 gemma-ir/machine.json",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/gemma-ir/machine.json"
+        },
+        {
+          "label": "M160 gemma-ir/entry0x1.llvm.ll",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/gemma-ir/entry0x1.llvm.ll"
+        },
+        {
+          "label": "M160 gemma-ir/entry0x1.isa",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/gemma-ir/entry0x1.isa"
+        },
+        {
+          "label": "M160 gemma-ir/residual0x1.llvm.ll",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/gemma-ir/residual0x1.llvm.ll"
+        },
+        {
+          "label": "M160 gemma-ir/residual0x1.isa",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/gemma-ir/residual0x1.isa"
+        }
+      ]
+    },
+    {
+      "id": "M160",
+      "notes": [
+        "2026-12-20 m004 FP16 的 v26 原输入 CPU 对照。在统一分支 a3ce7ed351ad 的新候选中，将 FP16 操作数提升到 FP32 运算，最后写回 FP16。核对 16 份模型文件及 10 条输入。两版 CPU 的原始 3,089 节点 FX 图完全匹配。在相同子图操作数下，逐词隐藏状态对 FP32 的写回前、后超差数从残差候选的 8,060、8,082 降至 0、0。按适配器的逆序索引还原 10 条句向量，回写与实际公开输出逐位一致。独立 CPU FP32 模型对照在写回前后均为 0/7,680 超差。属于混合计算的主机验证。尚未确认 P800 选路、数值或得分。 采用 gemma-aligned.json，首份跨行比较遗漏逆排序，已保留原件并作废该项。"
+      ],
+      "refs": [
+        {
+          "label": "CPU 原输入、排序与输出回写对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/m004.md"
+        },
+        {
+          "label": "v26 逐词、句向量及独立参考",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/gemma-aligned.json"
+        },
+        {
+          "label": "实际 FX 对照程序",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/promotion-ba47d95ec4dc.py"
+        }
+      ]
+    },
+    {
+      "id": "M06",
+      "notes": [
+        "2026-12-20 build5 的追加分项对照。CPU 上仅舍入模型权重并保持 FP32 运算，m014 的 7,680 个元素与 m030 的 49,152 个元素均未超差。CLIP 的 8 个公开输出在舍入权重后共 191,977 个超差，继续舍入最终输出后共 192,206 个超差。三款模型仅对最终 FP32 结果舍入时均为 0 个超差。CLIP 的文本编号、掩码及像素输入与原处理器逐位一致。该实验只验证上述 CPU 路径，实卡首差仍需单独确认。"
+      ],
+      "refs": [
+        {
+          "label": "三款原模型与舍入路径的对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/weights.md"
+        },
+        {
+          "label": "三款原模型逐输出误差",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/weights.csv"
+        },
+        {
+          "label": "CLIP 预处理选择复核",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/clip-processor.json"
+        },
+        {
+          "label": "m003 只改变权重精度",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/weight-only-3.json"
+        },
+        {
+          "label": "m014 只改变权重精度",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/weight-only-14.json"
+        },
+        {
+          "label": "m030 只改变权重精度",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup15/trial1/weight-only-30.json"
+        }
+      ]
+    },
+    {
+      "id": "M200",
+      "notes": [
+        "2026-12-20 build5 的追加分项对照。原 15 项之外的全量队列又发现 m007、m009 与 m011 的 FP32 任务分别有 13/320、8/320、57/2460 批图内发射，均有编译上限 8 的记录。三份得分相对差均小于 5%，覆盖仍不足。m008 两种精度的返回别名问题另见 M195。这 5 项未计入原 15 项 v26 复验。"
+      ],
+      "refs": [
+        {
+          "label": "原 15 项以外的早期补充",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/additional-v25.csv"
+        },
+        {
+          "label": "m009 双精度新租约及原生自检",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/followup15/m009-recovery.json"
+        }
+      ]
+    },
+    {
+      "id": "M57",
+      "notes": [
+        "2026-12-20 build5 与 F06 v26 复验扩展至 20 项。本地统一分支 d2985ea92e9a 的独立运行器继续使用 build5。m003 的 CLIP FP16 原权重经过 FP16 舍入后再提升，在相同 CPU 输入和 FP32 计算下有 191,977 个元素超差，单独舍入末端为 0 个。单独舍入嵌入参数有 31,269 个超差，单独舍入归一化参数有 180,898 个超差。从固定快照另载入模型，218 个线性层权重无损存成 FP16，两端投影使用 FP16，主干保留 FP32。8 个公开输出共 10,422,272 个元素，CPU 写回前后均为 0 超差且逐位回写一致。混合候选与原精度路径分别验收。本次记录定位及主机验证，P800 复测单独结算。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/clip_precision.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/runtime20.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/overlay.py"
+      ],
+      "refs": [
+        {
+          "label": "20 项复核范围与版本",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/README.md"
+        },
+        {
+          "label": "20 份 v25 归档与主机计划核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/integrity.json"
+        },
+        {
+          "label": "统一分支运行文件",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/release/runner.json"
+        },
+        {
+          "label": "7 项独立复验清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/release/standalone/pinned.json"
+        },
+        {
+          "label": "首次四机空闲及协调器核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/first-monitor.json"
+        },
+        {
+          "label": "原模型逐输出与舍入对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/clip.csv"
+        },
+        {
+          "label": "同修订两次独立载入与写回",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/clip-mixed-cpu.json"
+        },
+        {
+          "label": "权重分组与双塔回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/clip-ablation-cpu.json"
+        },
+        {
+          "label": "原 CLIP FP16 任务绑定输出",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m003-float16-h0-1797695100640375600/raw/bound-public.json"
+        }
+      ]
+    },
+    {
+      "id": "M06",
+      "notes": [
+        "2026-12-20 build5 与 F06 v26 复验扩展至 20 项。本地统一分支 d2985ea92e9a 的独立运行器继续使用 build5。m003 的 v25 FP16 得分 0.9250 对 A100 的 0.9252，绑定公开输出仍有 3,288,216 个元素超差，文本仅 54/157 批有图内发射。新增 FP32 原生算子策略和 FP16 混合对照，记录两入口写回前后以及末次舍入独有的误差。当前 CPU 证据不能确定实卡首差。本次记录定位及主机验证，P800 复测单独结算。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/runtime20.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/overlay.py"
+      ],
+      "refs": [
+        {
+          "label": "20 项复核范围与版本",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/README.md"
+        },
+        {
+          "label": "20 份 v25 归档与主机计划核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/integrity.json"
+        },
+        {
+          "label": "统一分支运行文件",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/release/runner.json"
+        },
+        {
+          "label": "7 项独立复验清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/release/standalone/pinned.json"
+        },
+        {
+          "label": "首次四机空闲及协调器核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/first-monitor.json"
+        },
+        {
+          "label": "原模型逐输出与舍入对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/clip.csv"
+        },
+        {
+          "label": "同修订两次独立载入与写回",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/clip-mixed-cpu.json"
+        },
+        {
+          "label": "权重分组与双塔回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/clip-ablation-cpu.json"
+        },
+        {
+          "label": "原 CLIP FP16 任务绑定输出",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m003-float16-h0-1797695100640375600/raw/bound-public.json"
+        }
+      ]
+    },
+    {
+      "id": "M195",
+      "notes": [
+        "2026-12-20 build5 与 F06 v26 复验扩展至 20 项。本地统一分支 d2985ea92e9a 的独立运行器继续使用 build5。m008 的 FP32 和 FP16 均在 XMLIR 的 fused_rope_forward 返回双别名处中断。只识别二者均为私有写入缓冲区的原始 schema，将两个写入声明为无返回的变更，支持索引读取原缓冲区。相同 PyTorch 2.9 厂商 CPU 算子在 AOT 前后 6 项相等，4 条不安全路径拒绝。实卡须在公开入口和绑定入口都确认改写及完整任务发射。本次记录定位及主机验证，P800 复测单独结算。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/rope_alias.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/check_rope20.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/runtime20.py"
+      ],
+      "refs": [
+        {
+          "label": "20 项复核范围与版本",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/README.md"
+        },
+        {
+          "label": "20 份 v25 归档与主机计划核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/integrity.json"
+        },
+        {
+          "label": "统一分支运行文件",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/release/runner.json"
+        },
+        {
+          "label": "7 项独立复验清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/release/standalone/pinned.json"
+        },
+        {
+          "label": "首次四机空闲及协调器核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/first-monitor.json"
+        },
+        {
+          "label": "追加五项 v25 原始行号",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/additional.csv"
+        },
+        {
+          "label": "厂商 CPU 算子与 AOT 回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/rope-cpu.json"
+        },
+        {
+          "label": "原版 Qwen3 FP32",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m008-float32-h0-1797696017921883040/raw/execution.json"
+        },
+        {
+          "label": "原版 Qwen3 FP16",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m008-float16-h0-1797696071547918522/raw/execution.json"
+        }
+      ]
+    },
+    {
+      "id": "M200",
+      "notes": [
+        "2026-12-20 build5 与 F06 v26 复验扩展至 20 项。本地统一分支 d2985ea92e9a 的独立运行器继续使用 build5。m007、m009、m011 的 FP32 任务分别只有 13/320、8/320、57/2460 批有图内发射，都命中上限 8。补测入口按完整任务批次数加公开探针设上限，独立模型进程结束候选阶段后清理旧帧。相同 PyTorch 2.9 的合成断图控制为 8/20，四个调整后的入口分别为 320/320、320/320、320/320、2460/2460。以上是 CPU 进入编译图的次数。每批实卡发射仍须另核。本次记录定位及主机验证，P800 复测单独结算。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/runtime20.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/overlay.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/verified20/check_budget20.py"
+      ],
+      "refs": [
+        {
+          "label": "20 项复核范围与版本",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/README.md"
+        },
+        {
+          "label": "20 份 v25 归档与主机计划核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/integrity.json"
+        },
+        {
+          "label": "统一分支运行文件",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/release/runner.json"
+        },
+        {
+          "label": "7 项独立复验清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/release/standalone/pinned.json"
+        },
+        {
+          "label": "首次四机空闲及协调器核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/first-monitor.json"
+        },
+        {
+          "label": "追加五项 v25 原始行号",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup20/additional.csv"
+        },
+        {
+          "label": "合成入口与上限控制",
+          "path": "work/2026-12-19/pr32-f06-749/unified/followup20/budget-cpu.json"
+        }
+      ]
+    },
+    {
+      "id": "M06",
+      "notes": [
+        "2026-12-20 整模搜索与 x-bench 单向得分核查。同批同模型任务分数达到 A100 的 95% 即达标，单列发射与逐元素误差。v25 的 76 份实卡回执中 FP32 有分数的 28 项和 FP16 有分数的 32 项都达标，16 项执行失败不计分。60 项中 41 项全批发射。CLIP FP16 为 0.9250，A100 为 0.9252，得分达标。其余本地诊断保留。本地统一分支 f41fef3b8e01 的运行器通过 53 项隔离回归，新增实卡结果单独验收。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/search/model_policy.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/search/build_search.py"
+      ],
+      "refs": [
+        {
+          "label": "任务得分、执行覆盖和验证边界",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/README.md"
+        },
+        {
+          "label": "独立运行器文件",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/release/runner.json"
+        },
+        {
+          "label": "四机清单和版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/release/standalone/pinned.json"
+        },
+        {
+          "label": "按同批 A100 复算的实卡快照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/xbench-floor-01/v25.csv"
+        },
+        {
+          "label": "历史候选计时与数值",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/selection-audit.csv"
+        }
+      ]
+    },
+    {
+      "id": "M57",
+      "notes": [
+        "2026-12-20 整模搜索与 x-bench 单向得分核查。CLIP 的权重舍入能影响逐元素诊断，按 x-bench 得分无须指定模型特有的舍入规则。通过无损往返及模块结构生成候选，独立保留源精度。原权重 CPU 对照中的两种分配均为写回前 0 超差，218 层全用 FP16 算术则有 433,735 个超差。混合精度另列。本地统一分支 f41fef3b8e01 的运行器通过 53 项隔离回归，新增实卡结果单独验收。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/search/source_plans.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/search/precision_gate.py"
+      ],
+      "refs": [
+        {
+          "label": "任务得分、执行覆盖和验证边界",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/README.md"
+        },
+        {
+          "label": "独立运行器文件",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/release/runner.json"
+        },
+        {
+          "label": "四机清单和版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/release/standalone/pinned.json"
+        },
+        {
+          "label": "原模型输入与结构候选对照",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/clip-structural.json"
+        }
+      ]
+    },
+    {
+      "id": "M64",
+      "notes": [
+        "2026-12-20 整模搜索与 x-bench 单向得分核查。候选按内部计算区域和存储模式生成。实际评分入口四轮交替计时，再按顺序核验完整任务。得分未达标时保留证据并试下一名。复用要求模型、输入、设备、编译及候选版本匹配，核实完整得分、发射、自检和释放回执。本地统一分支 f41fef3b8e01 的运行器通过 53 项隔离回归，新增实卡结果单独验收。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/search/model_policy.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/search/model_search.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/search/source_plans.py"
+      ],
+      "refs": [
+        {
+          "label": "任务得分、执行覆盖和验证边界",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/README.md"
+        },
+        {
+          "label": "独立运行器文件",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/release/runner.json"
+        },
+        {
+          "label": "四机清单和版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/release/standalone/pinned.json"
+        },
+        {
+          "label": "隔离进程的搜索与缓存回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/xbench-02.json"
+        }
+      ]
+    },
+    {
+      "id": "M200",
+      "notes": [
+        "2026-12-20 整模搜索与 x-bench 单向得分核查。CLIP 两种精度虽然 x-bench 达标，但两者的文本塔均只覆盖 54/157 批，图像塔 32/32。按入口计时和记录发射，任务批次数与候选校准次数共同决定编译上限。补测队列与原队列分别记录。本地统一分支 f41fef3b8e01 的运行器通过 53 项隔离回归，新增实卡结果单独验收。"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/search/model_search.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/search/build_search.py"
+      ],
+      "refs": [
+        {
+          "label": "任务得分、执行覆盖和验证边界",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/README.md"
+        },
+        {
+          "label": "独立运行器文件",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/release/runner.json"
+        },
+        {
+          "label": "四机清单和版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/release/standalone/pinned.json"
+        },
+        {
+          "label": "文本及图像实际发射",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m003-float16-h0-1797695100640375600/raw/f06-batches.json"
+        },
+        {
+          "label": "七项补测首轮四机状态",
+          "path": "work/2026-12-19/pr32-f06-749/unified/searcher/observed/first-search.json"
+        }
+      ]
+    },
+    {
+      "id": "M01",
+      "notes": [
+        "2026-12-20 四机队列及 35 项运行异常复核。m004、m010、m014、m026、m030 的 FP32 在图信息刷新阶段以符号尺寸调用 Linear 的 numel。v26 控制中 m004 全部 320 批有图内发射，缺少 A100 基准。m010 已越过该处，最后进度为 41/41 批，完整任务在 21600 秒时限退出，369 条自动调优统计提示需另测编译成本。新入口可限制 GEMM 调优范围，暂不归因于设备超时。 本地统一分支 e66b4581d2c1 的队列已登记。新增候选须以 P800 复测回执验收。"
+      ],
+      "refs": [
+        {
+          "label": "35 项归因和对应模型",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/README.md"
+        },
+        {
+          "label": "逐任务证据与行号",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/diagnosis.csv"
+        },
+        {
+          "label": "四机复测输入摘要",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/replay-verification.json"
+        },
+        {
+          "label": "调度保护与并发测试",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/queue-tests.json"
+        },
+        {
+          "label": "本地统一分支队列版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/source.json"
+        },
+        {
+          "label": "隔离进程注意力和调优设置",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/cpu-compat-01.json"
+        },
+        {
+          "label": "m004-float32 控制任务退出回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup15/runs/m004-float32-h0-1797701664051690735/completion.json"
+        },
+        {
+          "label": "m010-float32 控制任务退出回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup15/runs/m010-float32-h0-1797714114302473363/completion.json"
+        },
+        {
+          "label": "m004-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m004-float32-h0-1797691147048734246/verified.json"
+        },
+        {
+          "label": "m010-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m010-float32-h0-1797689582975071386/verified.json"
+        },
+        {
+          "label": "m014-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m014-float32-h0-1797691597294708356/verified.json"
+        },
+        {
+          "label": "m026-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m026-float32-h0-1797693495725694419/verified.json"
+        },
+        {
+          "label": "m030-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m030-float32-h0-1797692148496505586/verified.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/audit35.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/run_one.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/task_compat.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/build_runner.py"
+      ]
+    },
+    {
+      "id": "M51",
+      "notes": [
+        "2026-12-20 四机队列及 35 项运行异常复核。m037 FP16 的掩码高效注意力出现主结果步幅 1024 对 78848、32768 对 1024 的布局断言。复测入口保留原厂商算术，隔离注意力调用，核对实测图内发射。 本地统一分支 e66b4581d2c1 的队列已登记。新增候选须以 P800 复测回执验收。"
+      ],
+      "refs": [
+        {
+          "label": "35 项归因和对应模型",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/README.md"
+        },
+        {
+          "label": "逐任务证据与行号",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/diagnosis.csv"
+        },
+        {
+          "label": "四机复测输入摘要",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/replay-verification.json"
+        },
+        {
+          "label": "调度保护与并发测试",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/queue-tests.json"
+        },
+        {
+          "label": "本地统一分支队列版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/source.json"
+        },
+        {
+          "label": "隔离进程注意力和调优设置",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/cpu-compat-01.json"
+        },
+        {
+          "label": "m037-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m037-float16-h0-1797717636277187411/verified.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/audit35.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/run_one.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/task_compat.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/build_runner.py"
+      ]
+    },
+    {
+      "id": "M77",
+      "notes": [
+        "2026-12-20 四机队列及 35 项运行异常复核。m037 FP32 的图像尾批为 8×257×1280。原生多头注意力 FakeTensor 路径在捕获时维度越界。新增作用域内的厂商原生调用，保持尾批形状，主机对照 32 与 8 两种批量逐位一致。 本地统一分支 e66b4581d2c1 的队列已登记。新增候选须以 P800 复测回执验收。"
+      ],
+      "refs": [
+        {
+          "label": "35 项归因和对应模型",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/README.md"
+        },
+        {
+          "label": "逐任务证据与行号",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/diagnosis.csv"
+        },
+        {
+          "label": "四机复测输入摘要",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/replay-verification.json"
+        },
+        {
+          "label": "调度保护与并发测试",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/queue-tests.json"
+        },
+        {
+          "label": "本地统一分支队列版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/source.json"
+        },
+        {
+          "label": "隔离进程注意力和调优设置",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/cpu-compat-01.json"
+        },
+        {
+          "label": "m037-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m037-float32-h0-1797717216673596661/verified.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/audit35.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/run_one.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/task_compat.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/build_runner.py"
+      ]
+    },
+    {
+      "id": "M160",
+      "notes": [
+        "2026-12-20 四机队列及 35 项运行异常复核。m004 FP16 的第一条图有 145 项非有限差异，宽残差路径仍有 9319 个逐词元素超差，完整评测未启动。独立排入整模候选验证，不凭张量诊断推算 A100 得分。 本地统一分支 e66b4581d2c1 的队列已登记。新增候选须以 P800 复测回执验收。"
+      ],
+      "refs": [
+        {
+          "label": "35 项归因和对应模型",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/README.md"
+        },
+        {
+          "label": "逐任务证据与行号",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/diagnosis.csv"
+        },
+        {
+          "label": "四机复测输入摘要",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/replay-verification.json"
+        },
+        {
+          "label": "调度保护与并发测试",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/queue-tests.json"
+        },
+        {
+          "label": "本地统一分支队列版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/source.json"
+        },
+        {
+          "label": "m004-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m004-float16-h0-1797691191362905578/verified.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/audit35.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/run_one.py"
+      ]
+    },
+    {
+      "id": "M195",
+      "notes": [
+        "2026-12-20 四机队列及 35 项运行异常复核。m008、m044 两模型的 FP32、FP16 均命中 fused_rope_forward 的 Q/K 写入返回别名。复用已核验的私有双缓冲处理，m008 沿用先前两个待验入口，m044 两项加入队列。 本地统一分支 e66b4581d2c1 的队列已登记。新增候选须以 P800 复测回执验收。"
+      ],
+      "refs": [
+        {
+          "label": "35 项归因和对应模型",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/README.md"
+        },
+        {
+          "label": "逐任务证据与行号",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/diagnosis.csv"
+        },
+        {
+          "label": "四机复测输入摘要",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/replay-verification.json"
+        },
+        {
+          "label": "调度保护与并发测试",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/queue-tests.json"
+        },
+        {
+          "label": "本地统一分支队列版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/source.json"
+        },
+        {
+          "label": "m008-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m008-float16-h0-1797696071547918522/verified.json"
+        },
+        {
+          "label": "m008-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m008-float32-h0-1797696017921883040/verified.json"
+        },
+        {
+          "label": "m044-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m044-float16-h0-1797729165833061927/verified.json"
+        },
+        {
+          "label": "m044-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m044-float32-h0-1797729113783729962/verified.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/audit35.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/run_one.py"
+      ]
+    },
+    {
+      "id": "M200",
+      "notes": [
+        "2026-12-20 四机队列及 35 项运行异常复核。19 个组合均达到 A100 的 95%，合计 7706 批未进入已记录的编译图且无 Triton 提交。18 个组合出现上限 8 的告警，m029 为 32。含序列长度、取值及图像尺寸变化，按原输入逐批验收，分开登记发射覆盖和得分。 本地统一分支 e66b4581d2c1 的队列已登记。新增候选须以 P800 复测回执验收。"
+      ],
+      "refs": [
+        {
+          "label": "35 项归因和对应模型",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/README.md"
+        },
+        {
+          "label": "逐任务证据与行号",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/diagnosis.csv"
+        },
+        {
+          "label": "四机复测输入摘要",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/replay-verification.json"
+        },
+        {
+          "label": "调度保护与并发测试",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/queue-tests.json"
+        },
+        {
+          "label": "本地统一分支队列版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/source.json"
+        },
+        {
+          "label": "m002-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m002-float32-h0-1797694045217781562/verified.json"
+        },
+        {
+          "label": "m003-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m003-float16-h0-1797695100640375600/verified.json"
+        },
+        {
+          "label": "m003-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m003-float32-h0-1797694645996228851/verified.json"
+        },
+        {
+          "label": "m005-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m005-float16-h0-1797709833751352698/verified.json"
+        },
+        {
+          "label": "m005-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m005-float32-h0-1797709473239968606/verified.json"
+        },
+        {
+          "label": "m007-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m007-float32-h0-1797695444084013080/verified.json"
+        },
+        {
+          "label": "m009-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m009-float32-h0-1797696787778535255/verified.json"
+        },
+        {
+          "label": "m011-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m011-float32-h0-1797697374460957114/verified.json"
+        },
+        {
+          "label": "m014-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m014-float16-h0-1797691761534873832/verified.json"
+        },
+        {
+          "label": "m020-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m020-float32-h0-1797712146399838154/verified.json"
+        },
+        {
+          "label": "m023-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m023-float32-h0-1797714905463121430/verified.json"
+        },
+        {
+          "label": "m026-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m026-float16-h0-1797693657386729426/verified.json"
+        },
+        {
+          "label": "m029-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m029-float32-h0-1797691301462040082/verified.json"
+        },
+        {
+          "label": "m031-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m031-float16-h0-1797716794144142577/verified.json"
+        },
+        {
+          "label": "m031-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m031-float32-h0-1797716319643238126/verified.json"
+        },
+        {
+          "label": "m039-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m039-float32-h0-1797717742953023524/verified.json"
+        },
+        {
+          "label": "m042-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m042-float32-h0-1797728710113048265/verified.json"
+        },
+        {
+          "label": "m045-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m045-float32-h0-1797729207864987959/verified.json"
+        },
+        {
+          "label": "m046-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m046-float32-h0-1797729784248785478/verified.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/audit35.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/run_one.py"
+      ]
+    },
+    {
+      "id": "M206",
+      "notes": [
+        "2026-12-20 四机队列及 35 项运行异常复核。m047 FP32 的动态掩码 SDPA 在刷新 FX 元数据时触发 SymIntArrayRef 具体长度要求。为相同失效路径增加可选厂商算子边界，主机动态掩码长度 77、32、7 的结果与原调用逐位一致。 本地统一分支 e66b4581d2c1 的队列已登记。新增候选须以 P800 复测回执验收。"
+      ],
+      "refs": [
+        {
+          "label": "35 项归因和对应模型",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/README.md"
+        },
+        {
+          "label": "逐任务证据与行号",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/diagnosis.csv"
+        },
+        {
+          "label": "四机复测输入摘要",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/replay-verification.json"
+        },
+        {
+          "label": "调度保护与并发测试",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/queue-tests.json"
+        },
+        {
+          "label": "本地统一分支队列版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/source.json"
+        },
+        {
+          "label": "隔离进程注意力和调优设置",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/cpu-compat-01.json"
+        },
+        {
+          "label": "m047-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m047-float32-h0-1797730496752564630/verified.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/audit35.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/run_one.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/task_compat.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/build_runner.py"
+      ]
+    },
+    {
+      "id": "M208",
+      "notes": [
+        "2026-12-20 四机队列及 35 项运行异常复核。m034 两种精度和 m042 FP16 共三项在绑定入口或正式任务中读取未绑定的 f06_candidate_lowering。复用独立候选捕获和正式绑定验证，按回执判定是否消除旧上下文。 本地统一分支 e66b4581d2c1 的队列已登记。新增候选须以 P800 复测回执验收。"
+      ],
+      "refs": [
+        {
+          "label": "35 项归因和对应模型",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/README.md"
+        },
+        {
+          "label": "逐任务证据与行号",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/queue35/diagnosis.csv"
+        },
+        {
+          "label": "四机复测输入摘要",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/replay-verification.json"
+        },
+        {
+          "label": "调度保护与并发测试",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/queue-tests.json"
+        },
+        {
+          "label": "本地统一分支队列版本",
+          "path": "work/2026-12-19/pr32-f06-749/unified/model-queue/source.json"
+        },
+        {
+          "label": "m034-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float16-h0-1797693988756939831/verified.json"
+        },
+        {
+          "label": "m034-float32 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m034-float32-h0-1797693658436548810/verified.json"
+        },
+        {
+          "label": "m042-float16 原始实卡凭据",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m042-float16-h0-1797729041165778329/verified.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/audit35.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/scheduling/p800/run_one.py"
+      ]
+    },
+    {
+      "id": "M200",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 变长复测 da6bc2ba0990。隔离张量方法，保留原始分词、图像处理、输入顺序和输出。默认重编译上限 8 和 256 未调整，命中时显式报错。主机 73 种长度共 320 次，1 次建图、319 次复用。原 19 项已按同一发布版本登记，保留先前 v25 与其他版本的独立结论。"
+      ],
+      "refs": [
+        {
+          "label": "动态形状、编译成本与队列范围",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/dynamic/README.md"
+        },
+        {
+          "label": "统一分支与运行器指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/source.json"
+        },
+        {
+          "label": "320 次变长调用与候选隔离",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/cpu.json"
+        },
+        {
+          "label": "两条编译路线主机回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/trial01.json"
+        },
+        {
+          "label": "四机输入与程序指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/replay-verification.json"
+        },
+        {
+          "label": "队列登记和原计划核对",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/registered.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/build_dynamic.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/shape_binding.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/dispatch.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/check_cpu.py"
+      ],
+      "related": [
+        "M211"
+      ]
+    },
+    {
+      "id": "M208",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 变长复测 da6bc2ba0990。每个候选和入口使用独立代码对象，保留 Dynamo 守卫，在校准、计时和评分期间复用同一张量可调用对象。旧静态捕获结束后 12 个独立候选均命中各自后端。Nomic 两精度及 OpenClip FP16 仍待实卡。"
+      ],
+      "refs": [
+        {
+          "label": "动态形状、编译成本与队列范围",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/dynamic/README.md"
+        },
+        {
+          "label": "统一分支与运行器指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/source.json"
+        },
+        {
+          "label": "320 次变长调用与候选隔离",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/cpu.json"
+        },
+        {
+          "label": "两条编译路线主机回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/trial01.json"
+        },
+        {
+          "label": "四机输入与程序指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/replay-verification.json"
+        },
+        {
+          "label": "队列登记和原计划核对",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/registered.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/build_dynamic.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/shape_binding.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/dispatch.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/check_cpu.py"
+      ],
+      "status": "独立缓存入口已在统一分支完成主机验证，三项已排队等待设备验收。",
+      "solution": "任务绑定直接使用私有的受守卫编译入口，消除对已退出候选上下文的引用。保留原有错误与回执，取消评分前全局缓存清除。"
+    },
+    {
+      "id": "M01",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 变长复测 da6bc2ba0990。m010 的 v26 控制已越过符号 Linear，随后暴露独立的调优开销。新增 M211 单列根因及上机任务，未将旧 41/41 批记为整模通过。"
+      ],
+      "refs": [
+        {
+          "label": "动态形状、编译成本与队列范围",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/dynamic/README.md"
+        },
+        {
+          "label": "统一分支与运行器指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/source.json"
+        },
+        {
+          "label": "320 次变长调用与候选隔离",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/cpu.json"
+        },
+        {
+          "label": "两条编译路线主机回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/trial01.json"
+        },
+        {
+          "label": "四机输入与程序指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/replay-verification.json"
+        },
+        {
+          "label": "队列登记和原计划核对",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/registered.json"
+        },
+        {
+          "label": "同基线原控制任务退出",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup15/runs/m010-float32-h0-1797714114302473363/raw/completion.json"
+        },
+        {
+          "label": "原任务进度",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup15/runs/m010-float32-h0-1797714114302473363/raw/scoring-progress.json"
+        },
+        {
+          "label": "执行文件尺寸、时间及二进制统计",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/cache-timeline.json"
+        },
+        {
+          "label": "273 份 GEMM 调优键",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/gemm-keys.json"
+        },
+        {
+          "label": "m010 原权重与 41 种输入形状",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/m010-control-01.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/build_dynamic.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/shape_binding.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/dispatch.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/check_cpu.py"
+      ],
+      "related": [
+        "M211"
+      ]
+    },
+    {
+      "id": "M211",
+      "date": "2026-12-20",
+      "solution": "F06 负责整图捕获、融合、精度方案和整模验收。变长图降低前终止逐尺寸的固定 GEMM 穷举。可用的矩阵乘和投影交由 FlagTree XPU 生成分块，按布局和行数范围复用选择。数值及保护区合格后与原实现实测选优。多配置逐点和归约发射器也改用 FlagTree 选择，保留 Inductor 的流和参数保护。",
+      "status": "统一分支已接入 FlagTree 调优，离线和主机验证通过。待 P800 原模型复测，未确认速度与得分。",
+      "notes": [
+        "2026-12-20 F06 与 FlagTree 协同调优 2487025cb。56 份内核离线编译、39 组算术保护区、60 次解释器调优串联均通过。m010 原权重合成输入四组的 218 个投影均进入调优接口。错误分块的回退对照为 21 次挑选、851 次复用，无法代替设备上的获胜配置和速度。保留上一版主机和实卡证据。"
+      ],
+      "refs": [
+        {
+          "label": "协同调优边界和验收清单",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/README.md"
+        },
+        {
+          "label": "分支和发布指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/source.json"
+        },
+        {
+          "label": "两条整模入口主机对照",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/trial02.json"
+        },
+        {
+          "label": "实卡排队时的状态",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/registered.json"
+        },
+        {
+          "label": "KL3 编译",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/compile02.json"
+        },
+        {
+          "label": "内核数值和保护区",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/numeric01.json"
+        },
+        {
+          "label": "核选择与真实解释器",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/integration01.json"
+        },
+        {
+          "label": "m010 投影交接",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/m010-01.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/build_cooperative.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/ft_generated.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/ft_runtime.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/ft_tiles.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/cooperative_queue.py"
+      ]
+    },
+    {
+      "id": "M200",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 F06 与 FlagTree 协同调优 2487025cb。三维序列输入在第九个长度耗尽重编预算，已补中间维度标记。两条编译路线各 11 次调用只建一图。单独扣除调优阶段的发射，避免把候选测量算作正式计算。"
+      ],
+      "refs": [
+        {
+          "label": "协同调优边界和验收清单",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/README.md"
+        },
+        {
+          "label": "分支和发布指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/source.json"
+        },
+        {
+          "label": "两条整模入口主机对照",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/trial02.json"
+        },
+        {
+          "label": "实卡排队时的状态",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/registered.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/build_cooperative.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/ft_generated.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/ft_runtime.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/ft_tiles.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/cooperative_queue.py"
+      ]
+    },
+    {
+      "id": "M200",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 m010 同卡对照 2ffb821358c4。真实 SentenceTransformer.encode 将输入张量装在 BatchFeature 内，pytree 将整个映射当作单个叶结点。首次实卡评分 6 批重编译 365.19 秒，第 7 批退出。配置复用 1273/1308，任务图复用 0/6。修订从原映射找到张量并标记批量和长度，保持原对象、别名和重编译上限。主机用原权重验证 12 个长度，1 次建图、11 次复用。m010 FP32，P800 0 号机 3 号卡。两组各 320/320 批、5093 个样本。对照与协同 nDCG@10 分别为 0.51112 和 0.51112，A100 为 0.51112。后端编译合计 236.40 和 228.56 秒。任务图复用 320/320 和 320/320，协同配置命中率 99.950%。整模调用 497.71 和 533.06 秒，协同相对对照为 0.9337×。相对厂商 eager 分别为 0.0388×、0.0362×。FP16 另用 0 号机 3 号卡，每组 320/320 批。两组得分 0.51112 和 0.51112。后端编译合计 474.72 和 454.21 秒，图复用 320/320 和 320/320，配置命中 99.950%。协同相对 F06 对照为 0.9406×。相对厂商 FP16 eager 分别为 0.0402×、0.0378×。"
+      ],
+      "refs": [
+        {
+          "label": "P800 同卡对照和精度诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/README.md"
+        },
+        {
+          "label": "同输入逐批校验和计时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/m010.json"
+        },
+        {
+          "label": "实际映射的原权重对照",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/encode-01.json"
+        },
+        {
+          "label": "扩展 12 个长度",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/encode-02.json"
+        },
+        {
+          "label": "运行器锁定指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/features/pair-pins.json"
+        },
+        {
+          "label": "第一轮第 7 批退出",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/runs/m010-float32-h0-1797744707264176743/raw/execution.json"
+        },
+        {
+          "label": "F06 FP32 对照 · 任务",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797746691018282495/raw/execution.json"
+        },
+        {
+          "label": "F06 FP32 对照 · 逐批耗时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797746691018282495/raw/paired-timing.json"
+        },
+        {
+          "label": "F06 FP32 对照 · 厂商对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797746691018282495/raw/vendor-timing.json"
+        },
+        {
+          "label": "F06 FP32 对照 · 释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797746691018282495/release.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP32 协同 · 任务",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797745693281913171/raw/execution.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP32 协同 · 逐批耗时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797745693281913171/raw/paired-timing.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP32 协同 · 配置命中",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797745693281913171/raw/flagtree-tuning.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP32 协同 · 释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797745693281913171/release.json"
+        },
+        {
+          "label": "F06 FP16 对照 · 任务",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797749331234506936/raw/execution.json"
+        },
+        {
+          "label": "F06 FP16 对照 · 逐批耗时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797749331234506936/raw/paired-timing.json"
+        },
+        {
+          "label": "F06 FP16 对照 · 厂商对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797749331234506936/raw/vendor-timing.json"
+        },
+        {
+          "label": "F06 FP16 对照 · 释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797749331234506936/release.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP16 协同 · 任务",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797747652566542027/raw/execution.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP16 协同 · 逐批耗时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797747652566542027/raw/paired-timing.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP16 协同 · 配置命中",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797747652566542027/raw/flagtree-tuning.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP16 协同 · 释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797747652566542027/release.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/feature_binding/input_leaves.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/feature_binding/build_features.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/feature_binding/check_features.py"
+      ]
+    },
+    {
+      "id": "M211",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 m010 同卡对照 2ffb821358c4。真实 SentenceTransformer.encode 将输入张量装在 BatchFeature 内，pytree 将整个映射当作单个叶结点。首次实卡评分 6 批重编译 365.19 秒，第 7 批退出。配置复用 1273/1308，任务图复用 0/6。修订从原映射找到张量并标记批量和长度，保持原对象、别名和重编译上限。主机用原权重验证 12 个长度，1 次建图、11 次复用。m010 FP32，P800 0 号机 3 号卡。两组各 320/320 批、5093 个样本。对照与协同 nDCG@10 分别为 0.51112 和 0.51112，A100 为 0.51112。后端编译合计 236.40 和 228.56 秒。任务图复用 320/320 和 320/320，协同配置命中率 99.950%。整模调用 497.71 和 533.06 秒，协同相对对照为 0.9337×。相对厂商 eager 分别为 0.0388×、0.0362×。FP16 另用 0 号机 3 号卡，每组 320/320 批。两组得分 0.51112 和 0.51112。后端编译合计 474.72 和 454.21 秒，图复用 320/320 和 320/320，配置命中 99.950%。协同相对 F06 对照为 0.9406×。相对厂商 FP16 eager 分别为 0.0402×、0.0378×。"
+      ],
+      "refs": [
+        {
+          "label": "P800 同卡对照和精度诊断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/README.md"
+        },
+        {
+          "label": "同输入逐批校验和计时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/m010.json"
+        },
+        {
+          "label": "实际映射的原权重对照",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/encode-01.json"
+        },
+        {
+          "label": "扩展 12 个长度",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/encode-02.json"
+        },
+        {
+          "label": "运行器锁定指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/features/pair-pins.json"
+        },
+        {
+          "label": "第一轮第 7 批退出",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/runs/m010-float32-h0-1797744707264176743/raw/execution.json"
+        },
+        {
+          "label": "F06 FP32 对照 · 任务",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797746691018282495/raw/execution.json"
+        },
+        {
+          "label": "F06 FP32 对照 · 逐批耗时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797746691018282495/raw/paired-timing.json"
+        },
+        {
+          "label": "F06 FP32 对照 · 厂商对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797746691018282495/raw/vendor-timing.json"
+        },
+        {
+          "label": "F06 FP32 对照 · 释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797746691018282495/release.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP32 协同 · 任务",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797745693281913171/raw/execution.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP32 协同 · 逐批耗时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797745693281913171/raw/paired-timing.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP32 协同 · 配置命中",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797745693281913171/raw/flagtree-tuning.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP32 协同 · 释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/features/runs/m010-float32-h0-1797745693281913171/release.json"
+        },
+        {
+          "label": "F06 FP16 对照 · 任务",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797749331234506936/raw/execution.json"
+        },
+        {
+          "label": "F06 FP16 对照 · 逐批耗时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797749331234506936/raw/paired-timing.json"
+        },
+        {
+          "label": "F06 FP16 对照 · 厂商对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797749331234506936/raw/vendor-timing.json"
+        },
+        {
+          "label": "F06 FP16 对照 · 释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797749331234506936/release.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP16 协同 · 任务",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797747652566542027/raw/execution.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP16 协同 · 逐批耗时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797747652566542027/raw/paired-timing.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP16 协同 · 配置命中",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797747652566542027/raw/flagtree-tuning.json"
+        },
+        {
+          "label": "F06 与 FlagTree FP16 协同 · 释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/half/runs/m010-float16-h0-1797747652566542027/release.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/feature_binding/input_leaves.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/feature_binding/build_features.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/feature_binding/check_features.py"
+      ],
+      "status": "原 FP32 任务两组正式得分和逐批发射通过。速度按同卡单轮实测记录。"
+    },
+    {
+      "id": "M212",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 · diagnostics · 编译器提交 efd8a8a1c。build7 只导出编译器和测试。Jina 的旧 FP16 任务也发射了相同位置核，得分 0.47442。"
+      ],
+      "refs": [
+        {
+          "label": "masks49 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/masks49/verified-run.json"
+        },
+        {
+          "label": "masks49 任务原始回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/masks49/runs/m049-float32-h0-1797753847826332250/raw/execution.json"
+        },
+        {
+          "label": "masks49 释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/masks49/runs/m049-float32-h0-1797753847826332250/release.json"
+        },
+        {
+          "label": "逐批输出摘要",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/masks49/positions.csv"
+        },
+        {
+          "label": "旧 FP16 路径",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/fp16-49.json"
+        },
+        {
+          "label": "编译器树映射",
+          "path": "work/2026-12-18/pr32-f06-749/compiler19/build7/origin.json"
+        },
+        {
+          "label": "原核离线重编",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/build7/offline/receipt.json"
+        },
+        {
+          "label": "原生离线回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/build7/guarded.xml"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/test/test_masked_row_scan.py"
+      ],
+      "solution": "尾块条件不一致时，部分核会跳过位置扫描和进位归约的同步。对单行、每核一列、相同读写边界的正向整数前缀和，保留有效长度检查，所有参与核一致执行同步，本地写入和全局搬运共同受列条件保护。",
+      "evidence": "P800 原 2460 批掩码中 2391 批位置编号错误，涉及 46597 个样本。新库设备 JIT 与离线二进制一致，2460 批结果逐项及摘要通过，输入和保护区均未改写。9 种附加宽度和 150 项离线回归通过。两种精度的旧任务和新整模分开核算。",
+      "status": "原生修复已通过实卡全部掩码和保护区，待核对两种精度的新整模回执。"
+    },
+    {
+      "id": "M213",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 · diagnostics · b23a9217f 生成的 tensor_entry.py 与事前校验的候选逐字节相同，旧版留存。"
+      ],
+      "refs": [
+        {
+          "label": "sdpa42 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/sdpa42/verified-run.json"
+        },
+        {
+          "label": "sdpa42 任务原始回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/sdpa42/runs/m042-float16-h0-1797753675212304155/raw/execution.json"
+        },
+        {
+          "label": "sdpa42 释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/sdpa42/runs/m042-float16-h0-1797753675212304155/release.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/build_dynamic.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/check_sdpa.py"
+      ],
+      "solution": "动态绑定返回 invoke，SDPA 包装器仍引用已移除的 fn。将 wraps 的目标改为 invoke，正常和异常返回均保留原入口恢复逻辑。",
+      "evidence": "Torch 2.9 三种长度逐位对照通过。P800 build5 + F06 v26，m042 FP16 共 6000 项，文本 157/157 批、图像 32/32 批，8101 次图内发射。recall@10 为 0.12420，A100 为 0.12380，绝对相对差 0.32%。公开输出及绑定后输出均通过。",
+      "status": "统一分支已修复，P800 完整 189 批复测通过。"
+    },
+    {
+      "id": "M214",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 · timing · cost32 用时 120.614 秒，相对原图 4.13 倍，相对厂商 0.160 倍，nDCG@10 为 0.51112，320/320 批有发射。cost16 用时 121.502 秒，相对原图 4.63 倍，相对厂商 0.186 倍，nDCG@10 为 0.51112，320/320 批有发射。gate32 用时 23.783 秒，相对原图 20.93 倍，相对厂商 0.812 倍，nDCG@10 为 0.51112，320/320 批有发射。gate16 用时 23.676 秒，相对原图 23.78 倍，相对厂商 0.956 倍，nDCG@10 为 0.51112，320/320 批有发射。"
+      ],
+      "refs": [
+        {
+          "label": "cost32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/cost32/verified-run.json"
+        },
+        {
+          "label": "cost16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/cost16/verified-run.json"
+        },
+        {
+          "label": "gate32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/gate32/verified-run.json"
+        },
+        {
+          "label": "gate16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/gate16/verified-run.json"
+        },
+        {
+          "label": "对照报告",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/README.md"
+        }
+      ],
+      "fix_paths": [],
+      "evidence": "5 批同步的逐调用计时中，含逆幂的融合核在 FP32 和 FP16 的占比分别约 84.6% 和 84.4%。同一图 320 批复用。cost32 用时 120.614 秒，相对原图 4.13 倍，相对厂商 0.160 倍，nDCG@10 为 0.51112，320/320 批有发射。cost16 用时 121.502 秒，相对原图 4.63 倍，相对厂商 0.186 倍，nDCG@10 为 0.51112，320/320 批有发射。gate32 用时 23.783 秒，相对原图 20.93 倍，相对厂商 0.812 倍，nDCG@10 为 0.51112，320/320 批有发射。gate16 用时 23.676 秒，相对原图 23.78 倍，相对厂商 0.956 倍，nDCG@10 为 0.51112，320/320 批有发射。cost32 的公开输出与绑定后输出均通过。cost16 的公开输出与绑定后输出均通过。gate32 的公开输出与绑定后输出均通过。gate16 的公开输出与绑定后输出均通过。",
+      "status": "门控版已覆盖两种精度各 320 批，FP32、FP16 的时间分别仍高于厂商 23.17% 和 4.64%。"
+    },
+    {
+      "id": "M211",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 · timing · M214 另核对复用图的执行时间。cost32 用时 120.614 秒，相对原图 4.13 倍，相对厂商 0.160 倍，nDCG@10 为 0.51112，320/320 批有发射。cost16 用时 121.502 秒，相对原图 4.63 倍，相对厂商 0.186 倍，nDCG@10 为 0.51112，320/320 批有发射。gate32 用时 23.783 秒，相对原图 20.93 倍，相对厂商 0.812 倍，nDCG@10 为 0.51112，320/320 批有发射。gate16 用时 23.676 秒，相对原图 23.78 倍，相对厂商 0.956 倍，nDCG@10 为 0.51112，320/320 批有发射。"
+      ],
+      "refs": [
+        {
+          "label": "cost32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/cost32/verified-run.json"
+        },
+        {
+          "label": "cost16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/cost16/verified-run.json"
+        },
+        {
+          "label": "gate32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/gate32/verified-run.json"
+        },
+        {
+          "label": "gate16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/gate16/verified-run.json"
+        },
+        {
+          "label": "对照报告",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/README.md"
+        }
+      ],
+      "fix_paths": []
+    },
+    {
+      "id": "M214",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 · extra · c407fbc5e 实卡固定路径，9141486eb 生成的单候选执行代码一致。分离连续宽门控、跨步门控和加权归一化。最优组合仅将 24 处跨步门控交给 F06，设备融合 126 处加权归一化。FP16 档采用 121 个 FP16 和 751 个 FP32 张量。多候选同时参与时的最终选择尚未在设备验证。rms32 用时 22.968 秒，相对原图 21.67 倍，相对厂商 0.841 倍，nDCG@10 为 0.51112，320/320 批有发射。rms16 用时 22.825 秒，相对原图 24.66 倍，相对厂商 0.991 倍，nDCG@10 为 0.51112，320/320 批有发射。stride32 用时 18.553 秒，相对原图 26.83 倍，相对厂商 1.041 倍，nDCG@10 为 0.51112，320/320 批有发射。stride16 用时 19.079 秒，相对原图 29.50 倍，相对厂商 1.186 倍，nDCG@10 为 0.51112，320/320 批有发射。lean32 用时 17.652 秒，相对原图 28.20 倍，相对厂商 1.094 倍，nDCG@10 为 0.51112，320/320 批有发射。lean16 用时 17.586 秒，相对原图 32.01 倍，相对厂商 1.287 倍，nDCG@10 为 0.51112，320/320 批有发射。"
+      ],
+      "refs": [
+        {
+          "label": "rms32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/rms32/verified-run.json"
+        },
+        {
+          "label": "rms16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/rms16/verified-run.json"
+        },
+        {
+          "label": "stride32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/stride32/verified-run.json"
+        },
+        {
+          "label": "stride16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/stride16/verified-run.json"
+        },
+        {
+          "label": "lean32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/lean32/verified-run.json"
+        },
+        {
+          "label": "lean16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/lean16/verified-run.json"
+        },
+        {
+          "label": "对照报告",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/README.md"
+        },
+        {
+          "label": "分支与测量路径核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/replay.json"
+        },
+        {
+          "label": "FP32 门控布局与计时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/after-gate32/layouts.csv"
+        },
+        {
+          "label": "FP32 组合路径 320 批",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/lean32/paired.csv"
+        },
+        {
+          "label": "FP16 门控布局与计时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/after-gate16/layouts.csv"
+        },
+        {
+          "label": "FP16 组合路径 320 批",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/lean16/paired.csv"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/weighted_rms.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/check_weighted.py"
+      ],
+      "evidence": "5 批同步的逐调用计时中，含逆幂的融合核在 FP32 和 FP16 的占比分别约 84.6% 和 84.4%。同一图 320 批复用。c407fbc5e 实卡固定路径，9141486eb 生成的单候选执行代码一致。分离连续宽门控、跨步门控和加权归一化。最优组合仅将 24 处跨步门控交给 F06，设备融合 126 处加权归一化。FP16 档采用 121 个 FP16 和 751 个 FP32 张量。多候选同时参与时的最终选择尚未在设备验证。rms32 用时 22.968 秒，相对原图 21.67 倍，相对厂商 0.841 倍，nDCG@10 为 0.51112，320/320 批有发射。rms16 用时 22.825 秒，相对原图 24.66 倍，相对厂商 0.991 倍，nDCG@10 为 0.51112，320/320 批有发射。stride32 用时 18.553 秒，相对原图 26.83 倍，相对厂商 1.041 倍，nDCG@10 为 0.51112，320/320 批有发射。stride16 用时 19.079 秒，相对原图 29.50 倍，相对厂商 1.186 倍，nDCG@10 为 0.51112，320/320 批有发射。lean32 用时 17.652 秒，相对原图 28.20 倍，相对厂商 1.094 倍，nDCG@10 为 0.51112，320/320 批有发射。lean16 用时 17.586 秒，相对原图 32.01 倍，相对厂商 1.287 倍，nDCG@10 为 0.51112，320/320 批有发射。六份新增整模回执的公开输出和绑定后输出均通过。",
+      "status": "两档各 320 批通过。float32 用时 17.652 秒，厂商 19.309 秒，整模加速比 1.094×。float16 用时 17.586 秒，厂商 22.627 秒，整模加速比 1.287×。"
+    },
+    {
+      "id": "M211",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 · extra · M214 另核对复用图的执行时间。c407fbc5e 实卡固定路径，9141486eb 生成的单候选执行代码一致。分离连续宽门控、跨步门控和加权归一化。最优组合仅将 24 处跨步门控交给 F06，设备融合 126 处加权归一化。FP16 档采用 121 个 FP16 和 751 个 FP32 张量。多候选同时参与时的最终选择尚未在设备验证。rms32 用时 22.968 秒，相对原图 21.67 倍，相对厂商 0.841 倍，nDCG@10 为 0.51112，320/320 批有发射。rms16 用时 22.825 秒，相对原图 24.66 倍，相对厂商 0.991 倍，nDCG@10 为 0.51112，320/320 批有发射。stride32 用时 18.553 秒，相对原图 26.83 倍，相对厂商 1.041 倍，nDCG@10 为 0.51112，320/320 批有发射。stride16 用时 19.079 秒，相对原图 29.50 倍，相对厂商 1.186 倍，nDCG@10 为 0.51112，320/320 批有发射。lean32 用时 17.652 秒，相对原图 28.20 倍，相对厂商 1.094 倍，nDCG@10 为 0.51112，320/320 批有发射。lean16 用时 17.586 秒，相对原图 32.01 倍，相对厂商 1.287 倍，nDCG@10 为 0.51112，320/320 批有发射。"
+      ],
+      "refs": [
+        {
+          "label": "rms32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/rms32/verified-run.json"
+        },
+        {
+          "label": "rms16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/rms16/verified-run.json"
+        },
+        {
+          "label": "stride32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/stride32/verified-run.json"
+        },
+        {
+          "label": "stride16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/stride16/verified-run.json"
+        },
+        {
+          "label": "lean32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/lean32/verified-run.json"
+        },
+        {
+          "label": "lean16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/lean16/verified-run.json"
+        },
+        {
+          "label": "对照报告",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/README.md"
+        },
+        {
+          "label": "分支与测量路径核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/replay.json"
+        },
+        {
+          "label": "FP32 门控布局与计时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/after-gate32/layouts.csv"
+        },
+        {
+          "label": "FP32 组合路径 320 批",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/lean32/paired.csv"
+        },
+        {
+          "label": "FP16 门控布局与计时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/after-gate16/layouts.csv"
+        },
+        {
+          "label": "FP16 组合路径 320 批",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/lean16/paired.csv"
+        }
+      ],
+      "fix_paths": []
+    },
+    {
+      "id": "M208",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 · observed · 原 build5 与 F06 v25 全量队列中，m052 Jina CLIP v2 两档均有 Dynamo 重编译上限警告，随后在 _p800_candidate_capture.py 第 91 行读取未绑定的 f06_candidate_lowering。FP32 栈含 LoRA，FP16 栈含图像裁剪。与 M208 的异常位置相同，触发链未单独复现。保留两项失败状态，不能用 m010、m042 或 m049 的回执抵扣。"
+      ],
+      "refs": [
+        {
+          "label": "m052 float32 原执行回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m052-float32-h0-1797753973114186526/raw/execution.json"
+        },
+        {
+          "label": "m052 float16 原执行回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m052-float16-h0-1797755376662814476/raw/execution.json"
+        }
+      ],
+      "fix_paths": []
+    },
+    {
+      "id": "M212",
+      "date": "2026-12-20",
+      "notes": [
+        "2026-12-20 · models · build7 与 F06 新调度的整模复测。float32 得分 0.65601，与 A100 的绝对相对差 0.084%。图内发射 2460/2460 批。设备缓存含原形状修复镜像。float16 得分 0.65629，与 A100 的绝对相对差 0.041%。图内发射 2460/2460 批。设备缓存含原形状修复镜像。"
+      ],
+      "refs": [
+        {
+          "label": "jina32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/jina32/verified-run.json"
+        },
+        {
+          "label": "jina16 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/jina16/verified-run.json"
+        },
+        {
+          "label": "分组报告",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/README.md"
+        }
+      ],
+      "fix_paths": [],
+      "evidence": "build7 单核按原输入 2460 批逐项正确，原始 2391 批错误。整模同时使用新的 F06 调度。float32 得分 0.65601，与 A100 的绝对相对差 0.084%。图内发射 2460/2460 批。设备缓存含原形状修复镜像。float16 得分 0.65629，与 A100 的绝对相对差 0.041%。图内发射 2460/2460 批。设备缓存含原形状修复镜像。",
+      "status": "位置扫描 2460 批与两种精度的整模任务得分验收通过。公开输出诊断单列。"
+    },
+    {
+      "id": "M215",
+      "date": "2026-12-20",
+      "notes": [
+        "MiniLM FP16 在第九个候选还会触发内置 Sequential.forward 外层的共享缓存上限。77ec38fb1 为被 PyTorch 跳过的内置方法分配候选独立的外层代码对象，保留原方法。修复后全部 18 个候选完成检查，FP16 档完整任务通过。"
+      ],
+      "refs": [
+        {
+          "label": "旧 inner 守卫",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m001-16-c/runs/m001-float16-h0-1797778723631822901/raw/stdout.txt"
+        },
+        {
+          "label": "主机旧对照",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/cmd-1797778831120.log.zst"
+        },
+        {
+          "label": "主机动态长度和后端隔离",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/cmd-1797778871488.log.zst"
+        },
+        {
+          "label": "掩码、布局与外层验证",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/cmd-1797778897865.log.zst"
+        },
+        {
+          "label": "MiniLM 32-e 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m001-32-e/proof.json"
+        },
+        {
+          "label": "32-e 运行边界",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m001-32-e/runs/m001-float32-h0-1797780591751057095/raw/execution.json"
+        },
+        {
+          "label": "MiniLM 16-e 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m001-16-e/proof.json"
+        },
+        {
+          "label": "16-e 运行边界",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m001-16-e/runs/m001-float16-h0-1797780699364083869/raw/execution.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/shape_binding.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/check_resume.py"
+      ]
     }
   ],
   "items": [
@@ -498331,6 +500628,360 @@
       "fix_paths": [
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/backend/compiler.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/test/test_sdnn_conversion_concurrency.py"
+      ]
+    },
+    {
+      "id": "M211",
+      "title": "变长评分先按具体形状穷举矩阵乘候选，m010 FP32 超过六小时上限",
+      "component": "F06 / 变长图编译与 GEMM 搜索",
+      "date": "2026-12-20",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "baseline": "统一分支 build5 6716a8bb1b53，F06 v26，P800。google/embeddinggemma-2 FP32，NanoMSMARCORetrieval，批量 16。公开输出通过，最后定期进度 41/41 批有图内发射，总时限退出。",
+      "solution": "guarded_subgraph_backend 在检查动态图前已通过 compile_base 启用调优。变长入口在降低前选用原生 Inductor 和保留算子语义的候选并关闭逐尺寸矩阵乘穷举。输入长度与批量使用符号维。记录图执行次数、重编译和新增的形状约束。",
+      "evidence": "评分阶段新增 41 种固定输入尺寸的大型执行文件。37 种输入的行数分别命中 7 组矩阵键，每键 26 个 Triton 候选，合计 6,734 个，和该阶段新增的矩阵乘二进制数量吻合。新版 CPU Dynamo 原权重、合成 token、相同 41 组形状仅建一图并复用 40 次，三个检查点与原调用逐位相同。",
+      "status": "本地统一分支已修订，已排队等待 P800 原任务复测。尚无新耗时或完整得分。",
+      "notes": [
+        "2026-12-20 变长复测 da6bc2ba0990。任务上限包含推理、编译和评分，不能将六小时全部归给编译。首次固定符号尺寸的设备算子仍需新回执核对。"
+      ],
+      "refs": [
+        {
+          "label": "动态形状、编译成本与队列范围",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/dynamic/README.md"
+        },
+        {
+          "label": "统一分支与运行器指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/source.json"
+        },
+        {
+          "label": "320 次变长调用与候选隔离",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/cpu.json"
+        },
+        {
+          "label": "两条编译路线主机回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/trial01.json"
+        },
+        {
+          "label": "四机输入与程序指纹",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/replay-verification.json"
+        },
+        {
+          "label": "队列登记和原计划核对",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/registered.json"
+        },
+        {
+          "label": "同基线原控制任务退出",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup15/runs/m010-float32-h0-1797714114302473363/raw/completion.json"
+        },
+        {
+          "label": "原任务进度",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v26-followup15/runs/m010-float32-h0-1797714114302473363/raw/scoring-progress.json"
+        },
+        {
+          "label": "执行文件尺寸、时间及二进制统计",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/cache-timeline.json"
+        },
+        {
+          "label": "273 份 GEMM 调优键",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/gemm-keys.json"
+        },
+        {
+          "label": "m010 原权重与 41 种输入形状",
+          "path": "work/2026-12-19/pr32-f06-749/unified/dynamic/m010-control-01.json"
+        }
+      ],
+      "related": [
+        "M01",
+        "M200",
+        "M208"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/build_dynamic.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/shape_binding.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/dispatch.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/check_cpu.py"
+      ]
+    },
+    {
+      "id": "M212",
+      "date": "2026-12-20",
+      "title": "KL3 变长位置扫描的尾块分支跳过跨核同步，Jina 重排得分下降",
+      "component": "FlagTree XPU / 二维掩码与前缀扫描",
+      "group": "FlagTree 源码",
+      "historical_status": "",
+      "baseline": "build5 6716a8bb1b53，F06 v25，m049 FP32。MIRACLReranking 英文 787 个查询，78700 对，2460/2460 批发射。nDCG@10 为 0.47547，A100 为 0.65656，下降 27.58%。",
+      "solution": "Mask.cpp 现有放宽条件仅覆盖一维加法归约。二维尾块的条件分支将 scan 及其进位包在有效性判定内，部分核跳过 7 次同步，行间扫描轮次可能错开。应分离读写保护与集体操作，保持所有参与核执行相同的同步序列，屏蔽无效贡献。仅在隔离的 LLVM 诊断副本上试验。",
+      "evidence": "公开输入宽 62，32 个值全部正确。原位置扫描和注意力 softmax 重编镜像分别与故障任务一致。CPU FP32 对照覆盖 787/787 个查询，标准位置 nDCG@10 为 0.65601，替换为按尾块分支推演的位置后为 0.47547。P800 原核正确 28/46 次，统一同步对照正确 46/46 次。原核逐位命中事前预测 46/46，输入、保护区和前后自检通过。复用 10 组实卡掩码中的首次结果，补齐 2450 批。合计 2391 批、46597 个候选对有位置错误，有效位置超差 3226554，填充位置错误 0。原核逐批位置与推演逐位一致 2460/2460，同步对照与正确位置逐位一致 2460/2460。",
+      "status": "P800 已复现位置编号错误，诊断对照通过。待编译器通用修复及原任务复验。",
+      "notes": [
+        "未用 CPU 反事实或隔离核替换正式整模得分。原始实卡回执及编译器交付保持不变。"
+      ],
+      "refs": [
+        {
+          "label": "原任务与精度报告",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/README.md"
+        },
+        {
+          "label": "原始整模得分",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m049-float32-h0-1797731798477297821/raw/eval.json"
+        },
+        {
+          "label": "逐批图发射",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/runs/m049-float32-h0-1797731798477297821/raw/f06-batches.json"
+        },
+        {
+          "label": "评分与位置编号核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/m049.json"
+        },
+        {
+          "label": "原核重编及镜像匹配",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/offline/receipt.json"
+        },
+        {
+          "label": "扫描核中间表示",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/offline/triton_red__0.make_llir.repro.mlir"
+        },
+        {
+          "label": "LLVM 分支",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/offline/triton_red__0.ll"
+        },
+        {
+          "label": "原核汇编",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/kernels/triton_cache_dir/UFXVL2YG2L3F5NNLYAPFN7VYS3MU2O3W6RXKFU2VKLHSQMP2BIJQ/triton_red__0.asm"
+        },
+        {
+          "label": "只调整扫描尾块的诊断对照",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/offline/uniform.diff"
+        },
+        {
+          "label": "事前位置编号预测",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/prediction49.json"
+        },
+        {
+          "label": "同权重反事实评估",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/simulate.py"
+        },
+        {
+          "label": "P800 原核与同步对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/m049-v3/runs/m049-float32-h0-1797746644304788648/raw/execution.json"
+        },
+        {
+          "label": "核对后租约释放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/m049-v3/runs/m049-float32-h0-1797746644304788648/release.json"
+        },
+        {
+          "label": "还原全部掩码的实卡逐批对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/m049-batches.csv"
+        },
+        {
+          "label": "2450 批核对及保护区",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/mask-set/runs/m049-float32-h0-1797751517097131448/raw/execution.json"
+        }
+      ],
+      "fix_paths": [],
+      "related": []
+    },
+    {
+      "id": "M213",
+      "date": "2026-12-20",
+      "title": "动态张量绑定残留旧的 fn 引用，BERT SDPA 入口在构造时退出",
+      "component": "F06 / 适配器绑定",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "baseline": "原补测队列 2487025cbf3c，m042 FP16，tensor_entry.py 第 97 行出现 NameError，未进入评分。",
+      "solution": "build_dynamic.py 改用 make_binding 返回的 invoke 后，SDPA 包装器仍引用原局部变量 fn。隔离差分改为 functools.wraps(invoke)，保留厂商 SDPA、图绑定和异常清理。",
+      "evidence": "用同一份运行器文件复现原始异常。CPU 合成模块覆盖三个长度，输出逐位相同，三次 SDPA 调用以及异常后的入口还原均通过。差分通过 git apply --check。",
+      "status": "独立候选，仅主机验证。未改动当前排队的发布版本，待新版本实卡验证。",
+      "notes": [
+        "本次 m010 与 m049 的目标对照未使用此候选。"
+      ],
+      "refs": [
+        {
+          "label": "实卡退出",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/runs/m042-float16-h0-1797749284263029820/raw/execution.json"
+        },
+        {
+          "label": "故障文件哈希",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/sdpa/case.json"
+        },
+        {
+          "label": "独立差分",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/sdpa/wrapper.patch"
+        },
+        {
+          "label": "主机输出与还原",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/sdpa/host.json"
+        }
+      ],
+      "related": [
+        "M200"
+      ],
+      "fix_paths": []
+    },
+    {
+      "id": "M214",
+      "date": "2026-12-20",
+      "title": "重复行归一化和注意力融合后，m010 长输入的执行时间显著增加",
+      "component": "F06 / 图分区、逐行归一化及编译策略",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "baseline": "build5，F06 v26，关闭 FlagGems。m010 原任务每种精度 320 批、5093 项。FP32 与 FP16 档原图各用 497.71 秒、562.94 秒，厂商 eager 各用 19.31 秒、22.63 秒。任务期间无重编译。",
+      "solution": "将反复出现的行均方归一化和注意力保留为显式边界，沿用原 pow、掩码和输出类型。另将 GELU 与门控乘法交给可跨层复用的 F06 编译子图，其他计算保留捕获到的设备运算。两条策略独立计时，按任务验收。",
+      "evidence": "5 批逐算子诊断各对齐 1495 和 1500 次图内 Triton 发射。包含行逆幂的融合核占已归集时间约 84.6% 和 84.4%。FP16 档单独选定原存储方案时每批 300 次，历史搜索所得每批 396 次，须按各自实际执行图解释。FP32 拆出 194 处行归一化、24 处 SDPA，整模 120.61 秒，得分 0.51112。",
+      "status": "FP32 首条候选已通过 320 批，仍慢于厂商。其余结果待复核。",
+      "notes": [
+        "本地 P800 对比，算子插桩时间和整模同步计时分开。"
+      ],
+      "refs": [
+        {
+          "label": "旧版两种精度完整计时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/m010.json"
+        },
+        {
+          "label": "ops32-pre 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/ops32-pre/verified-run.json"
+        },
+        {
+          "label": "ops32-pre 实际算子与耗时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/ops32-pre/measured-operations.csv"
+        },
+        {
+          "label": "ops32-pre 逐次调用",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/ops32-pre/calls.csv"
+        },
+        {
+          "label": "ops16-pre 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/ops16-pre/verified-run.json"
+        },
+        {
+          "label": "ops16-pre 实际算子与耗时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/ops16-pre/measured-operations.csv"
+        },
+        {
+          "label": "ops16-pre 逐次调用",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/ops16-pre/calls.csv"
+        },
+        {
+          "label": "cost32 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/cost32/verified-run.json"
+        }
+      ],
+      "related": [
+        "M211"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/build_cost.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/reduction_boundary.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/gated_regions.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/check_cost.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/check_gates.py"
+      ]
+    },
+    {
+      "id": "M215",
+      "date": "2026-12-20",
+      "title": "F06 多候选共用门控的 Dynamo 缓存，FP16 搜索中断",
+      "component": "F06 / 自动搜索和动态编译缓存",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "baseline": "统一分支 9141486eb，FlagTree build5，关闭 FlagGems。P800 上 m010 的 FP16 自动搜索切换到第九个候选时中断，尚未运行完整评测。",
+      "solution": "每个门控编译区域单独创建代码对象，隔离不同候选的后端守卫。同一区域的各层和动态长度继续共享编译结果，保持默认上限 8 和 256。修复提交 121fe1f4a。",
+      "evidence": "各候选创建独立后端却引用同一 _gate 代码对象，Dynamo 将后端守卫累计到同一缓存。P800 和 Torch 2.9 主机对照均报 FailOnRecompileLimitHit。修复后 12 个后端、2 种布局、3 种长度的 72 次调用逐位正确，仅编译 24 次。",
+      "status": "本地回归通过，修复版多候选实卡验证中。",
+      "notes": [
+        "各候选内的编译缓存与跨进程保存的模型策略分开验收。"
+      ],
+      "refs": [
+        {
+          "label": "中断回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m010-16-a/proof.json"
+        },
+        {
+          "label": "候选顺序",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m010-16-a/runs/m010-float16-h0-1797771081592902728/raw/rank-progress.json"
+        },
+        {
+          "label": "设备原始输出",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m010-16-a/runs/m010-float16-h0-1797771081592902728/raw/stdout.txt"
+        },
+        {
+          "label": "主机复现",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/cmd-1797771500341.log.zst"
+        },
+        {
+          "label": "隔离后回归",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/cmd-1797771614688.log.zst"
+        },
+        {
+          "label": "修复版运行清单",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/tasks/auto-m010-16-c/runner/runner.json"
+        }
+      ],
+      "related": [
+        "M214"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/gated_regions.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/check_gate_cache.py"
+      ]
+    },
+    {
+      "id": "M216",
+      "date": "2026-12-20",
+      "title": "BERT 在厂商注意力之后丢失动态序列长度，MiniLM 第八批停止",
+      "component": "F06 / 动态形状和厂商注意力调用",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "baseline": "统一分支 121fe1f4a，P800 build5。MiniLM FP32 的 SDPA 调用打断编译图，恢复帧将 tgt_len 固定到已见过的具体长度。7 批完成，第 8 批新长度触发默认上限。",
+      "solution": "77ec38fb1 将原厂商 SDPA 保留在推理图内，用查询长度和值张量宽度推导符号输出形状，实际输出保持与该声明相同的连续布局。只支持无梯度、无 dropout、批量和头数相同的四维输入。",
+      "evidence": "主机 18 个后端各 12 组输入只构建一张图，6 项掩码和布局检查通过。P800 FP32 与 FP16 档各有 320/320 批、4160 次图内发射，任务期无需重编译，公开输出通过，得分均与 A100 的 0.55398 相同。",
+      "status": "MiniLM 两档完整任务和公开输出通过，跨架构性能单列。",
+      "notes": [
+        "没有调高重编译上限。FP16 档自动方案实际为 2 个 FP16 和 101 个 FP32 参数张量。"
+      ],
+      "refs": [
+        {
+          "label": "旧长度守卫",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m001-32-c/runs/m001-float32-h0-1797778607438135258/raw/stdout.txt"
+        },
+        {
+          "label": "主机旧对照",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/cmd-1797778831120.log.zst"
+        },
+        {
+          "label": "主机动态长度和后端隔离",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/cmd-1797778871488.log.zst"
+        },
+        {
+          "label": "掩码、布局与外层验证",
+          "path": "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/cmd-1797778897865.log.zst"
+        },
+        {
+          "label": "MiniLM 32-e 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m001-32-e/proof.json"
+        },
+        {
+          "label": "32-e 运行边界",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m001-32-e/runs/m001-float32-h0-1797780591751057095/raw/execution.json"
+        },
+        {
+          "label": "MiniLM 16-e 实卡验收",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m001-16-e/proof.json"
+        },
+        {
+          "label": "16-e 运行边界",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/auto-m001-16-e/runs/m001-float16-h0-1797780699364083869/raw/execution.json"
+        }
+      ],
+      "related": [
+        "M213",
+        "M215"
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/vendor_sdpa.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/build_dynamic.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/check_sdpa.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/dynamic/check_resume.py"
       ]
     }
   ]
