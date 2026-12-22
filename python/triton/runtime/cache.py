@@ -286,7 +286,7 @@ def make_so_cache_key(version_hash, signature, constants, ids, **kwargs):
 
 
 @functools.lru_cache()
-def triton_key():
+def triton_key(digest_cache_dir=None):
     import pkgutil
     TRITON_PATH = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     contents = []
@@ -304,15 +304,18 @@ def triton_key():
                 contents += [hashlib.sha256(f.read()).hexdigest()]
 
     # backend
-    libtriton_hash = hashlib.sha256()
     ext = sysconfig.get_config_var("EXT_SUFFIX").split(".")[-1]
-    with open(os.path.join(TRITON_PATH, "_C", f"libtriton.{ext}"), "rb") as f:
-        while True:
-            chunk = f.read(1024**2)
-            if not chunk:
-                break
-            libtriton_hash.update(chunk)
-    contents.append(libtriton_hash.hexdigest())
+    library = os.path.join(TRITON_PATH, "_C", f"libtriton.{ext}")
+    if digest_cache_dir:
+        from triton.backends.ascend.toolchain_digest import file_sha256
+
+        contents.append(file_sha256(library, digest_cache_dir))
+    else:
+        libtriton_hash = hashlib.sha256()
+        with open(library, "rb") as f:
+            for chunk in iter(lambda: f.read(1024**2), b""):
+                libtriton_hash.update(chunk)
+        contents.append(libtriton_hash.hexdigest())
     # language
     language_path = os.path.join(TRITON_PATH, 'language')
     for lib in pkgutil.walk_packages([language_path], prefix="triton.language."):
@@ -322,5 +325,8 @@ def triton_key():
 
 
 def get_cache_key(src, backend, backend_options, env_vars):
-    key = f"{triton_key()}-{src.hash()}-{backend.hash()}-{backend_options.hash()}-{str(sorted(env_vars.items()))}"
-    return key
+    digest_cache_dir = None
+    if getattr(getattr(backend, "target", None), "backend", None) == "npu":
+        digest_cache_dir = os.getenv("TRITON_ASCEND_DIGEST_CACHE_DIR")
+    version = triton_key(digest_cache_dir) if digest_cache_dir else triton_key()
+    return f"{version}-{src.hash()}-{backend.hash()}-{backend_options.hash()}-{str(sorted(env_vars.items()))}"

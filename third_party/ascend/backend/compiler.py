@@ -34,6 +34,7 @@ from typing import Any, Dict, Optional, Tuple, Union
 
 from flagtree import _flagprism  # FlagPrism
 from triton._C.libtriton import ir, passes, ascend
+from triton.backends.ascend.toolchain_digest import file_sha256
 from triton.backends.ascend.utils import (
     _check_bishengir_api_change,
     _check_bishengir_able_save_ir,
@@ -1259,9 +1260,16 @@ class AscendBackend(BaseBackend):
 
     @functools.lru_cache()
     def hash(self):
-        # TODO fetch compiler version
-        version_key = self.target
-        return str(version_key)
+        directory = os.getenv("TRITON_ASCEND_DIGEST_CACHE_DIR")
+        if not directory and os.getenv("TRITON_ASCEND_TOOLCHAIN_FINGERPRINT") != "1":
+            return str(self.target)
+
+        compiler_path, _ = _get_npucompiler_path()
+        compiler = Path(compiler_path).resolve(strict=True)
+        digest = file_sha256(compiler, directory)
+        # The Ascend options hash already includes the installed CANN version file.
+        identity = (str(self.target), str(compiler), digest)
+        return hashlib.sha256("\0".join(identity).encode("utf-8")).hexdigest()
 
     def get_module_map(self) -> Dict[str, ModuleType]:
         return {}
