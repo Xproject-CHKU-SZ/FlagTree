@@ -10,11 +10,20 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+REAL_ROOT = Path(__file__).resolve().parents[2]
+# Keep historical links stable when the workspace is moved behind a symlink.
+project_alias = Path('/home/f/Documents/FlagTree')
+ROOT = project_alias if project_alias.is_dir() and project_alias.samefile(REAL_ROOT) else REAL_ROOT
 sys.path.insert(0, str(ROOT))
 from scripts.log_archive import LogPath
 
-OUT = Path(__file__).resolve().parent
+def evidence_path(path):
+    resolved = path.resolve()
+    if resolved.is_relative_to(REAL_ROOT):
+        return ROOT / resolved.relative_to(REAL_ROOT)
+    return resolved
+
+OUT = ROOT / 'reports/issue-fixes'
 ARCHIVE = ROOT / 'work/2026-11-13/flagtree-101-review'
 OLD = ROOT / 'work/2026-11-12/f06-issue-pr-review'
 DIAG = ROOT / 'work/2026-11-19/flaggems-diagnosis'
@@ -42,7 +51,7 @@ def ref(label, path):
     # Emit a clickable physical link while preserving the original record key.
     path = LogPath(path).physical()
     assert path.exists(), path
-    return {'label':label,'path':str(path.resolve())}
+    return {'label':label,'path':str(evidence_path(path))}
 
 def link(r):
     return f"[{r['label']}](<{r['path']}>)"
@@ -74,7 +83,7 @@ for row in source['items']:
     p=ARCHIVE/row.get('links',{}).get('issue','__missing__')
     if p.is_file():
         patch_path=p.parent/'review.patch'
-        if patch_path.exists() and not any(r['path']==str(patch_path.resolve()) for r in item['refs']):
+        if patch_path.exists() and not any(r['path']==str(evidence_path(patch_path)) for r in item['refs']):
             item['refs'].append(ref('历史审阅差异',patch_path))
     if row['id'] in ('F23','F30','F31'):
         item['status']='本地绕行，回归通过'
@@ -414,6 +423,8 @@ sdk_records = json.loads(sdk_records_path.read_text())
 for extra in [*benchmark_updates['items'], *sdk_records]:
     assert extra['id'] not in by_id, extra['id']
     extra = dict(extra)
+    extra.setdefault('historical_status', '')
+    extra.setdefault('notes', [])
     extra['refs'] = [ref(r['label'], r['path']) for r in extra['refs']]
     items.append(extra)
     by_id[extra['id']] = extra
@@ -451,6 +462,8 @@ for i in items:
             if r not in i['refs']:i['refs'].append(r)
 
 groups=['本次 FlagGems 诊断','后续整模型集成','全清单测试与环境兼容','FlagTree 源码','XPU 工具包与预编译链路','本地 F06 与集成','历史线索与未解决项']
+# Keep the curated order, and include maintenance groups introduced by the local index.
+groups.extend(sorted({item['group'] for item in items}.difference(groups)))
 scope=f"保留原始 101 项编号，补充 11 项 FlagGems 诊断、8 项整模型接入与 {len(benchmark_updates['items'])} 项全清单测试记录和 {len(sdk_records)} 项 P800 SDK 接口记录，共 {len(items)} 条查询记录。部分问题尚未修复，不同条目也可能涉及相同的根因。"
 latest = max(i['date'] for i in items)
 intro='''# FlagTree 问题修复索引

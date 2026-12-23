@@ -1,0 +1,85 @@
+# P800 精度验收运行说明 · batch4.7
+
+**镜像名称**　`flagtree-p800:eager-20261208-batch4.7`
+
+四台 P800 均已安装同一镜像，共用只读模型和数据集。任选一台有健康空闲卡的服务器，在宿主机 Bash 中执行下列命令。需要 Docker 和设备操作权限。**本轮只验收精度，不设性能门槛。**
+
+## 2026 年 12 月 23 日复测
+
+四台机器的同名镜像已更新到 `6bbd9dbb7fb1`。原配置 124、132、481、553 四项完整任务均恢复 12 月 8 日得分。132 按原设置使用 FP32，额外强制 FP16 未通过。命令、模型编号和共享路径不变。
+
+原 749 项队列已收齐回执，无未派发项。跨批次计 626 项达标，其中 12 月 8 日已达标的 637 项中有 622 项达标。运行前需取得项目租约、排除异常及占用，按项目流程在运行前后做原生自检。
+
+[四项运行与核验](整模复测/四项复测-20261223.md) · [749 项进度](整模复测/retest/README.md) · [逐项结果](整模复测/retest/models.csv) · [当前镜像发布记录](release.json)
+
+## 1. 在任意一台服务器上跑首批 16 项
+
+先确认调度分配，再从 `xpu_smi` 核对卡状态。仅使用已分配、健康且空闲的物理卡。跳过异常、占用、预留冲突或状态未知的卡。每次运行生成独立批次名，便于重复验收。
+
+```bash
+cd /data_427/zhaoweiming/p800-eager-20261208/launch/eager-20261208-batch4.7
+unset P800_DETACH P800_MODEL_DIR P800_HUB P800_OUT
+IDS=1,2,6,13,14,17,22,33,41,45,46,50,90,94,117,129
+python3 p800.py plan --only "$IDS"
+xpu_smi
+```
+
+预检应显示 `selected=16`、`available=16`。在同一终端继续执行。自检失败时停止使用该卡。
+
+```bash
+read -r -p '输入已分配的健康空闲物理卡号 ' CARD
+RUN="accept16-$(date +%Y%m%d-%H%M%S)-$$"
+echo "本次批次名 $RUN"
+python3 p800.py "$CARD" check &&
+python3 p800.py "$CARD" batch --run "$RUN" --only "$IDS"
+```
+
+## 2. 核对精度与导出结果
+
+```bash
+python3 p800.py report --run "$RUN" --only "$IDS"
+python3 p800.py report --run "$RUN" --only "$IDS" --csv > "$HOME/$RUN.csv"
+```
+
+首批全部达标时，汇总应同时显示 `selected=16`、`scored=16`、`pass=16`、`pending=0`、`complete=true`。`all_prior_preserved` 针对历史达标的 637 项，不用于判断这 16 项。
+
+评测采用原配置 P800 eager，关闭 FlagGems 和 F06。对照 `20261119` 同批 `A100.json` 中同模型的 `score_flag_gems_off`，按完整任务主指标计算 `abs((P800 得分 − A100 得分) / A100 得分) < 0.05`。基准缺失或为零时单列为不可比，缺分不计通过。
+
+原始回执保存在 `/data_427/zhaoweiming/p800-eager-20261208/runs/<批次名>/cases/`。重新登录后，进入同一启动目录，重新设置 `IDS` 和原批次名 `RUN` 即可查询。
+
+## 3. 可选全量评测
+
+沿用第 1 步的启动目录和卡号。全量清单有 749 项，四机预检均有 747 项资源可用。506、529 号缺少指定快照，均不属于历史达标的 637 项。仅复测历史达标集合时，将 `SCOPE=all` 改为 `SCOPE=pass637`。
+
+```bash
+SCOPE=all
+FULL_RUN="accept-${SCOPE}-$(date +%Y%m%d-%H%M%S)-$$"
+echo "全量批次名 $FULL_RUN"
+python3 p800.py plan --scope "$SCOPE"
+python3 p800.py "$CARD" check &&
+python3 p800.py "$CARD" batch --run "$FULL_RUN" --scope "$SCOPE"
+python3 p800.py report --run "$FULL_RUN" --scope "$SCOPE"
+```
+
+全量模式遇到缺快照项时批跑命令可能返回 `2`，可继续查询已完成项。若返回 `42`，请暂停使用该卡并核查设备状态。
+
+## 首批模型清单
+
+| 编号 | 模型 | 评测任务 |
+|---:|---|---|
+| 1 | sentence-transformers/all-MiniLM-L6-v2 | NanoMSMARCORetrieval |
+| 2 | BAAI/bge-m3 | NanoMSMARCORetrieval |
+| 6 | sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 | NanoMSMARCORetrieval |
+| 13 | moka-ai/m3e-base | NanoMSMARCORetrieval |
+| 14 | nomic-ai/nomic-embed-text-v1.5 | NanoMSMARCORetrieval |
+| 17 | shibing624/text2vec-base-chinese | NanoMSMARCORetrieval |
+| 22 | BAAI/bge-large-zh-v1.5 | NanoMSMARCORetrieval |
+| 33 | BAAI/bge-base-en-v1.5 | NanoMSMARCORetrieval |
+| 41 | intfloat/multilingual-e5-small | NanoMSMARCORetrieval |
+| 45 | maidalun1020/bce-embedding-base_v1 | NanoMSMARCORetrieval |
+| 46 | intfloat/multilingual-e5-base | NanoMSMARCORetrieval |
+| 50 | sentence-transformers/LaBSE | NanoMSMARCORetrieval |
+| 90 | cointegrated/rubert-tiny2 | NanoMSMARCORetrieval |
+| 94 | openai/clip-vit-base-patch16 | Flickr30kT2IRetrieval |
+| 117 | jinaai/jina-embeddings-v2-small-en | NanoMSMARCORetrieval |
+| 129 | OFA-Sys/chinese-clip-vit-base-patch16 | Flickr30kT2IRetrieval |

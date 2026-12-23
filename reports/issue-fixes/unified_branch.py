@@ -29,7 +29,7 @@ PATCHES = Path("reports/issue-fixes/submission-20261216-kl3-precision-310295e32"
 # The old F24 aggregate includes regression-only cases and patches outside
 # PR 1643. Keep the historical association, but only count the code in the PR.
 F24_SCOPE = {"F24","M170","U43"}
-BUILDS = ["build3", "build4", "build5", "build7"]
+BUILDS = ["build3", "build4", "build5", "build7", "build8", "build9", "build10-r1", "build11-r1"]
 DIAG = "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219/diagnosis/priority10"
 RETEST = Path(DIAG).parents[1].with_name("pr32-f06-749-20261219-build5-v25")
 OPS = RETEST.with_name("pr32-f06-749-20261219-build5-queue") / "diagnosis/delegated-tuning/paired/operators"
@@ -173,6 +173,141 @@ def verified_build7(builds):
         assert abs(check["score"]/check["a100"]-1) < 0.05
         label += f" · [m049 新调度 FP{precision} 得分 {check['score']:.5f}](../../../../{path})"
     return label
+
+
+def verified_build8(builds):
+    path = OPS/"auto/joint/reunion/speed/codegen/dispatch/m231"
+    data = read(path/"summary.json")
+    build = builds[data["compiler"]]
+    assert build["build"] == "build8" and data["lib"] == build["lib"]
+    assert data["commit"] == build["commit"] and data["device_runs"] == 0
+    kernels = read(path/"kernels.json")
+    changed = {key for key, row in kernels.items()
+               if row["versions"]["build7"]["sha"] != row["versions"]["build8"]["sha"]}
+    assert len(kernels) == data["kernels"] and changed == set(data["changed"])
+    for name in changed:
+        versions = kernels[name]["versions"]
+        assert versions["build8"]["lib"] == build["lib"]
+        assert versions["history"]["sha"] == versions["build8"]["sha"]
+        assert versions["history"]["llvm_body"] == versions["build8"]["llvm_body"]
+    assert data["tests8"] == {"passed": 14} and data["unchanged"] == 133
+    run = verified_m231_run(builds, path, 0, "build8")
+    assert run["passed"] == 731 and len(run["rows"]) == 738
+    assert len([r for r in run["rows"] if not r["ok"] and r["key"].startswith("scan-i64-")]) == 7
+    return (f"[M231 离线核对 {len(kernels)} 组，{len(changed)} 组恢复历史机器码]"
+            f"(../../../../{path}/README.md) · [P800 原核 12/12，宽扫描另有 7 项失败](../../../../{path}/p800/README.md)")
+
+
+def verified_m231_run(builds, path, i, name):
+    entry = read(path/"p800/verified.json")["runs"][i]
+    b = builds[entry["tree"]]
+    folder = Path(entry["receipt"])
+    assert b["build"] == name and b["commit"] == entry["commit"]
+    assert sha(folder/"receipts.tgz") == entry["archive"] == read(folder/"archive.json")["sha"]
+    assert read(folder/"release.json")["closed"] and read(folder/"raw/remote-release.json")["closed"]
+    for tag in ("native-health", "native-health-after"):
+        gate = read(folder/"raw"/(tag+".json"))
+        assert gate["rc"] == 0 and gate["health.json"]["state"] == "passed"
+    run = read(folder/"raw/execution.json")
+    assert run["tree"] == b["tree"] and run["lib"] == b["lib"] == entry["lib"]
+    if i in (0, 1):
+        assert len(run["rows"]) == run["actual_launches"] == entry["tests"]
+        assert all(r["launch"]["count"] == 1 and not r["launch"]["errors"] for r in run["rows"])
+        detail = read(path/"kernels.json")
+        for key in read(path/"summary.json")["changed"]:
+            image = folder/"raw/evidence"/(key+".xpubin")
+            assert sha(image) == run["images"][key]["sha"] == detail[key]["versions"]["history"]["sha"]
+            assert sum(r["ok"] for r in run["rows"] if r["key"] == key) == 3
+    return run
+
+
+def verified_build9(builds):
+    path = OPS/"auto/joint/reunion/speed/codegen/dispatch/m231"
+    run = verified_m231_run(builds, path, 1, "build9")
+    assert run["phase"] == "done" and run["passed"] == len(run["rows"]) == 830
+    assert all(r["ok"] and all(c["guards"] and not c["bad"] for c in r["checks"]) for r in run["rows"])
+    assert sum(r["key"].startswith("scan-i64-") for r in run["rows"]) == 128
+    unit = verified_m231_run(builds, path, 2, "build9")
+    assert unit["rc"] == 0 and len(unit["tests"]) == 78 and set(unit["tests"].values()) == {"passed"}
+    assert len(unit["launches"]) == 246 and all(a["count"] == 1 and not a["errors"] for a in unit["launches"])
+    return f"[P800 原核与保护区 830/830，含宽扫描 128/128，独立 JIT 测试 78/78](../../../../{path}/p800/README.md)"
+
+
+def offline_build11(builds):
+    root = OPS/"auto/joint/reunion/build11"
+    proof = read(root/"offline.json")
+    build = builds[proof["compiler"]]
+    assert build["build"] == "build11-r1" and build["lib"] == proof["lib"]
+    assert build["commit"] == read(root/"commits.json")["compiler"]
+    assert proof["stage"] == build["stage"] and proof["isa"] == sha(root/"isa.json")
+    assert proof["host_sha"] == sha(Path(proof["host"]))
+    assert proof["pytest"]["ir"] == 22 and len(proof["controls"]) == 204
+    kernels = list(read(root/"isa.json")["code"].values())
+    assert len(kernels) == 8 and all(not k["unverified"] for k in kernels)
+    changed = [k for k in kernels if k["meta"]["sha"] != k["prior"]["sha"]]
+    assert len(changed) == 4 and all(k["reads"] == {"2":64, "dynamic":1}
+                                      and k["prior"]["reads"] == {"2":64, "8":64} for k in changed)
+    return (f"[M231 多行读取，4 核恢复限长传输，204 份对照不变，实卡待验]"
+            f"(../../../../{root}/README.md)")
+
+
+def verified_build10(builds):
+    root = OPS/"auto/joint/reunion/build9"
+    audit = read(root/"diagnostics/verification.json")
+    run = root/audit["folder"]
+    raw = run/"raw"
+    build = builds[audit["stage"]]
+    assert build["build"] == "build10-r1" and build["lib"] == audit["lib"]
+    assert build["commit"] == read(COMPILER/"build10-r1/origin.json")["commit"]
+    assert audit["guarded"] and audit["health"]["released"]
+    assert sha(run/"receipts.tgz") == audit["health"]["archive"] == read(run/"archive.json")["sha"]
+    assert read(run/"release.json")["closed"] and read(raw/"remote-release.json")["closed"]
+    for tag in ("native-health", "native-health-after"):
+        health = read(raw/(tag+".json"))
+        assert health["rc"] == 0 and health["health.json"]["state"] == "passed"
+    assert read(raw/"completion.json")["rc"] == 0
+    ex = read(raw/"execution.json")
+    assert ex["phase"] == "done" and ex["lib"] == build["lib"] and ex["tree"] == build["tree"]
+    assert not ex["uses_embedding"] and ex["images"] == audit["images"]
+    assert len(ex["trials"]) == ex["actual_launches"] == audit["launches"] == 324
+    assert ex["unit"] == audit["unit"] and len(ex["unit"]) == 96
+    assert {tuple(v) for v in ex["unit"]} == {
+        (block,n) for block in (16,32,64,128,256,512)
+        for n in (15,16,17,31,32,33,63,64,65,127,128,129,195,257,270,513)}
+    assert all(t["input"]["guards"] and not t["input"]["bad"] and t["positions"]["guards"] and not t["untouched"]
+               and t["launch"]["count"] == 1 and not t["launch"]["errors"] for t in ex["trials"])
+    new = [t for t in ex["trials"] if t["image"].startswith("new")]
+    old = [t for t in ex["trials"] if t["image"] == "old32"]
+    assert len(new) == 260 and all(not t["out_of_bounds"] and not t["positions"]["bad"] for t in new)
+    assert len(old) == 64 and all(t["out_of_bounds"] for t in old)
+    for kind in ("data", "ordered"):
+        def series(rows):
+            return [(t["input"]["observed"], t["positions"]["expected"]) for t in rows if t["kind"] == kind]
+        assert series(new) == series(old) and len(series(new)) == 32
+    model = read(root/"audit.json")["results"]["m007-16"]
+    proof = read(root/"diagnostics/position-full.json")
+    assert model["compiler"] == audit["stage"] and model["lib"] == build["lib"]
+    assert model["commit"] == build["commit"] and proof["receipt"] == model["folder"]
+    full = root/model["folder"]
+    assert model["health"]["released"] and sha(full/"receipts.tgz") == model["health"]["archive"]
+    assert read(full/"release.json")["closed"] and read(full/"raw/remote-release.json")["closed"]
+    for name in ("native-health", "native-health-after"):
+        assert read(full/"raw"/(name+".json"))["health.json"]["state"] == "passed"
+    assert read(full/"raw/completion.json")["rc"] == 0
+    assert read(full/"raw/runtime.json")["lib"] == build["lib"]
+    trace = read(full/"raw/coverage.json")
+    rows = read(full/"raw/length-result.json")["rows"]
+    assert sha(full/"raw/coverage.json") == proof["coverage_sha"]
+    assert len(rows) == len(trace["batches"]) == 320 and sum(r["count"] for r in rows) == 5093
+    assert rows[316] == proof["pair"] and trace["batches"][316] == proof["coverage"]
+    assert rows[316]["shape"] == [16,270] and rows[316]["digest"] == proof["input_sha"]
+    assert all(a["digest"] == b["digest"] and a["route"] == b["route"]
+               for a,b in zip(rows,trace["batches"],strict=True))
+    ex = read(full/"raw/execution.json")
+    assert ex["phase"] == "done" and ex["covered_batches"] == trace["covered"] == 297
+    assert ex["score"] == ex["a100"] == model["score"] == model["a100"] == 0.63447
+    assert model["output_pass"] == model["output_count"] == 1
+    return f"[P800 位置索引 260/260，短行原核对照 0/64，JIT 96/96，MPNet FP16 完整 320 批，得分 0.63447](../../../../{root}/README.md)"
 
 
 def component_for(files):
@@ -329,6 +464,11 @@ flowchart LR
  A --> B["M209 独立掩码写回<br/>build4"]
  B --> C["M210 SDNN 并发转换<br/>build5"]
  C --> D["M212 行扫描同步<br/>build7"]
+ D --> E["M231 前缀掩码读取<br/>build8"]
+ E --> F["M212 多列扫描同步<br/>build9"]
+ F --> G["M212、M230 短行分组扫描<br/>build10-r1"]
+ G --> H["M231 多行连续掩码读取<br/>build11-r1，离线核验"]
+ H -. 配套复测 .-> S["F06 归约候选与计时复核<br/>待上卡"]
  A -. 原批次搭配 .-> R["F06 v19 与任务运行器"]
 ~~~
 
@@ -339,7 +479,11 @@ flowchart LR
 """
     labels = {"build3":"四机原回执，10 项整模复核", "build4":"P800 融合核及独立掩码回归，整模见复测报告",
               "build5":verified_build5(builds) or "编译器离线并发重放",
-              "build7":verified_build7(builds)}
+              "build7":verified_build7(builds),
+              "build8":verified_build8(builds),
+              "build9":verified_build9(builds),
+              "build10-r1":verified_build10(builds),
+              "build11-r1":offline_build11(builds)}
     proof = Path(DIAG)/"attribution.json"
     if proof.is_file():
         pair = read(proof).get("paired",{})
