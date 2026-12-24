@@ -24,3 +24,43 @@ launch failures and output differences never trigger a retry here.
 
 Run `python -m unittest discover -s third_party/ascend/unittest/pytest_ut -p test_artifact_cache.py`
 with the Ascend backend installed. These tests use only temporary files.
+
+## Controlled fallback
+
+An ordinary call always propagates lowering errors. To opt in for one
+synchronous inference operator, supply the actual JIT function, an Ascend
+lowering stage, an exact exception type and a predicate for a known diagnostic.
+Use an independent native operation with the same inputs. For example, a
+caller with a validated compiler diagnostic can scope one call as follows.
+
+```python
+from triton.backends.ascend.controlled_fallback import CompileCase, run_with_fallback
+
+case = CompileCase(kernel, "ttadapter", RuntimeError, matches_known_diagnostic)
+result = run_with_fallback(
+    lambda: compiled_op(x),
+    case=case,
+    eager=lambda: native_op(x),
+    synchronize=torch.npu.synchronize,
+    observe=events.append,
+)
+```
+
+Omit `eager` for strict mode. The compiler records the actual lowering
+exception and cause inside this call. Only the identical escaping exception
+from a single compilation of that kernel can invoke the callback, once.
+The predicate must return `True`. Errors in synchronization, native execution,
+disk I/O, device loading or launch propagate. Returned values are never a
+fallback trigger. Check outputs independently against the native reference.
+
+For one exclusively owned module instance, use
+`with route_module(module, case=case, guard=guard, eager=native, synchronize=sync):`.
+The guard and native callback receive the module followed by the original
+forward arguments. Validate inference mode, placement, dtype and shape in
+the guard. The original binding is restored on exit. No registrations change.
+Use only a pure single-kernel operation. The caller must exclude mutations,
+prior launches, autotuning and asynchronous compilation. Never pass a native
+callback that would re-enter the same route.
+
+Run `python -m unittest discover -s third_party/ascend/unittest/pytest_ut -p test_controlled_fallback.py`
+for strict, fallback, restoration and negative cases.

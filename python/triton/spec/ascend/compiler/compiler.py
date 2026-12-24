@@ -9,7 +9,8 @@ from ..backends.compiler import BaseBackend, GPUTarget
 from .. import __version__, knobs
 from flagtree import _flagprism  # FlagPrism
 from ..runtime.autotuner import OutOfResources
-from ..runtime.cache import get_cache_manager, get_dump_manager, get_override_manager, get_cache_key, triton_key
+from ..runtime.cache import get_cache_manager, get_dump_manager, get_override_manager, get_cache_key
+from ..runtime.cache import triton_key as triton_key
 from ..runtime.driver import driver
 from ..tools.disasm import get_sass
 from .errors import MLIRCompilationError
@@ -225,6 +226,8 @@ class CompileTimer:
 
 
 def compile(src, target=None, options=None, _env_vars=None):
+    from ..backends.ascend.controlled_fallback import _begin_compile
+    _begin_compile(src)
     compilation_listener = knobs.compilation.listener
     timer = CompileTimer() if compilation_listener else None
     context = None
@@ -394,7 +397,10 @@ def _lower(src, backend, options, target, env_vars, hash, context, ir_source, fi
                 error_detail += f"\n\n[INFO]: The compiled kernel cache is in {fn_cache_manager.cache_dir}\n\n"
             else:
                 error_detail += f"\n\n[INFO]: The compiled kernel cache is {file_name}.{ext}\n\n"
-            raise MLIRCompilationError(stage_name, error_detail) from e
+            from ..backends.ascend.controlled_fallback import _record_failure
+            error = MLIRCompilationError(stage_name, error_detail)
+            _record_failure(src, ext, error, e)
+            raise error from e
         ir_filename = f"{file_name}.{ext}"
         if fn_override_manager is None:
             # Users can override kernels at scale by setting `ir_override` in autotune config

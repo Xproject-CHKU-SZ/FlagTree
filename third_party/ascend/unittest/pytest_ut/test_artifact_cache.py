@@ -71,8 +71,9 @@ class ArtifactCacheTest(unittest.TestCase):
         self.assertEqual(legacy.read_bytes(), b"legacy")
 
     def test_incomplete_or_wrong_generation_never_published(self):
-        for key, backend, executable in (("wrong", "npu", b"x"), ("key", "cpu", b"x"),
-                                         ("key", "npu", b""), ("key", "npu", None)):
+        for key, backend, executable in (("wrong", "npu", b"x"), ("key", "cpu", b"x"), ("key", "npu", b""),
+                                         ("key", "npu", None)):
+
             def build(writer):
                 writer.put(json.dumps(dict(hash=key, target=dict(backend=backend))), "k.json")
                 if executable is not None:
