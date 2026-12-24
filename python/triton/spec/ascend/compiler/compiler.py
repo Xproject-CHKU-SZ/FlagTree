@@ -226,8 +226,8 @@ class CompileTimer:
 
 def compile(src, target=None, options=None, _env_vars=None):
     compilation_listener = knobs.compilation.listener
-    if compilation_listener:
-        timer = CompileTimer()
+    timer = CompileTimer() if compilation_listener else None
+    context = None
 
     if target is None:
         target = driver.active.get_current_target()
@@ -257,22 +257,37 @@ def compile(src, target=None, options=None, _env_vars=None):
     key = get_cache_key(src, backend, options, env_vars=env_vars)
     hash = hashlib.sha256(key.encode("utf-8")).hexdigest()
     fn_cache_manager = get_cache_manager(hash)
-    # For dumping/overriding only hash the source as we want it to be independent of triton
-    # core changes to make it easier to track kernels by hash.
-    enable_override = knobs.compilation.override
-    enable_ir_dump = knobs.compilation.dump_ir
-    store_only_binary = knobs.compilation.store_binary_only
-    fn_override_manager = get_override_manager(src.hash()) if enable_override else None
-    fn_dump_manager = get_dump_manager(src.hash()) if enable_ir_dump else None
     # Pre-truncate the file name here to avoid hitting the 255 character limit on common platforms.
     # The final file name in the cache will have a format of f"{filename}.{ext}.tmp.pid_{pid}_{uuid}".
     # A PID string can be 5-character long. A UUID string has typically 36 characters. Let's truncate
     # the file name to 150 characters to be safe.
     file_name = src.name[:150]
     metadata_filename = f"{file_name}.json"
+    always_compile = knobs.compilation.always_compile
+    from ..runtime.cache import FileCacheManager
+
+    def lower(writer, group, *, verified=False):
+        return _lower(src, backend, options, target, env_vars, hash, context, ir_source, file_name, writer, group,
+                      timer, verified)
+
+    if (os.getenv("TRITON_ASCEND_CACHE_INTEGRITY") == "1" and target.backend == "npu"
+            and type(fn_cache_manager) is FileCacheManager):
+        from ..backends.ascend.artifact_cache import ArtifactCache
+
+        cache = ArtifactCache(fn_cache_manager, metadata_filename, f"{file_name}.{backend.binary_ext}", hash,
+                              vars(target))
+
+        def load(paths, contents):
+            return CompiledKernel(src, paths, hash, verified_files=contents)
+
+        kernel, hit = cache.get_or_build(lambda writer: lower(writer, {}, verified=True), load, force=always_compile)
+        if compilation_listener:
+            compilation_listener(src=src, metadata=kernel.metadata._asdict(), metadata_group=kernel.metadata_group,
+                                 times=timer.end(), cache_hit=hit)
+        return kernel
+
     metadata_group = fn_cache_manager.get_group(metadata_filename) or {}
     metadata_path = metadata_group.get(metadata_filename)
-    always_compile = knobs.compilation.always_compile
     if not always_compile and metadata_path is not None:
         # cache hit!
         res = CompiledKernel(src, metadata_group, hash)
@@ -286,6 +301,27 @@ def compile(src, target=None, options=None, _env_vars=None):
             )
         return res
 
+    metadata = lower(fn_cache_manager, metadata_group)
+    fn_cache_manager.put_group(metadata_filename, metadata_group)
+    # notify any listener
+    if compilation_listener:
+        compilation_listener(src=src, metadata=metadata, metadata_group=metadata_group, times=timer.end(),
+                             cache_hit=False)
+    # return handle to compiled kernel
+    return CompiledKernel(src, metadata_group, hash)
+
+
+def _lower(src, backend, options, target, env_vars, hash, context, ir_source, file_name, fn_cache_manager,
+           metadata_group, timer, verified):
+    metadata_filename = f"{file_name}.json"
+    compilation_listener = timer is not None
+    # For dumping/overriding only hash the source as we want it to be independent of triton
+    # core changes to make it easier to track kernels by hash.
+    enable_override = knobs.compilation.override
+    enable_ir_dump = knobs.compilation.dump_ir
+    store_only_binary = knobs.compilation.store_binary_only
+    fn_override_manager = get_override_manager(src.hash()) if enable_override else None
+    fn_dump_manager = get_dump_manager(src.hash()) if enable_ir_dump else None
     # initialize metadata
     metadata = {
         "hash": hash,
@@ -375,8 +411,9 @@ def compile(src, target=None, options=None, _env_vars=None):
             module=next_module,
             metadata=metadata,
         )
-        # If TRITON_STORE_BINARY_ONLY is 1, only store cubin/hsaco/json
-        if (not store_only_binary) or (ext in ("cubin", "hsaco", "json")):
+        # Verified groups require the actual executable even in binary-only mode.
+        keep = verified and ext in (backend.binary_ext, use_ir_loc)
+        if not store_only_binary or ext in ("cubin", "hsaco", "json") or keep:
             metadata_group[ir_filename] = fn_cache_manager.put(next_module, ir_filename)
         if fn_dump_manager is not None:
             fn_dump_manager.put(next_module, ir_filename)
@@ -394,7 +431,6 @@ def compile(src, target=None, options=None, _env_vars=None):
     # write-back metadata
     metadata_group[metadata_filename] = fn_cache_manager.put(json.dumps(metadata, default=vars), metadata_filename,
                                                              binary=False)
-    fn_cache_manager.put_group(metadata_filename, metadata_group)
     # Compilation completed, disabling multithreading in context.
     # This is needed to safely finalize threads pool inside context: if current process forks before
     # python GC deletes context object, thread pool in child process will be invalid, which could
@@ -407,12 +443,7 @@ def compile(src, target=None, options=None, _env_vars=None):
     if not knobs.compilation.enable_asan:
         context.disable_multithreading()
 
-    # notify any listener
-    if compilation_listener:
-        compilation_listener(src=src, metadata=metadata, metadata_group=metadata_group, times=timer.end(),
-                             cache_hit=False)
-    # return handle to compiled kernel
-    return CompiledKernel(src, metadata_group, hash)
+    return metadata
 
 
 def make_backend(target: GPUTarget) -> BaseBackend:
@@ -458,10 +489,13 @@ def _raise_error(err, *args, **kwargs):
 
 class CompiledKernel:
 
-    def __init__(self, src, metadata_group, hash):
+    def __init__(self, src, metadata_group, hash, *, verified_files=None):
         from collections import namedtuple
-        metadata_path = next((Path(p) for c, p in metadata_group.items() if c.endswith(".json")))
-        metadata = json.loads(metadata_path.read_text())
+        if verified_files is None:
+            metadata_path = next(Path(p) for c, p in metadata_group.items() if c.endswith(".json"))
+            metadata = json.loads(metadata_path.read_text())
+        else:
+            metadata = json.loads(verified_files[f"{src.name[:150]}.json"])
         metadata['cluster_dims'] = tuple(metadata['cluster_dims'])
         # JSON serialization dumps the target as a dict. Restore it to a GPUTarget.
         target = metadata['target']
@@ -477,11 +511,16 @@ class CompiledKernel:
         asm_files = [Path(p) for c, p in metadata_group.items() if not c.endswith(".json")]
         binary_ext = backend.binary_ext
         binary_extensions = getattr(backend, 'binary_extensions', {binary_ext})
-        self.asm = AsmDict({
-            file.suffix[1:]:
-            file.read_bytes() if file.suffix[1:] in binary_extensions else file.read_text()
-            for file in asm_files
-        })
+
+        def read_asm(file):
+            binary = file.suffix[1:] in binary_extensions
+            if verified_files is None:
+                return file.read_bytes() if binary else file.read_text()
+            # Use the bytes we verified, even if the file subsequently changes.
+            body = verified_files[file.name]
+            return body if binary else body.decode("utf-8")
+
+        self.asm = AsmDict({file.suffix[1:]: read_asm(file) for file in asm_files})
         self.metadata_group = metadata_group
         self.kernel = self.asm[binary_ext]
         # binaries are lazily initialized
