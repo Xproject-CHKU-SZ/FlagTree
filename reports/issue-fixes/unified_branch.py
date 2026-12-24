@@ -29,7 +29,7 @@ PATCHES = Path("reports/issue-fixes/submission-20261216-kl3-precision-310295e32"
 # The old F24 aggregate includes regression-only cases and patches outside
 # PR 1643. Keep the historical association, but only count the code in the PR.
 F24_SCOPE = {"F24","M170","U43"}
-BUILDS = ["build3", "build4", "build5", "build7", "build8", "build9", "build10-r1", "build11-r1"]
+BUILDS = ["build3", "build4", "build5", "build7", "build8", "build9", "build10-r1", "build11-r1", "build12-r1", "build13"]
 DIAG = "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219/diagnosis/priority10"
 RETEST = Path(DIAG).parents[1].with_name("pr32-f06-749-20261219-build5-v25")
 OPS = RETEST.with_name("pr32-f06-749-20261219-build5-queue") / "diagnosis/delegated-tuning/paired/operators"
@@ -233,6 +233,71 @@ def verified_build9(builds):
     return f"[P800 原核与保护区 830/830，含宽扫描 128/128，独立 JIT 测试 78/78](../../../../{path}/p800/README.md)"
 
 
+def verified_build13(builds):
+    root = OPS/"auto/joint/reunion/build13"
+    checks = read(root/"row/offline.json")
+    build = builds[checks["compiler"]]
+    assert build["build"] == "build13" and build["commit"] == read(root/"row/commits.json")["compiler"]
+    assert checks["lib"] == build["lib"] and checks["stage"] == build["stage"]
+    assert checks["pytest"]["ir"] == 40 and checks["isa"] == sha(root/"row-isa.csv")
+    assert checks["patch"] == sha(COMPILER/"build13/m231-row.patch")
+    cases = checks["controls"]
+    assert len(cases) == 212 and all(c["old"] == c["sha"] for c in cases if c["group"] in ("guards1","pool"))
+    assert read(root/"arithmetic.json")["failed"] == 0
+    kernels = read(root/"records-D.json")
+    assert len(kernels) == 40 and sum(not c["match"] for c in kernels.values()) == 6
+    label = "行偏移读取，离线编译 40/40，设备待验证"
+    if (root/"row/verified.json").is_file():
+        data = read(root/"row/verified.json")["native"]
+        run = Path(data["raw"])
+        x = read(run/"execution.json")
+        assert data["execution"] == sha(run/"execution.json") and build["lib"] == x["lib"] and build["tree"] == x["tree"]
+        assert x["phase"] == "done" and x["passed"] == 124 and len(x["unit"]) == 102
+        assert len(x["rows"]) == 22 and all(c["ok"] for c in x["rows"])
+        assert read(run/"remote-release.json")["closed"] and read(run.parent/"release.json")["closed"]
+        assert all(read(run/(n+".json"))["health.json"]["state"] == "passed" for n in ("native-health", "native-health-after"))
+        label = "行偏移读取，P800 实卡 124/124"
+    return f"[M231 {label}](../../../../{root}/README.md)"
+
+
+def verified_build12(builds):
+    root = OPS/"auto/joint/reunion/build12"
+    proof = read(root/"proof.json")
+    checks = read(root/"offline.json")
+    run = proof["rows"]["unified"]
+    image = proof["source_image"]
+    build = builds[run["tree"]]
+    assert build["build"] == "build12-r1" and build["commit"] == read(root/"commits.json")["compiler"]
+    assert build["lib"] == checks["lib"] == image["lib"] == run["lib"]
+    assert build["tree"] == image["tree"] == checks["compiler"]
+    assert build["stage"] == checks["stage"] and sha(root/"offline.json") == proof["offline"]
+    assert checks["pytest"]["ir"] == 32 and len(checks["controls"]) == 212
+    assert image["files"] == 1409 and sha(root/"periodic.json") == checks["isa"]
+    assert read(root/"site12-1.json")["remote"]["manifest"] == image["manifest"]
+    assert proof["pr"] == sha(root/"pr2010/comparison.json")
+    revision = read(root/"pr2010/revision/revision.json")
+    assert revision["evidence"] == sha(root/"proof.json")
+    for arm, total in (("unified",92),("parent",1),("head",1),("full",289)):
+        row = proof["rows"][arm]
+        path = Path(row["source"])
+        assert sha(path/"execution.json") == row["receipt"]
+        actual = read(path/"execution.json")
+        assert actual["lib"] == row["lib"] and actual["tree"] == row["tree"]
+        assert actual["passed"] == row["passed"] == total and actual["phase"] == "done"
+        assert all(t["ok"] and all(c["guards"] and not c["bad"] for c in t["checks"]) for t in actual["rows"])
+        assert read(path/"remote-release.json")["closed"]
+        assert {t["stage"] for t in row["arm_health"]} == {"native-health","native-health-after"}
+        for health in row["arm_health"]:
+            fp = Path(health["path"])
+            assert sha(fp) == health["sha"] and read(fp)["health.json"]["state"] == "passed"
+    assert revision["tree"] == proof["rows"]["full"]["tree"] and revision["reverse_verified"]
+    for limit in (2048,1024):
+        name = f"bias_{limit}"
+        assert run["jit"][name]["sha"] == proof["rows"]["full"]["jit"][name]["sha"]
+    return (f"[M231 周期读取，统一版 P800 92/92，#2010 独立修订 289/289]"
+            f"(../../../../{root}/README.md)")
+
+
 def offline_build11(builds):
     root = OPS/"auto/joint/reunion/build11"
     proof = read(root/"offline.json")
@@ -247,8 +312,11 @@ def offline_build11(builds):
     changed = [k for k in kernels if k["meta"]["sha"] != k["prior"]["sha"]]
     assert len(changed) == 4 and all(k["reads"] == {"2":64, "dynamic":1}
                                       and k["prior"]["reads"] == {"2":64, "8":64} for k in changed)
-    return (f"[M231 多行读取，4 核恢复限长传输，204 份对照不变，实卡待验]"
-            f"(../../../../{root}/README.md)")
+    path = root/"reservation-1798030718242697277/report"
+    actual = read(path/"proof.json")
+    assert actual["native"]["passed"] == 66 and len(actual["results"]) == 6 and not actual["pending"]
+    assert all(x["score_pass"] for x in actual["results"].values())
+    return f"[M231 设备回归 66/66，六项整模任务分通过，公开输出另列](../../../../{path}/README.md)"
 
 
 def verified_build10(builds):
@@ -467,8 +535,10 @@ flowchart LR
  D --> E["M231 前缀掩码读取<br/>build8"]
  E --> F["M212 多列扫描同步<br/>build9"]
  F --> G["M212、M230 短行分组扫描<br/>build10-r1"]
- G --> H["M231 多行连续掩码读取<br/>build11-r1，离线核验"]
- H -. 配套复测 .-> S["F06 归约候选与计时复核<br/>待上卡"]
+ G --> H["M231 多行连续掩码读取<br/>build11-r1，实卡 66/66"]
+ H -. 配套复测 .-> S["F06 归约候选与计时复核<br/>六项任务得分达标"]
+ H --> I["M231 跨周期读取<br/>build12-r1，实卡 92/92"]
+ I --> J["M231 带行偏移的分段读取<br/>build13"]
  A -. 原批次搭配 .-> R["F06 v19 与任务运行器"]
 ~~~
 
@@ -483,7 +553,9 @@ flowchart LR
               "build8":verified_build8(builds),
               "build9":verified_build9(builds),
               "build10-r1":verified_build10(builds),
-              "build11-r1":offline_build11(builds)}
+              "build11-r1":offline_build11(builds),
+              "build12-r1":verified_build12(builds),
+              "build13":verified_build13(builds)}
     proof = Path(DIAG)/"attribution.json"
     if proof.is_file():
         pair = read(proof).get("paired",{})
@@ -499,6 +571,8 @@ flowchart LR
 [M212、M213 实卡验收与 m010 逐算子对照](../../../../{OPS}/README.md) · [新候选与重放说明](FlagTree/scripts/kl3_f06/cost_aware/README.md)
 
 [build5 与 F06 v25 复测](../../../../{RETEST}/restart.md) · [原失败 10 项单独统计](../../../../{RETEST}/diagnosis/priority10/README.md) · [57 项限制核查的历史版本](../../../../{RETEST}/diagnosis/priority10/limits57.md)
+
+本地 [#2010 修订及独立回归](../../../../{OPS}/auto/joint/reunion/build12/pr2010/revision/README.md)关联 Issue #2000，性能回归登记在 M231。原 32 份 PR 的重放记录保留线上版本指纹。[运行时镜像与同卡结果](../../../../{OPS}/auto/joint/reunion/build12/README.md) · [历史候选策略](../../../../{OPS}/auto/joint/reunion/build12/candidates.md)
 
 按[覆盖编号](../../../../{PATCHES}/pr-patches.csv)和[依赖关系](../../../../{PATCHES}/dependency-refs.csv)展开聚合项。例如 #2010 同时覆盖 M128 的搬运部分和 M198 的缓存复用，#1995 同时包含 M174 和 M194。原 F24 组合中的其他独立补丁与回归不计入 #1643 的源码合入数。映射只说明相关改动存在，未认证整个编号的所有路径。
 
