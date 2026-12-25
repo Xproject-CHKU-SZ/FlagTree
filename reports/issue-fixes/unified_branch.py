@@ -29,12 +29,13 @@ PATCHES = Path("reports/issue-fixes/submission-20261216-kl3-precision-310295e32"
 # The old F24 aggregate includes regression-only cases and patches outside
 # PR 1643. Keep the historical association, but only count the code in the PR.
 F24_SCOPE = {"F24","M170","U43"}
-BUILDS = ["build3", "build4", "build5", "build7", "build8", "build9", "build10-r1", "build11-r1", "build12-r1", "build13"]
+BUILDS = ["build3", "build4", "build5", "build7", "build8", "build9", "build10-r1", "build11-r1", "build12-r1", "build13",
+          "build14-m58-r1"]
 DIAG = "review-local/f06-all-models-20261119/results/pr32-f06-749-20261219/diagnosis/priority10"
 RETEST = Path(DIAG).parents[1].with_name("pr32-f06-749-20261219-build5-v25")
 OPS = RETEST.with_name("pr32-f06-749-20261219-build5-queue") / "diagnosis/delegated-tuning/paired/operators"
-# These native commits predate the issue trailer convention.
-EARLY = {"7aa2fb2be": ["M204", "M205"], "f3a4777f7": ["M204"]}
+# Explicit mappings for commits without an Issue trailer (including the KL3 tile estimator).
+EARLY = {"7aa2fb2be": ["M204", "M205"], "f3a4777f7": ["M204"], "8e5c773fe": ["M217", "M251"], "e876f171e": ["M217", "M251"]}
 REVIEW = {"M01": "F06 动态 Linear 覆盖不足", "M160": "F06 可选候选未部署，模型 FP16 溢出",
           "M195": "F06 版本未覆盖", "M200": "任务入口覆盖不完整", "M208": "F06 候选上下文缺失"}
 
@@ -231,6 +232,28 @@ def verified_build9(builds):
     assert unit["rc"] == 0 and len(unit["tests"]) == 78 and set(unit["tests"].values()) == {"passed"}
     assert len(unit["launches"]) == 246 and all(a["count"] == 1 and not a["errors"] for a in unit["launches"])
     return f"[P800 原核与保护区 830/830，含宽扫描 128/128，独立 JIT 测试 78/78](../../../../{path}/p800/README.md)"
+
+
+def verified_m58(builds):
+    """Separate the compiler-only export from the actual batch4.7 P800 build."""
+    root = Path("review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-m58")
+    result = read(root/"builds.json")
+    export = result["compiler"]
+    build = builds[export["compiler"]]
+    assert build["build"] == "build14-m58-r1" and build["commit"] == export["commit"]
+    d = COMPILER / build["build"]
+    assert sha(d/"m58-row.patch") == result["patch"] and result["lib"] == build["lib"]
+    assert read(d/"origin.json") == export
+    assert git("diff", "--name-only", export["commit"]+"^", export["commit"]).splitlines() == export["paths"]
+    replay = read(Path("work/2026-12-25/f06-cold-graphs/m58-compiler")/build["build"]/"replay.json")
+    assert replay["lib"] == build["lib"] and len(replay["records"]) == 3
+    for row in replay["records"]:
+        for direction in ("lm2gm", "gm2lm"):
+            def size(sizes):
+                return sum(int(k)*v for k, v in sizes.items())
+            assert size(row["original"][direction]) == size(row["after"][direction])
+        assert sum(row["original"]["lm2gm"].values()) == 16*sum(row["after"]["lm2gm"].values())
+    return f"[M58 行掩码读写，统一分支离线回放三核。P800 单列 batch4.7 对照](../../../../{root}/README.md)"
 
 
 def verified_build13(builds):
@@ -539,6 +562,7 @@ flowchart LR
  H -. 配套复测 .-> S["F06 归约候选与计时复核<br/>六项任务得分达标"]
  H --> I["M231 跨周期读取<br/>build12-r1，实卡 92/92"]
  I --> J["M231 带行偏移的分段读取<br/>build13"]
+ J --> K["M58 整行掩码连续读写<br/>build14-m58-r1"]
  A -. 原批次搭配 .-> R["F06 v19 与任务运行器"]
 ~~~
 
@@ -555,7 +579,8 @@ flowchart LR
               "build10-r1":verified_build10(builds),
               "build11-r1":offline_build11(builds),
               "build12-r1":verified_build12(builds),
-              "build13":verified_build13(builds)}
+              "build13":verified_build13(builds),
+              "build14-m58-r1":verified_m58(builds)}
     proof = Path(DIAG)/"attribution.json"
     if proof.is_file():
         pair = read(proof).get("paired",{})

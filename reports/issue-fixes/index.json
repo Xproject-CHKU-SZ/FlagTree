@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-24",
+  "updated": "2026-12-25",
   "scope": "保留原始 101 项编号，补充 11 项 FlagGems 诊断、8 项整模型接入与 262 项全清单测试记录和 11 项 P800 SDK 接口记录，共 393 条查询记录。部分问题尚未修复，不同条目也可能涉及相同的根因。",
   "count": 393,
   "group_counts": {
@@ -504026,7 +504026,7 @@
     },
     {
       "id": "M217",
-      "date": "2026-12-24",
+      "date": "2026-12-25",
       "title": "MiniLM 变长搜索过滤了较快的固定整图调度",
       "component": "F06 / 变长候选与性能",
       "group": "本地 F06 与集成",
@@ -504132,7 +504132,22 @@
         "第 31 次实测。原来预热的图在资源操作前后和释放私有搜索缓存后为 2.109、2.102、2.106 毫秒。释放额外对象紧邻的两次轮换有 72/72 个位置分类一致。统一分支 ee328f5e6 的实测选路与共享句柄修复仍保留。此次验证只用于定位，不更新整模速度纪录。",
         "第 28 次原生自检在设备枚举时失败，第 29 次未发射，第 30 次在 Triton 缓存重命名时失败。使用 build13/ltplan/order/one-card 下的 logical_source.py、only_device_cache.py、resume31.py，分开记录物理 3 号与隔离后逻辑 0，仅向该任务路径开放缓存重命名。第 31 次在 1 号机前后原生自检验证 PCI 0000:2e:00.0。任务打开的 P800 设备采样只含 195:1 和 195:255。实卡测试使用 build13、F06 v26，诊断未写入策略缓存。",
         "build13 的新联合搜索运行包修正 xblasLt 闲置句柄滞留。原先两个搜索缓存按矩阵规格分别持有句柄，整图换柄后旧计划的清理回调仍持有原句柄，计时器局部类还会把计划保留到循环垃圾回收。joint_search/lt_resources.py 将描述符与句柄分开，仅在提交时创建句柄。reunion.py 和 reunion_release.py 限定任务范围，同线程、设备、流上的搜索复用句柄，粗搜结束清空粗搜缓存。lt_plan.py 复核时仅切换句柄，沿用输出校验及失败回滚。基于 ee328f5e6 的工作树、F06 v26 和 Triton 3.6.0 在 CPU 模拟 SDK 做计数对照，128 次提交累计创建 128→2 个，强制共享胜出后闲置 3→0 个，关闭循环垃圾回收后整图任务退出残留 4→0 个。生命周期用例创建的 28 个均已使用并销毁。尚未上 P800 验证此修改的实卡性能和慢态因果。",
-        "M217 在 P800 1 号机物理 5 号独立复测同修订 MiniLM FP32。build13 基于 ee328f5e6、F06 v26、Triton 3.6.0，按实际运行包指纹核验。joint_search/lt_resources.py 在同线程、设备、流上按需复用搜索句柄，reunion.py 在粗搜后清缓存，lt_plan.py 切换时解除原句柄引用。320 批 5093 例耗时从 2.336035 秒降至 2.316739 秒，快 0.826%，比异机历史 2.274755 秒仍多 41.984 毫秒。两版 NanoMSMARCORetrieval 的 ndcg_at_10 均为 0.55398，与 20261119 A100 FlagGems 关闭得分一致。45 个有句柄切换的候选图首次复核慢图 7→0，旧版 7 个已由共享句柄复核恢复。固定相同搜索与内核后，旧版 64 项缓存首次慢配对为新增第 107、108 个，复用句柄但保留 64 项时推迟到第 255、256 个，复用后清空缓存也为第 255、256 个。两个独立进程各扫描 288 个句柄的 41328 对，均只有同一组 34 个句柄之间的 561 对慢，单柄重复快。另测 216 组、648 个位置，创建后立即提交也可复现。释放额外句柄后原 425 个慢位置仍慢，改为单柄重复为 0 个。支持过多句柄和使用历史造成特定切换的主机提交开销，SDK 内部机制未证实。选路、运行库和物理卡差异仍限制归因，固定 bucket14 的新版内部对照仍比历史多 40.282 毫秒。两版各一次，未变更正式清单。"
+        "M217 在 P800 1 号机物理 5 号独立复测同修订 MiniLM FP32。build13 基于 ee328f5e6、F06 v26、Triton 3.6.0，按实际运行包指纹核验。joint_search/lt_resources.py 在同线程、设备、流上按需复用搜索句柄，reunion.py 在粗搜后清缓存，lt_plan.py 切换时解除原句柄引用。320 批 5093 例耗时从 2.336035 秒降至 2.316739 秒，快 0.826%，比异机历史 2.274755 秒仍多 41.984 毫秒。两版 NanoMSMARCORetrieval 的 ndcg_at_10 均为 0.55398，与 20261119 A100 FlagGems 关闭得分一致。45 个有句柄切换的候选图首次复核慢图 7→0，旧版 7 个已由共享句柄复核恢复。固定相同搜索与内核后，旧版 64 项缓存首次慢配对为新增第 107、108 个，复用句柄但保留 64 项时推迟到第 255、256 个，复用后清空缓存也为第 255、256 个。两个独立进程各扫描 288 个句柄的 41328 对，均只有同一组 34 个句柄之间的 561 对慢，单柄重复快。另测 216 组、648 个位置，创建后立即提交也可复现。释放额外句柄后原 425 个慢位置仍慢，改为单柄重复为 0 个。支持过多句柄和使用历史造成特定切换的主机提交开销，SDK 内部机制未证实。选路、运行库和物理卡差异仍限制归因，固定 bucket14 的新版内部对照仍比历史多 40.282 毫秒。两版各一次，未变更正式清单。",
+        "v26 的分桶张量入口改变了捕获边界。BGE-M3 FP16 的 8 个分桶图都含 aten.select.int，回放检查仅保留 1 个图内方案。统一分支 f5df1a3d4 恢复 12 月 14 日 n16n14 的适配器 forward 分段捕获、共享静态图、候选生成和完整输出择优。新包固定原 10 份运行文件与 wheel，保留 build13 编译器，旧队列继续原签名。未放宽回放检查。",
+        "Torch 2.9 主机分图及复用测试通过。用历史分段记录、物理行窗口和计时离线回放 BGE-M3 与 CLIP-L/14 两种精度，4 组 23 条外层路径的候选顺序、准入和选择均与当时一致。BGE-M3 FP16 两张编码器图各恢复 18 种方案，CLIP 原始合图仍受四类算子限制，仅 1 种。1,475 个任务的 3,705 种主机装配组合已核对。没有新增 P800 实测，实际速度、发射覆盖与 A100 分数待新任务验证。",
+        "分段捕获版 f5df1a3d4 在 P800 使用 n16n14 和 build13，按七轮相同输入流复核 BGE-M3、CLIP-L/14 两种精度。相对 12 月 14 日 9 月环境对齐批次，外层顺序、准入、计时名单及最终选择一致 4/4 组。BGE-M3 FP16 相对 3 月运行环境少 5 条候选，其中 FP32 运算区域受已验证库版本限制，另 4 条依赖未提出的 Linear 方案。两张编码器图各 73 个图内选项与 9 月环境分别重合 53、61 个，最终均为 shared-projections/single。",
+        "BGE-M3 FP32 的 F06 / 厂商 eager 耗时 14.4807 / 16.2182 秒，1.120×，历史最低 10.5638 秒（历史占用待复核），Triton 覆盖 4/320 批，任务得分 0.61348 / A100 0.62086。 BGE-M3 FP16 的 F06 / 厂商 eager 耗时 12.5433 / 12.8532 秒，1.025×，历史最低 12.6899 秒，Triton 覆盖 13/320 批，任务得分 0.62086 / A100 0.62086。 CLIP-L/14 FP32 的 F06 / 厂商 eager 耗时 7.8699 / 12.6592 秒，1.609×，历史最低 6.8072 秒，Triton 覆盖 40/189 批，任务得分 0.9256 / A100 0.9252。 CLIP-L/14 FP16 的 F06 / 厂商 eager 耗时 9.6360 / 6.9374 秒，0.720×，历史最低 6.3571 秒，Triton 覆盖 40/189 批，任务得分 0.925 / A100 0.9252。",
+        "CLIP FP32 两次交替计时得到 2.136× 和 1.113×，厂商首轮耗时偏高，均值不能代表稳定加速。使用实际保存的公开张量核对时，CLIP FP32 有 4/8 个张量超差，FP16 有 6/8 个，舍入前的值需另核。",
+        "上述历史最低时间均取自 build13 旧全量任务的完整同输入轮次。12 月 14 日原有耗时为固定请求。CLIP FP16 远端四次占用及前后原生检查通过，主机断连后重启，缺当时本地末次检查，保留观察状态。图像入口 32 批全有发射，较厂商仍多 2.685 秒。任务得分和公开张量一致性分开记录。",
+        "同一份 build13 在 1 号 P800 物理 3 号卡复测。12 月 14 日分段版只在一次公开请求上二选一，完整动态行写回和并行投影来自后续联合搜索。b518c1139 对历史路径重新验证模型、图签名、数据集及真实输入后，保留整条路径与混选路径做双向计时。两份新回执前后原生检查、设备主次号和占用均通过。没有使用智能体算子或强制 Triton 发射。",
+        "BGE-M3 FP32 的 320 批完整 row_direct 用时 10.3211 和 10.4882 秒，均值 10.4046 秒对同轮 eager 16.0023 秒。首版误将长度 113 的四批全胜判为相对时间漂移，反复筛选后只保留 253 批，耗时 11.8288 秒。两种真实输入下矩阵与 GELU 调用合计较厂商少 6.10 和 15.01 毫秒。写回使用矩阵库，回放 0/320 批有 Triton 发射。得分 0.61348，A100 为 0.62086。",
+        "CLIP FP16 历史路径在本次实测的 31 个图像满批里只赢 17 次。打包 23 层投影减少等待约 3.02 毫秒，主机提交却多 3.92 毫秒。24 次 SDPA 多 1.23 毫秒，50 次归一化只差 0.008 毫秒。图像总计相对历史慢 544 毫秒，同期厂商慢 511 毫秒。首版最后选中整模 6.6892 秒对厂商 6.8166 秒，发射 53/189 批，得分 0.9250，A100 为 0.9252。两个单独编码输出通过，完整 forward 存储后仍有 6/8 个张量超差，写回前数值待核对。",
+        "90aaad302 保留双向实测时间严格快于全部厂商样本的漂移组。dcc921fa9 对保留了大部分有效分组的方案再给一次完整任务竞争机会。修改位于 scripts/kl3_f06/joint_search 的 paired_paths.py、frontier_release.py 和配套测试。初次回执重放会恢复 BGE-M3 全部 320 批并为 CLIP 提名额外组合，离线重放不计为新版本实测。BGE-M3 分段版另一次运行最后的配额检查未通过，保留观察记录。",
+        "三级评分实验 8e5c773fe 与 75cb9445c。相近的分层切法原来需要逐个构建、调优和整流复测。现用拓扑、残差写回、打包复制及实际输入频次估算融合收益，在硬件资源约束内由 FlagTree 估算分块耗时，再以真实热调用和整模双向计时复选。同族不同深度的计时差超过 5% 时扩回逐层实测。原队列保持原有运行包。",
+        "保留 BGE-M3、CLIP-L/14 作留出。5 组图的离线回放将 284 项试测缩至 86 项，其中 62 项有原始计时。每组至少有一个距原初筛最佳小于 1% 的旧候选，只有 1 组选中原精确最佳。24 个新候选的时间仍未知。FP32、FP16 主机动态 FX 回归 288 个输出逐位一致。设备复测已单独排队，须以同卡配对结果为准。",
+        "统一分支 e876f171e 使用 ir_release.py 生成独立包。对同一后端的 Inductor 原生调度与按融合收益评分的调度做同卡冷缓存对照。两版都跳过旧 FX 分桶与联合掩码搜索。此前三级 FX 实验中，CLIP 历史大图像候选 0xfdffff 被同族计数去重，样本耗时跨度 2.78% 未触发逐层展开。新版没有生成这类候选。",
+        "新版 BGE-M3 FP32 与 CLIP-L/14 FP16 纯 IR 整模前向为 157.33 和 104.80 秒，同轮厂商 eager 为 16.37 和 7.25 秒。双序均胜的组仅 1/115、1/38，最终 509 批全部走厂商。两版宽度 1024 的残差归一化热点相同，无多配置调优。分别占所测同步算子时间约 85% 和 92%。CLIP 的 25 个二进制相同，BGE 的 8 个均在原生 10 个中。需要为同一归约提供不同分块和厂商实现的对照，尚未验证提速。",
+        "纯 IR 得分 0.61348 和 0.92480，A100 分别为 0.62086 和 0.92520。BGE 115 组契约均通过，数值仅 91 组通过，两版同 24 组有 3160 个元素超差。CLIP 两版 38 组编码输入通过，独立公开 forward 走 eager，8 个张量中 6 个存储后超差，缺少其写回前值。任务得分达标不消除上述数值缺口。"
       ],
       "refs": [
         {
@@ -505392,6 +505407,146 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/reunion/build13/ltplan/order/handle-audit/lt_proof.py"
         },
         {
+          "label": "12 月 14 日分段策略恢复与边界",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261224-build13-reunion/diagnosis/restore14/README.md"
+        },
+        {
+          "label": "四组原始输入与候选回放",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261224-build13-reunion/diagnosis/restore14/replay14.json"
+        },
+        {
+          "label": "分段捕获与双塔绑定主机测试",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261224-build13-reunion/diagnosis/restore14/host.json"
+        },
+        {
+          "label": "全量任务离线装配核查",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261224-build13-reunion/diagnosis/restore14/intake.json"
+        },
+        {
+          "label": "独立运行包与旧队列核验",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261224-build13-reunion/diagnosis/restore14/verified14.json"
+        },
+        {
+          "label": "图与回放限制对照",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261224-build13-reunion/diagnosis/fp16-pair/historical-graphs.csv"
+        },
+        {
+          "label": "新任务运行入口",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/SEGMENTED14.md"
+        },
+        {
+          "label": "运行文件与原始摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/reunion/build13/whole749/restore14/release/release14.json"
+        },
+        {
+          "label": "分段捕获版四组整模复测",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-segmented14/comparison/README.md"
+        },
+        {
+          "label": "四组七轮输入流与得分",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-segmented14/comparison/whole-comparison.csv"
+        },
+        {
+          "label": "候选与分段核对",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-segmented14/comparison/candidates.csv"
+        },
+        {
+          "label": "FP16 的提议差异",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-segmented14/comparison/fp16-discovery.json"
+        },
+        {
+          "label": "历史最佳轮次选路与同批对照",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-segmented14/comparison/fastest-paths.csv"
+        },
+        {
+          "label": "历史发射计数的适用范围",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-segmented14/comparison/prior-coverage.csv"
+        },
+        {
+          "label": "分段版图内选项变化",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-segmented14/comparison/option-diff.csv"
+        },
+        {
+          "label": "四组设备检查",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-segmented14/comparison/hardware.csv"
+        },
+        {
+          "label": "完整历史候选和首轮实卡诊断",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/comparison/DIAGNOSIS.md"
+        },
+        {
+          "label": "逐入口同期变化",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/comparison/same-routes.csv"
+        },
+        {
+          "label": "变更路径与保留路径",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/comparison/attribution.csv"
+        },
+        {
+          "label": "每种矩阵形状的耗时",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/comparison/operator-shapes.csv"
+        },
+        {
+          "label": "算子提交及等待",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/comparison/operator-pairs.csv"
+        },
+        {
+          "label": "切换规则前后决策",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/comparison/order-replay.csv"
+        },
+        {
+          "label": "同机配额收尾记录",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/comparison/review-m002-32-segmented.json"
+        },
+        {
+          "label": "三级评分回放和验收口径",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/tiered/README.md"
+        },
+        {
+          "label": "留出图评分",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/tiered/replay.json"
+        },
+        {
+          "label": "动态 FX 主机结果",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/tiered/host.json"
+        },
+        {
+          "label": "新旧运行包清单",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/reunion/build13/whole749/restore14/paired/frontier/cold/tiered/manifest.json"
+        },
+        {
+          "label": "单槽对照实时回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/tiered/lane.json"
+        },
+        {
+          "label": "两模型四项同卡对照",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/README.md"
+        },
+        {
+          "label": "原始作业与输入身份",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/device.json"
+        },
+        {
+          "label": "生成核与调用次数",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/generated.json"
+        },
+        {
+          "label": "CLIP 旧提案去重",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/previous-clip.json"
+        },
+        {
+          "label": "逐组数值",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/tensor_checks.csv"
+        },
+        {
+          "label": "公开输出",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/outputs.csv"
+        },
+        {
+          "label": "独立代码复核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-25/f06-cold-graphs/IR-P800-DIAGNOSTICS.md"
+        },
+        {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/length_search/shape_routes.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/length_search/shape_routes.py"
         },
@@ -505586,6 +505741,46 @@
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_reunion.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_reunion.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_cost.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_cost.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_search.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_search.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_release.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_release.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/calibrate_tiers.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/calibrate_tiers.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_weights.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_weights.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_tiers.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_tiers.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_plan.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_plan.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_scheduler.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_scheduler.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_route.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_route.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/ir_release.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/ir_release.py"
         }
       ],
       "related": [
@@ -505595,7 +505790,8 @@
         "M231",
         "M229",
         "M159",
-        "M65"
+        "M65",
+        "M251"
       ],
       "fix_paths": [
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/length_search/shape_routes.py",
@@ -505646,7 +505842,17 @@
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/reunion.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/reunion_release.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/reunion_routes.py",
-        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_reunion.py"
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_reunion.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_cost.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_search.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_release.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/calibrate_tiers.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/tier_weights.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_tiers.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_plan.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_scheduler.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_route.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/ir_release.py"
       ]
     },
     {
@@ -510770,7 +510976,7 @@
     {
       "id": "M251",
       "title": "单图调度在输入长度变化时反复追踪必然被拒的特化，热缓存也重复选路",
-      "date": "2026-12-24",
+      "date": "2026-12-25",
       "component": "F06 变长搜索与完整任务路径复用",
       "group": "本地 F06 与集成",
       "historical_status": "",
@@ -510780,7 +510986,10 @@
       "evidence": "两条符号路线分别在首批添加 16×19 等值约束，各有 114 次追踪后被拒。另一路动态执行用一张图覆盖 115 个形状。掩码路径只构建 8 个物理桶，FlagTree 搜索 25 次，535920 次查询中命中 535895 次。主机合成对照中，后端进入次数从 115 降至 1，114 次不兼容仍拒绝，完整动态图含回访 116 次调用均通过。离线回放保留 MiniLM 两档与 BGE-M3 FP32 所有既有联合优胜组。",
       "notes": [
         "旧版 BGE-M3 FP32 收尾时遇其他容器占用，回执只用于诊断。新版本的候选数变化不能直接折算为实卡加速。原全量批次继续使用原签名运行器。",
-        "旧的四份同配置任务用时 361.5～565.3 秒，缺独立搜索和逐批前向记录。MiniLM FP32 本轮比历史分桶 5 次中位数慢 1.56%，比同版本 3 次中位数快 0.28%。"
+        "旧的四份同配置任务用时 361.5～565.3 秒，缺独立搜索和逐批前向记录。MiniLM FP32 本轮比历史分桶 5 次中位数慢 1.56%，比同版本 3 次中位数快 0.28%。",
+        "冷启动补充。75cb9445c 的隔离包结合 8e5c773fe 的 KL3 估算。候选按实际流水级数、片上容量、请求字节及计算波次筛选。校准为 8 份历史任务，留出 5 份算子回执。最快分块的首位命中从 25/116 提高至 60/116，42 个历史获胜分块全部保留。留出组早停 0 次，仍需 348 次分块试测。实际编译数、整模得分与冷启动收益由独立设备配对判定。",
+        "e876f171e 的 Inductor IR 实卡冷启动。BGE-M3 两版各编译 1 张图，实测 3 组 6 配置降至 2 组 4 配置，准备 207.60 至 206.31 秒。总时长 1077.53 至 901.54 秒，差额中 175.10 秒来自原生组计时漂移引起的反序重筛。CLIP 各编译 2 张图，均测 5 组 13 配置，准备 95.07 至 95.66 秒，总时长 614.17 至 613.25 秒。",
+        "图评分仅耗时 52.87 和 73.83 毫秒。评分版反复执行纯 IR 的整模前向累计 471.99 和 313.86 秒，均超过整份作业时间一半。没有观察到按输入长度重复编图，主要开销在慢归约核和重复整模试跑。每项只有一次冷启动，不能据此认定冷启动稳定提速。四项前后自检均通过，749 批次保持暂停。"
       ],
       "related": [
         "M211",
@@ -510818,6 +511027,46 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261224-build13-reunion/fleet/review-m002-32-151419/README.md"
         },
         {
+          "label": "分块留出结果",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/tiered/tiles.json"
+        },
+        {
+          "label": "矩阵代价模型",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/FT_COST.md"
+        },
+        {
+          "label": "实测校准记录",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/tiered/calibration.json"
+        },
+        {
+          "label": "同卡控制器",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/reunion/build13/whole749/restore14/paired/frontier/cold/tiered/lane_pair.py"
+        },
+        {
+          "label": "冷启动分项",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/summary.csv"
+        },
+        {
+          "label": "编译图",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/builds.csv"
+        },
+        {
+          "label": "配置与实测",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/configs.csv"
+        },
+        {
+          "label": "整模各轮",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/trials.csv"
+        },
+        {
+          "label": "签名与开关",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/reunion/build13/whole749/restore14/paired/frontier/cold/ir-e876f171e/ir-manifest.json"
+        },
+        {
+          "label": "自检与租约快照",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-build13-frontier/cold/ir-e876f171e/postcheck-1798210751988352389.json"
+        },
+        {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/reunion.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/reunion.py"
         },
@@ -510828,12 +511077,47 @@
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_search_reuse.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_search_reuse.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/f06_kl3_tile_cost.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/f06_kl3_tile_cost.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/ft_cost_release.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/ft_cost_release.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/calibrate_ft_cost.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/calibrate_ft_cost.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/check_ft_cost.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/check_ft_cost.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/ir_release.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/ir_release.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_route.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_route.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_scheduler.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_scheduler.py"
         }
       ],
       "fix_paths": [
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/reunion.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/reunion_routes.py",
-        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_search_reuse.py"
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_search_reuse.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/f06_kl3_tile_cost.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/ft_cost_release.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/calibrate_ft_cost.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/delegated_tuning/check_ft_cost.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/ir_release.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_route.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_ir_scheduler.py"
       ]
     },
     {
@@ -511465,7 +511749,7 @@
     },
     {
       "path": "/home/f/Documents/FlagTree/reports/issue-fixes/model-benchmark-updates-20261119.json",
-      "sha256": "315e006a928fedf6e5bd60aaef117f3689f3e12b2415122e4baf6a6c154f9cf3"
+      "sha256": "c443a150ebb1afa3af4d32380dc71ef9274eabdfbbd2da74b6793dda27cf04fb"
     },
     {
       "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/issue-handbook-lookups.json",
@@ -511591,8 +511875,8 @@
   "unified_branch": {
     "branch": "codex/flagtree-unified-fixes",
     "main": "6efe5a03e5053fa273c181ad2b961d042175936d",
-    "head": "02dafb07f130ec4988bd02f05b7706fa1fb2093a",
-    "tree": "3101fdbca107c8fe3779bf8ad48dfd9c7b26936d",
+    "head": "e876f171e54c15f7807822083daf00d2d8a72920",
+    "tree": "28fcd982bf13308c7285cc8a66fed767462eaa14",
     "issues": 393,
     "mapped": 63,
     "pending": []
