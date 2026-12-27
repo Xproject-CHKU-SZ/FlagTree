@@ -1,0 +1,178 @@
+{
+  "generated_at": "2026-12-27T02:30:55+0800",
+  "official": {
+    "repository": "https://github.com/flagos-ai/FlagTree.git",
+    "local_git": "/run/media/f/f/FlagTree-official",
+    "branch": "main",
+    "pull": {
+      "before": "42d851774bf3422f637aeedd25270d1d78f0bfd0",
+      "after": "4cb78fda4d9131e81de8b862cfce5ea56647b3aa",
+      "mode": "fast-forward"
+    },
+    "head": "4cb78fda4d9131e81de8b862cfce5ea56647b3aa",
+    "head_date": "2026-12-26T15:10:04+08:00",
+    "head_subject": "[EVAS] Bridge wide kernel.where for SDK, hoist runtime-stride i64 bases, and fix dead-offset double free (#2112)",
+    "tree": "15953dadeef260370b18431cf28c22b0b79aae58",
+    "tracked_worktree_clean": true,
+    "untracked_files": 19,
+    "untracked_used_by_build": false,
+    "build": {
+      "type": "Release xpu LLVM22 XTDK19 CPython3.10",
+      "source_export_tree": "15953dadeef260370b18431cf28c22b0b79aae58",
+      "source_manifest_files": 8467,
+      "libtriton_sha256": "25603efb9550e89b797da8d8614d1a4f6b650deff3d1698b81debe194c26e5cc",
+      "bitcode_sha256": "27987cdc846912f16fcbdd1000ed372c482c267d7f890ed3d40d16f853bd34ae",
+      "compiler_py_sha256": "cab688a727b5ba235acd1c0b180a9048b0e2b43e3e49d9b2ab76d83c90915a9a",
+      "driver_py_sha256": "4fa001d465890d7db875f3b961c946330f026de32166e5b90095ca8c2455bc1e",
+      "stage_sha256": "0a913ff25c5a014216ab3c0bf776a183a4b8b483a397b17c266a0ee59376888e"
+    },
+    "device": {
+      "host_index": 1,
+      "physical_card": 6,
+      "pci": "0000:b6:00.0",
+      "device_node": "/dev/xpu5",
+      "runtime_image": "sha256:be0376e89e5bb7e6ad83b8964d99e0c1c3de810f23f317be64d951f17baa92db"
+    },
+    "verified_at": "2026-12-27T02:29:00+08:00"
+  },
+  "cases": [
+    {
+      "id": "M204",
+      "area": "LM2GM padded masked store",
+      "trigger": "FP32 width=77 pitch=80 batch=32 BLOCK=32768 grid=6",
+      "official": {
+        "route": "P800 AOT",
+        "status": "reproduced",
+        "result": "process rc=1; CUDA status=719; reason[7] dma operation length equal zero on cluster[9]",
+        "image": "aeee17d7816842667fc8a0e5e79ab7e8099be44ed26e055dbfd7319b7dcefbbb"
+      },
+      "candidate": {
+        "route": "P800 AOT",
+        "status": "passed",
+        "result": "rc=0; bad=0/197120 payload; max_abs=0; guards=true; inputs unchanged",
+        "image": "df1e6fbce0aeb15a85a19613628cba3546d880e822d2cade12c4a8e48405966f",
+        "combined_validation": {
+          "lib": "826765d9d9a4a47ff1218cc61f7eb4a753ce60e69f81320f5f70596b6f473fb8",
+          "device_cases_passed": 7,
+          "device_cases_total": 7,
+          "all_rc_zero_bad_zero": true,
+          "report": "validation/pr-all/README.md"
+        }
+      },
+      "verdict": "official bug reproduced"
+    },
+    {
+      "id": "M205",
+      "area": "XPU mixed reduction scratch",
+      "trigger": "FP32 rows=3840 width=15 BLOCK=16 num_warps=2",
+      "official": {
+        "route": "P800 AOT",
+        "status": "reproduced",
+        "result": "process rc=1; CUDA status=719; reason[26] sm rdwr conflict",
+        "image": "e3da446940ca613d35b7e22473b0cd28bcd64d76da431e0273b54d57ddd8a4f2"
+      },
+      "candidate": {
+        "route": "P800 AOT",
+        "status": "passed",
+        "result": "rc=0; bad=0/3840; max_abs=0; guards=true; inputs unchanged",
+        "image": "6d3f43f728a8176b134df9a368e737b92eab342d78556317b5c71db12af75737",
+        "combined_validation": {
+          "lib": "826765d9d9a4a47ff1218cc61f7eb4a753ce60e69f81320f5f70596b6f473fb8",
+          "device_cases_passed": 2,
+          "device_cases_total": 2,
+          "all_rc_zero_bad_zero": true,
+          "report": "validation/pr-all/README.md"
+        }
+      },
+      "verdict": "official bug reproduced"
+    },
+    {
+      "id": "M210",
+      "area": "prebuilt SDNN lowering concurrency",
+      "trigger": "16 public-data-free MLIR modules; serial vs 4 threads",
+      "official": {
+        "route": "CPU-only real XPU compiler pipeline",
+        "status": "reproduced",
+        "result": "16/16 serial images; parallel exact matches 3/64; races in 16/16 modules",
+        "lib": "25603efb9550e89b797da8d8614d1a4f6b650deff3d1698b81debe194c26e5cc",
+        "compiler": "cab688a727b5ba235acd1c0b180a9048b0e2b43e3e49d9b2ab76d83c90915a9a"
+      },
+      "candidate": {
+        "route": "CPU-only real XPU compiler pipeline",
+        "status": "passed",
+        "result": "64/64 parallel images equal serial; races 0/16",
+        "lib": "25603efb9550e89b797da8d8614d1a4f6b650deff3d1698b81debe194c26e5cc",
+        "compiler": "71aaddd2a926566ab030dd320e4c077e862489d6a78582abaef950204637df68",
+        "combined_validation": {
+          "lib": "826765d9d9a4a47ff1218cc61f7eb4a753ce60e69f81320f5f70596b6f473fb8",
+          "compiler": "71aaddd2a926566ab030dd320e4c077e862489d6a78582abaef950204637df68",
+          "parallel_matches": 64,
+          "parallel_total": 64,
+          "races": 0,
+          "unit_tests": "2 passed",
+          "report": "validation/pr-all/README.md"
+        }
+      },
+      "verdict": "official bug reproduced"
+    },
+    {
+      "id": "M212",
+      "area": "masked row scan convergence",
+      "trigger": "int64 rows=32 width=129 BLOCK=128 num_warps=1",
+      "official": {
+        "route": "P800 AOT",
+        "status": "reproduced",
+        "result": "rc=20; bad=490/4128; max_abs=2.0; guards=true; inputs unchanged",
+        "image": "7321485838d1ddad8cea87ea5eaa897a20bff440acfd3f833009d4771b03561a"
+      },
+      "candidate": {
+        "route": "P800 AOT",
+        "status": "passed",
+        "result": "rc=0; bad=0/4128; max_abs=0; guards=true; inputs unchanged",
+        "image": "56f671e9a08138b1bd443e428dabeb5acb165550be745480edff064dc25d48f5",
+        "combined_validation": {
+          "lib": "826765d9d9a4a47ff1218cc61f7eb4a753ce60e69f81320f5f70596b6f473fb8",
+          "device_cases_passed": 6,
+          "device_cases_total": 6,
+          "all_rc_zero_bad_zero": true,
+          "report": "validation/pr-all/README.md"
+        }
+      },
+      "verdict": "official bug reproduced"
+    },
+    {
+      "id": "M230",
+      "area": "F06 joint-search generated matrix grid",
+      "trigger": "FP16 M=480 K=384 N=128 BLOCK_M=480; bucketed grid=[2,1,1] has one fully inactive program",
+      "official": {
+        "route": "P800 AOT with official compiler",
+        "status": "not_reproduced",
+        "result": "rc=0; bad=0; max_abs=0; guards=true; inputs unchanged",
+        "image": "62a23051b785f3c8424bd7aa0fd68af0f9b2d0db7f43fad9525a26e71c240579"
+      },
+      "candidate": {
+        "route": "host structural inspection only",
+        "status": "not_upstream_defect",
+        "result": "guarded generator enters body in 54 instead of 108 programs for actual M=4320 bucketed grid; fix belongs to local F06 generator"
+      },
+      "verdict": "not an official-library bug; no upstream issue/PR"
+    }
+  ],
+  "combined_validation": {
+    "report": "validation/pr-all/README.md",
+    "combined_tree": "b8e6069d78f4f22675412d1765ec5a058ab14c64",
+    "lib": "826765d9d9a4a47ff1218cc61f7eb4a753ce60e69f81320f5f70596b6f473fb8",
+    "compiler": "71aaddd2a926566ab030dd320e4c077e862489d6a78582abaef950204637df68",
+    "m210_host_parallel_matches": 64,
+    "m210_host_races": 0,
+    "compiled_variants": 108,
+    "p800_device_passed": 15,
+    "p800_device_rc_zero": 15,
+    "p800_device_bad_zero": 15,
+    "p800_counts": {
+      "M204": 7,
+      "M205": 2,
+      "M212": 6
+    }
+  }
+}

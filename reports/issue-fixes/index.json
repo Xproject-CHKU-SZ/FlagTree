@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-26",
+  "updated": "2026-12-27",
   "scope": "保留原始 101 项编号，补充 11 项 FlagGems 诊断、8 项整模型接入与 266 项全清单测试记录和 11 项 P800 SDK 接口记录，共 397 条查询记录。部分问题尚未修复，不同条目也可能涉及相同的根因。",
   "count": 397,
   "group_counts": {
@@ -502082,7 +502082,7 @@
     },
     {
       "id": "M204",
-      "date": "2026-12-22",
+      "date": "2026-12-27",
       "group": "FlagTree 源码",
       "component": "FlagTree XPU / LM2GM",
       "historical_status": "",
@@ -502090,7 +502090,7 @@
       "baseline": "2026-12-18 F06 v19，FlagGems 关闭，原 32 PR 树 bd5fd4103697。上游 main 6efe5a03e505、原 32 PR 重放树 8f12f57ca6b6 和旧工作区均保留该缺口。",
       "solution": "lowerLocallyContinuousSmallRow 对 LM2GM 的首段、整行和末段分别按剩余有效数截短，空段跳过 DMA。直线降级已有 guard，旧跨行分支将长度置零后仍发出传输。",
       "evidence": "CLIP、EmbeddingGemma-300M FP32 与 Nomic v2 MoE 两种精度共 4 项 reason[7]。旧 IR 中 18 个直接选零长度的参数已消除。新 IR 的 27 个静态写回点均受条件分支保护。175,821 种分段算术检查通过。P800 的 8 项含填充及末行少 7 元素的写回逐项相等。",
-      "status": "P800 小用例通过，4 项整模均未再报零长度 DMA，3 项缓存命中修复镜像，1 项原形状未覆盖",
+      "status": "官方纯净 main 已复现 reason[7]；四 PR 联合构建后 P800 扩展用例 7/7 通过，整模复验待做。",
       "notes": [
         "2026-12-19 最新 main 加原 32 PR 和两项 FlagTree 增量，提交 f3a4777f7d15，树 1e55fc7ca033，libtriton.so 87f5ff3ea9fd。原始核重编与旧实卡镜像逐字节相同。两项共用同一份 P800 10 项回执，直接 JIT 进入、返回和同步匹配。默认选项的 10 份本地重编二进制与实卡匹配。原整模位置保留待复测。",
         "2026-12-19 三版核验。单独重编新 main 加原 32 PR，libtriton.so 与旧包同为 899b9d350f86，7 个原始核的机器码逐字节一致。叠加两项修复后，运行时 stage 清单中只有 libtriton.so 改变。 实卡 8 个写回测试中，6 个命中本次变化。宽 195 的两个 FP32 默认配置每核 128 项，属相邻分支。按故障核原选项每核 256 项时，对照库各有两处直接选零长度，修复版各为零处。后者仅离线复核。",
@@ -502101,7 +502101,9 @@
         "保留 F06 分桶、Python、设备位码和原输入。库 41b3428667a0 逐字节重现 15,284 字节镜像，含 M204 的 build3 库 87f5ff3ea9fd 重编后 10 个可传入零长度的静态写回点降为 0。新镜像与既有 M204 对照一致。统一分支 3ddca334d 用原包与编译器哈希生成独立清单。",
         "m005-32 共 6000 个样本，实卡发射 189/189 批。F06 得分 0.89220，厂商 0.89220，A100 0.89260。独立 P800 FP32 对照的公开输出通过 4/8。",
         "修复后 FP32 镜像缓存命中 1 项，发射跟踪完整镜像 SHA-256 匹配 2 次。",
-        "m005-16 共 6000 个样本，实卡发射 180/189 批。F06 得分 0.89240，厂商 0.89240，A100 0.89260。独立 P800 FP32 对照的公开输出通过 2/8。"
+        "m005-16 共 6000 个样本，实卡发射 180/189 批。F06 得分 0.89240，厂商 0.89240，A100 0.89260。独立 P800 FP32 对照的公开输出通过 2/8。",
+        "2026-12-27，本地 flagtree-official 拉取至官方 4cb78fda4，tree 15953dadee，Release xpu LLVM22 XTDK19 构建库 25603efb9550。官方编译的填充写回核在 P800 物理 6 号卡返回 719，驱动报 cluster[9] reason[7] dma operation length equal zero；退卡重准入后原生健康检查通过。同一输入下候选 M204 补丁生成的镜像为 rc=0、bad=0、max_abs=0，前后保护区与输入不变。仅验证缩减核，未重跑原整模。",
+        "2026-12-27 03:02，将 M204、M205、M210、M212 四个补丁同时应用到同一官方纯净 4cb78fda4 树，Git 应用无冲突，联合树 b8e6069d78f4，组合补丁 SHA-256 a53db4f6dba5。联合库 libtriton.so 为 826765d9d9a4，compiler.py 为 71aaddd2a926。 联合库生成的目标镜像与原单补丁逐字节一致。P800 上 M204 扩展执行 7 项：FP32/FP16、宽度 77/122/195、cut0/cut7 和 buffer_size_limit=1024，全部 rc=0、bad=0、max_abs=0、实际与参考摘要相等，保护区与输入不变且前后自检通过；其余 3 个变体完成编译且镜像与单补丁一致，未单独上卡。"
       ],
       "refs": [
         {
@@ -502281,6 +502283,22 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/joint/bucket14/runs/m005-float16-h0-1797914060131223206/raw/receipt.json"
         },
         {
+          "label": "官方复现包与 issue/PR 草稿",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/README.md"
+        },
+        {
+          "label": "M204 官方故障驱动回执",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M204/official-before/driver-events.json"
+        },
+        {
+          "label": "M204 候选修复实卡回执",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M204/fixed-after/verified.json"
+        },
+        {
+          "label": "四个 PR 联合应用复验报告",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/validation/pr-all/README.md"
+        },
+        {
           "label": "本地源码 work/2026-12-18/pr32-f06-749/compiler19/FlagTree/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
           "path": "/home/f/Documents/FlagTree/work/2026-12-18/pr32-f06-749/compiler19/FlagTree/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
         },
@@ -502313,7 +502331,7 @@
     },
     {
       "id": "M205",
-      "date": "2026-12-20",
+      "date": "2026-12-27",
       "group": "FlagTree 源码",
       "component": "FlagTree XPU / ReduceOp",
       "historical_status": "",
@@ -502321,13 +502339,15 @@
       "baseline": "2026-12-18 F06 v19，FlagGems 关闭，原 32 PR 树 bd5fd4103697。上游 main 6efe5a03e505、原 32 PR 重放树 8f12f57ca6b6 和旧工作区均保留该缺口。",
       "solution": "getSmemBases 将每个元素位宽向上取整到字节。按类型对齐后用 i8 指针统一定位部分结果和循环缓存。旧版将 64 个 i1 只计为 8 字节，并将字节偏移当作浮点下标。",
       "evidence": "EmbeddingGemma-2 两种精度和 instructor-large FP32 共 3 项 reason[26]。首个浮点写入由字节 32 移至 64，后一段由 1072 移至 320。三项 LLVM 与 stores.w 立即数一致，保留布尔区 [0,64)。P800 的宽度 15、29 两项混合归约逐项相等，6 项暂存区和 24 项离线归约回归通过。",
-      "status": "P800 小用例通过，3 项整模均未再报共享内存冲突，2 项缓存命中修复镜像，1 项原形状未覆盖",
+      "status": "官方纯净 main 已复现 reason[26]；四 PR 联合构建后 P800 两个宽度变体 2/2 通过，整模复验待做。",
       "notes": [
         "2026-12-19 最新 main 加原 32 PR 和两项 FlagTree 增量，提交 f3a4777f7d15，树 1e55fc7ca033，libtriton.so 87f5ff3ea9fd。原始核重编与旧实卡镜像逐字节相同。两项共用同一份 P800 10 项回执，直接 JIT 进入、返回和同步匹配。默认选项的 10 份本地重编二进制与实卡匹配。原整模位置保留待复测。",
         "2026-12-19 三版核验。单独重编新 main 加原 32 PR，libtriton.so 与旧包同为 899b9d350f86，7 个原始核的机器码逐字节一致。叠加两项修复后，运行时 stage 清单中只有 libtriton.so 改变。",
         "2026-12-19，P800 整模复测 pr32-f06-749-20261219。FlagTree 树 1e55fc7ca033，库 87f5ff3ea9fd，F06 v19 新张量入口，FlagGems 关闭。整模 3 项均未复现 reason[26]。m010 两种精度的新缓存命中修复镜像，m030 FP32 无原形状。两项 FP32 转为符号 Linear 失败。m010 FP16 三条 F06 候选非有限，同输入另一台 P800 eager FP16 有限且得分 0.51112，需定位首个非有限算子，该数值问题暂不归因于共享内存冲突。",
         "2026-12-19 原失败 10 项覆盖核查。m010 FP16 的非有限值已追到 M209。旧加载条件限制了无关的输出写回。新问题与归约地址、加载缓存复用分别验证。",
-        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。原 3 项均未复现对应 KLRM 异常。旧故障镜像均未命中，2 个修复镜像命中。另一个未找到相同形状。缓存不能证明具体发射。"
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。原 3 项均未复现对应 KLRM 异常。旧故障镜像均未命中，2 个修复镜像命中。另一个未找到相同形状。缓存不能证明具体发射。",
+        "2026-12-27，官方 4cb78fda4 构建库 25603efb9550、compiler.py cab688a727b5。官方 AOT 归约核在 P800 返回 719，驱动多个 cluster 报 reason[26] sm rdwr conflict；退卡重准入后原生健康检查通过。叠加 M205 补丁后的库 792ded17e0a7 生成镜像 6d3f43f728a8，同一输入 rc=0、bad=0、max_abs=0，3,840 个输出与参考逐项一致，前后保护区与输入不变。",
+        "2026-12-27 03:02，将 M204、M205、M210、M212 四个补丁同时应用到同一官方纯净 4cb78fda4 树，Git 应用无冲突，联合树 b8e6069d78f4，组合补丁 SHA-256 a53db4f6dba5。联合库 libtriton.so 为 826765d9d9a4，compiler.py 为 71aaddd2a926。 P800 上 M205 联合构建的 width=15 与 width=29 两项均 rc=0、bad=0、max_abs=0，实际与参考完全一致，保护区和输入不变且前后自检通过；镜像 6d3f43f728a8、447936faed9d 与原单补丁库逐字节相同。"
       ],
       "refs": [
         {
@@ -502457,6 +502477,22 @@
         {
           "label": "10 个独占窗口与机器码指纹",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/diagnosis/priority10/driver.csv"
+        },
+        {
+          "label": "官方复现包与 issue/PR 草稿",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/README.md"
+        },
+        {
+          "label": "M205 官方故障驱动回执",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M205/official-before/driver-events.json"
+        },
+        {
+          "label": "M205 候选修复实卡回执",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M205/fixed-after/verified.json"
+        },
+        {
+          "label": "四个 PR 联合应用复验报告",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/validation/pr-all/README.md"
         },
         {
           "label": "本地源码 work/2026-12-18/pr32-f06-749/compiler19/FlagTree/third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp",
@@ -503082,16 +503118,18 @@
       "id": "M210",
       "title": "SDNN 并发降低共享片上内存分配偏移，产生虚假溢出和 LLVM 断言",
       "component": "XPU / SDNN 预编译组件接入",
-      "date": "2026-12-20",
+      "date": "2026-12-27",
       "group": "FlagTree 源码",
       "historical_status": "",
       "baseline": "P800 原 10 项中 4 个 FP32 任务的编译候选累计报出 24 次分配异常。16 份可还原模块单独编译都成功，四线程重放只成功 5/64。另 8 份原始日志不能独立还原。",
       "solution": "预编译 TritonSDNNToLLVM.cpp.o 使用进程级分配偏移，PassManager.run 释放 GIL。提交 39add7eeaab1 在 Python 后端互斥执行 SDNN 的 LLVM 转换，子进程重置锁。保留其他转换和目标代码生成并行。",
       "evidence": "build5 树 6716a8bb1b53。相对 build4 仅 backends/xpu/compiler.py 改变。16 份 IR 并发降低 64/64 成功。逐项 LLVM IR 与机器码和独立串行基准完全相同。并发与归约主机测试共 8/8。",
-      "status": "离线并发 64/64 通过。build5 实卡原 4 项未再出现分配异常，原 10 项均已复核",
+      "status": "官方纯净 main 离线重现竞态；四 PR 联合构建后 16 模块并发 64/64 与串行一致，0 竞态，2 个锁单测通过。",
       "notes": [
         "编译候选失败独立于 M01、M200、M208 的任务阻断点。F20 处理异常分类，无法消除并发写入。未修改底层厂商预编译对象。",
-        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。四机部署清单均为 build5，原失败 10 项实际运行在 0 号机 0 和 3 号卡。原 4 个 FP32 任务的 72 条 PassManager 相关消息和 24 次分配异常本轮均未复现。编译策略和运行器也有变化。因果证据仍以原 16 份 IR 并发重放为准，未单独量化串行化的编译耗时。"
+        "2026-12-20 原失败 10 项在 P800 的 build5 复测。FlagTree 39add7eea、后端 c2a21a027c88，F06 v25 f9127cfe12c9，FlagGems 关闭。四机部署清单均为 build5，原失败 10 项实际运行在 0 号机 0 和 3 号卡。原 4 个 FP32 任务的 72 条 PassManager 相关消息和 24 次分配异常本轮均未复现。编译策略和运行器也有变化。因果证据仍以原 16 份 IR 并发重放为准，未单独量化串行化的编译耗时。",
+        "2026-12-27，用官方 4cb78fda4 构建的编译器及相同 16 份 SDNN MLIR 串行与四线程重放。官方串行 16/16 成功，四线程仅 3/64 镜像与串行一致，16/16 模块出现竞态及 uni_sram/l1d allocation overflow 或 isKnownSentinel() 断言。叠加 M210 互斥补丁后 libtriton.so 哈希不变，compiler.py 为 71aaddd2a926，串行镜像与官方逐个一致，四线程 64/64 一致且 0 竞态。该验证只用 CPU 编译器管线，未占卡。",
+        "2026-12-27 03:02，将 M204、M205、M210、M212 四个补丁同时应用到同一官方纯净 4cb78fda4 树，Git 应用无冲突，联合树 b8e6069d78f4，组合补丁 SHA-256 a53db4f6dba5。联合库 libtriton.so 为 826765d9d9a4，compiler.py 为 71aaddd2a926。 联合库沿用同一 16 份 SDNN MLIR 与四线程驱动，串行 16/16 成功，四线程 64/64 与串行镜像一致，races=0、unknown=0；逐模块记录的 lib/compiler 均为联合构建哈希，补丁锁边界单测 2 passed in 0.94s。"
       ],
       "refs": [
         {
@@ -503181,6 +503219,22 @@
         {
           "label": "四机运行包核对",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-v25/inputs-verified.json"
+        },
+        {
+          "label": "官方复现包与 issue/PR 草稿",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/README.md"
+        },
+        {
+          "label": "M210 官方摘要",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M210/official/summary.json"
+        },
+        {
+          "label": "M210 修复摘要",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M210/fixed/summary.json"
+        },
+        {
+          "label": "四个 PR 联合应用复验报告",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/validation/pr-all/README.md"
         },
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/backend/compiler.py",
@@ -503524,7 +503578,7 @@
     },
     {
       "id": "M212",
-      "date": "2026-12-26",
+      "date": "2026-12-27",
       "title": "KL3 变长位置扫描的尾块分支跳过跨核同步，Jina 重排得分下降",
       "component": "FlagTree XPU / 二维掩码与前缀扫描",
       "group": "FlagTree 源码",
@@ -503532,7 +503586,7 @@
       "baseline": "build5 6716a8bb1b53，F06 v25，m049 FP32。MIRACLReranking 英文 787 个查询，78700 对，2460/2460 批发射。nDCG@10 为 0.47547，A100 为 0.65656，下降 27.58%。",
       "solution": "保留 Mask.cpp 对二维扫描和进位归约的同步保护。ScanOpToLLVM.cpp 在行宽小于物理核数时按逻辑核组重置共享内存前缀和，首元素判断使用组内编号。回归覆盖 16 至 512 列，组外读写边界不变。",
       "evidence": "build7 原任务 2460 批逐项正确。配套 F06 调度下 FP32 得分 0.65601，FP16 得分 0.65629。2026-12-23 追加的独立原核回归中，build8 行扫描为 29/36，build9 用相同输入复验为 36/36，补测 92 项也全部通过。常规 JIT 扫描单测 36/36 单列，本次未重跑整模。",
-      "status": "MPNet 完整变长任务已按 build11-r1 复验，FP32 和 FP16 的 A100 得分均通过",
+      "status": "官方纯净 main 已复现位置错误；四 PR 联合构建后六种分块 P800 全部通过，96 个宽度×分块组合编译通过，整模待复验。",
       "notes": [
         "未用 CPU 反事实或隔离核替换正式整模得分。原始实卡回执及编译器交付保持不变。",
         "2026-12-20 · diagnostics · 编译器提交 efd8a8a1c。build7 只导出编译器和测试。Jina 的旧 FP16 任务也发射了相同位置核，得分 0.47442。",
@@ -503545,7 +503599,9 @@
         "MPNet FP16 实卡完整 320 批，5093 项输入。F06 5.547266 秒，同轮厂商 eager 5.734379 秒，1.034×，较历史用时 +2.96%。独立追踪 289/320 批发射 Triton。任务分 0.63447，A100 0.63447，相对差 +0.000%。公开输出通过 1/1，超差元素 0，非有限值不一致 0。",
         "统一分支编译器 ea259c854f2c 与运行器 2e23a3e7a771。此处记录的是完整任务结果，具体归因仍以原位置扫描复现与核级验证为准。",
         "2026-12-26，BGE-M3 FP32 的 115 组预检全部可编译，但初次实验纯 IR 的同输入正反轮任务得分为 0.62255 和 0.61480。关掉 M58 仍为 0.62663 和 0.61602，原评测器均拒绝。复核原始 320 批、115 种形状的 767,552 个位置编号。设备 eager 与 CPU 前缀和一致。恢复 Mask.cpp 后，仍有 319 批在三次执行中出现不同结果。进一步补齐 5458579d6 的逻辑组前缀重置后，21 个离线配置中只有扫描二进制发生变化，重复波动从 319 批降到 0。308 批仍有确定性的行偏移错误，继续按 M31 处理。位置编号与归约搬运分别核对。",
-        "补齐 M31 后 320 批三轮 960 次全对，输入与首尾保护区不变，缓存扫描二进制与历史 build13 一致。BGE-M3 FP32 纯 IR 157.440 → 28.254 秒，5.57×，最终选中 IR 5/320 批，任务得分 0.61348，A100 0.62086。"
+        "补齐 M31 后 320 批三轮 960 次全对，输入与首尾保护区不变，缓存扫描二进制与历史 build13 一致。BGE-M3 FP32 纯 IR 157.440 → 28.254 秒，5.57×，最终选中 IR 5/320 批，任务得分 0.61348，A100 0.62086。",
+        "2026-12-27，官方 4cb78fda4 编译的 32×129 int64 位置扫描核在 P800 4,128 个输出中 490 个错误，最大绝对差 2，首错索引 1680 实际 2、期望 4，保护区与输入正常。旧本地 M212 草稿在该缩减核上生成与官方相同的镜像，不能作为修复。本次交付的修订候选在官方基线上重放，库 7320d9ed786f，镜像 56f671e9a081，同一输入 rc=0、bad=0、max_abs=0，4,128 项逐项一致，前后自检通过。整模新回执不在本次范围。",
+        "2026-12-27 03:02，将 M204、M205、M210、M212 四个补丁同时应用到同一官方纯净 4cb78fda4 树，Git 应用无冲突，联合树 b8e6069d78f4，组合补丁 SHA-256 a53db4f6dba5。联合库 libtriton.so 为 826765d9d9a4，compiler.py 为 71aaddd2a926。 联合库编译 M212 的 16 宽度×6 分块共 96 个组合全部成功；宽度为运行时参数，每个分块只有 1 个唯一二进制，6 个镜像与 scan3 单补丁逐字节相同。P800 对 BLOCK=16/32/64/128/256/512 各以宽度 129 实测，6/6 均 rc=0、bad=0、max_abs=0、实际与参考一致，保护区和输入不变且前后自检通过。其余 90 个宽度组合只完成编译核验。"
       ],
       "refs": [
         {
@@ -503751,6 +503807,26 @@
         {
           "label": "两次被拒记录",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-m58/models.json"
+        },
+        {
+          "label": "官方复现包与 issue/PR 草稿",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/README.md"
+        },
+        {
+          "label": "M212 官方错误实卡回执",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M212/official-before/verified.json"
+        },
+        {
+          "label": "M212 修订候选实卡回执",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M212/fixed-after/verified.json"
+        },
+        {
+          "label": "M212 修订候选补丁",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/patches/M212.patch"
+        },
+        {
+          "label": "四个 PR 联合应用复验报告",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/validation/pr-all/README.md"
         },
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
@@ -508988,20 +509064,21 @@
     },
     {
       "id": "M230",
-      "date": "2026-12-23",
+      "date": "2026-12-27",
       "title": "动态矩阵行数向上分桶后，无有效行的程序块仍会执行读写路径",
       "component": "F06 联合搜索的 FlagTree 矩阵写回与行分桶",
       "group": "整模型测试环境与协调",
       "historical_status": "",
       "baseline": "分支 29c8c743d，build5 库 87821f908ae5。按分桶上界生成网格时只对各行做掩码，整个程序块落在实际行数之外仍进入矩阵核。MPNet FP16 在这一类配置的首次调优校验中出现 719，未生成完整候选任务得分。",
       "solution": "6a919645a 保留跨长度共用的网格和候选，统一在矩阵核入口检查块首行。完全超出实际范围时立即返回，部分有效的末块仍按原掩码处理。编译器库、精度判定与计时逻辑未变。",
-      "status": "保留空矩阵块保护。MPNet FP16 另有位置索引越界，按 M212 修复后 320 批通过。",
+      "status": "官方纯净 main 4cb78fda4 的缩减矩阵核未复现故障；空块防护属 F06 生成器，不提交 FlagTree 官方 issue/PR。",
       "evidence": "原输入 M=4320、K=N=768，分桶上限 8192。重建首个候选为 480×128×384，108 个程序块中 54 个没有有效行。117 个主机网格检查通过，两种精度各 155 个图搜索检查通过。719 是异步错误，保护区读回时报告异常不足以证明保护区损坏或某一条机器指令出错。",
       "notes": [
         "主机检查只验证程序块边界。原故障任务的厂商评分、未完成的搜索和初始实卡回执单独保留。",
         "已核实 6a919645a 的 ft_tiles.py 加载哈希。MPNet FP16 同输入复测再次在 symbolic/row_inductor 的 4320×768×768 调优中报 719，首个候选测量为空，空程序块保护未解决故障。0 号机 3 号卡前自检通过，结束占用复核四次均见 164 MiB，未做后自检，设备与本地租约已释放，调度保护暂停。故障指令和占用之间的关系未确定。",
         "原矩阵程序块的空行保护继续保留。按两次 719 对应的驱动日志，异步故障发生在 embedding_fwd，矩阵调优读取保护区时收到异常。已独立复现第 317 批上游位置扫描越界，见 M212。同模型在分组扫描修复后整模 320 批完成，不能把这次恢复仅归因于矩阵入口。",
-        "任务运行依赖和单个矩阵程序块的修复分开核对。没有将此前故障后的设备占用或设备状态归因于某条指令。"
+        "任务运行依赖和单个矩阵程序块的修复分开核对。没有将此前故障后的设备占用或设备状态归因于某条指令。",
+        "2026-12-27，核对官方 flagtree-official 4cb78fda4 不含 scripts/kl3_f06/joint_search/build_joint.py。主机结构检查显示行桶上界使原始生成核 108 个程序中 54 个无有效行并全部进入掩码核体，带早退版本只有 54 个进入。用官方库 25603efb9550 编译原始矩阵核，在 P800 M=480、K=384、N=128、grid=[2,1,1] 上 rc=0、bad=0、max_abs=0，保护区和输入正常。官方编译器未引入此故障；原始 MPNet FP16 719 后续已按 M212 位置扫描越界解释。"
       ],
       "refs": [
         {
@@ -509055,6 +509132,18 @@
         {
           "label": "再次 719 驱动记录",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/joint/reunion/build9/diagnostics/m007-float16-h0-1797947955410460600-bus.json"
+        },
+        {
+          "label": "官方复现包总览与 M230 复核",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/m230/M230-官方库复核.md"
+        },
+        {
+          "label": "M230 官方原核实卡回执",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M230/verified.json"
+        },
+        {
+          "label": "M230 主机结构检查",
+          "path": "/home/f/Documents/FlagTree/reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M230/host-grid-summary.json"
         },
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/build_joint.py",
@@ -512976,7 +513065,7 @@
     },
     {
       "path": "/home/f/Documents/FlagTree/reports/issue-fixes/model-benchmark-updates-20261119.json",
-      "sha256": "e398f38c0d63bba90c2aaf0f410bbbf793593b9da21cc0b0c30bf0eb75311b8d"
+      "sha256": "2925647ad12c5f02b82b51fa1789faecb9a01dbbcaad3d9ac39793492036d220"
     },
     {
       "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/issue-handbook-lookups.json",

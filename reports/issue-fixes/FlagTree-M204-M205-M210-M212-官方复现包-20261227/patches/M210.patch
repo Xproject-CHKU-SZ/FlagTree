@@ -1,0 +1,110 @@
+diff --git a/third_party/xpu/backend/compiler.py b/third_party/xpu/backend/compiler.py
+index 7406404c58160ffa5a120ba290bfc829aa0c6a68..5b0d00ef270fdced971ea0aef6fb97aba8e46bcd 100644
+--- a/third_party/xpu/backend/compiler.py
++++ b/third_party/xpu/backend/compiler.py
+@@ -4,6 +4,7 @@ from triton._C.libtriton import ir, passes, xpu, llvm
+ from triton.runtime.cache import get_cache_manager
+ import subprocess
+ import tempfile
++import threading
+ import re
+ import warnings
+ import logging
+@@ -16,6 +17,30 @@ from typing import Tuple, Optional
+ import hashlib
+ from pathlib import Path
+ 
++
++# The prebuilt SDNN conversion uses process-wide offsets for L1D, L1W and
++# unified SRAM. PassManager.run releases the GIL. Keep one allocator lifetime
++# inside the lock, leaving the cluster path and LLVM code generation parallel.
++_sdnn_conversion_lock = threading.Lock()
++
++
++def _reset_sdnn_lock():
++    global _sdnn_conversion_lock
++    _sdnn_conversion_lock = threading.Lock()
++
++
++if hasattr(os, "register_at_fork"):
++    os.register_at_fork(after_in_child=_reset_sdnn_lock)
++
++
++def _run_llvm_conversion(pm, mod, is_sdnn):
++    if is_sdnn:
++        with _sdnn_conversion_lock:
++            pm.run(mod, 'make_llir')
++    else:
++        pm.run(mod, 'make_llir')
++
++
+ # The desensitized LLVM 19 package ships no `opt`; the read-in step is
+ # `opt`-only, so disable it when the staged toolchain lacks it.  An explicit
+ # TRITON_LLVM19_READIN from the environment wins over this default.
+@@ -749,7 +774,7 @@ class XPUBackend(BaseBackend):
+ 
+         xpu.passes.llvmxpuir.insert_mfence_check(pm)
+ 
+-        pm.run(mod, 'make_llir')
++        _run_llvm_conversion(pm, mod, metadata["is_sdnn"])
+ 
+         # LLVM-IR (MLIR) -> LLVM-IR (LLVM)
+         llvm.init_targets()
+diff --git a/third_party/xpu/python/test/unit/language/test_sdnn_conversion_concurrency.py b/third_party/xpu/python/test/unit/language/test_sdnn_conversion_concurrency.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..340802d0dfc16581c54f3f8f30fee6df586b982e
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_sdnn_conversion_concurrency.py
+@@ -0,0 +1,52 @@
++"""Check the boundary around the prebuilt SDNN allocation state."""
++import threading
++from concurrent.futures import ThreadPoolExecutor
++
++import pytest
++
++from triton.backends.xpu import compiler
++
++
++def test_sdnn_conversion_scope():
++    entered = threading.Event()
++    release = threading.Event()
++    attempted = threading.Event()
++    order = []
++
++    class Passes:
++        def run(self, module, stage):
++            assert stage == "make_llir"
++            if module == "first":
++                entered.set()
++                assert release.wait(10)
++                order.append("first")
++            else:
++                order.append(module)
++
++    def second():
++        attempted.set()
++        compiler._run_llvm_conversion(Passes(), "second", True)
++
++    with ThreadPoolExecutor(max_workers=3) as workers:
++        first = workers.submit(compiler._run_llvm_conversion, Passes(), "first", True)
++        try:
++            assert entered.wait(10)
++            other = workers.submit(second)
++            assert attempted.wait(10)
++            workers.submit(compiler._run_llvm_conversion, Passes(), "cluster", False).result(timeout=10)
++            assert order == ["cluster"]
++        finally:
++            release.set()
++        first.result()
++        other.result()
++    assert order == ["cluster", "first", "second"]
++
++
++def test_sdnn_failure_releases_lock():
++    class Failure:
++        def run(self, module, stage):
++            raise RuntimeError("conversion error")
++
++    with pytest.raises(RuntimeError, match="conversion error"):
++        compiler._run_llvm_conversion(Failure(), None, True)
++    assert not compiler._sdnn_conversion_lock.locked()

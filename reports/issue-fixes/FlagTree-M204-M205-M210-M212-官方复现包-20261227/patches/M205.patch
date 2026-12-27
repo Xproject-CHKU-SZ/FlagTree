@@ -1,0 +1,117 @@
+diff --git a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp
+index 4f34df3f52f3b5e204a7a5bad15403989f60aefb..0a95714d261cd6da4ac2b0cde011d3f9718b19a9 100644
+--- a/third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp
++++ b/third_party/xpu/lib/Conversion/TritonXPUToLLVM/ReduceOpToLLVM.cpp
+@@ -136,53 +136,29 @@ struct XPUReduceOpConversion
+                  .getIntOrFloatBitWidth();
+     });
+ 
+-    // Assign base index to each operand in their order in indices
+-    std::map<unsigned, Value> indexToBase;
+-    indexToBase[indices[0]] =
++    // LLVM allocates an i1 slot as a byte. Keep the running offset,
++    // alignment and GEP in bytes even when successive reductions have
++    // different element types (e.g. any, max and sum in masked softmax).
++    Value base =
+         LLVM::getSharedMemoryBase(loc, rewriter, targetInfo, op.getOperation());
+-    // add prev reduceOp used sm bytes offset
+-    indexToBase[indices[0]] =
+-        gep(ptr_ty(rewriter.getContext(), 2), getElementType(op, indices[0]),
+-            indexToBase[indices[0]], i32_val(prevSMOffset));
+-
+-    offsets.push_back(
+-        (getElementType(op, indices[0]).getIntOrFloatBitWidth() * elems) / 8);
+-    for (unsigned i = 1; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
+-      indexToBase[indices[i]] = gep(
+-          ptr_ty(rewriter.getContext(), 2), getElementType(op, indices[i - 1]),
+-          indexToBase[indices[i - 1]], i32_val(elems));
+-      offsets.push_back(
+-          (getElementType(op, indices[i - 1]).getIntOrFloatBitWidth() * elems) /
+-          8);
+-    }
+-
+-    // smemBases[k] is the base pointer for the k-th operand
+-    SmallVector<Value> smemBases(op.getNumOperands() - 1);     // skip loopIndex
+-    for (unsigned i = 0; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
+-      smemBases[i] = indexToBase[i];
+-    }
+-
+-    // loopResCacheSmemBases[k] is the base pointer for the k-th operand which
+-    // is the prev loop reduce result
+-    SmallVector<Value> loopResCacheSmemBases(op.getNumOperands() -
+-                                             1); // skip loopIndex
+-    std::map<unsigned, Value> indexToBaseForLoopCache;
+-    indexToBaseForLoopCache[indices[0]] = gep(
+-        ptr_ty(rewriter.getContext(), 2), getElementType(op, indices.back()),
+-        smemBases.back(), i32_val(elems));
+-    offsets.push_back(
+-        (getElementType(op, indices[0]).getIntOrFloatBitWidth() * 1) / 8);
+-    for (unsigned i = 1; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
+-      indexToBaseForLoopCache[indices[i]] = gep(
+-          ptr_ty(rewriter.getContext(), 2), getElementType(op, indices[i - 1]),
+-          indexToBaseForLoopCache[indices[i - 1]], i32_val(1));
+-      offsets.push_back(
+-          (getElementType(op, indices[0]).getIntOrFloatBitWidth() * 1) / 8);
+-    }
+-
+-    for (unsigned i = 0; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
+-      loopResCacheSmemBases[i] = indexToBaseForLoopCache[i];
+-    }
++    int64_t cursor = prevSMOffset;
++    auto reserve = [&](unsigned i, unsigned count) {
++      unsigned bits = getElementType(op, i).getIntOrFloatBitWidth();
++      int64_t bytes = (bits + 7) / 8;
++      int64_t aligned = (cursor + bytes - 1) / bytes * bytes;
++      Value ptr = gep(ptr_ty(rewriter.getContext(), 2), i8_ty, base,
++                      i32_val(aligned));
++      offsets.push_back(aligned - cursor + bytes * count);
++      cursor = aligned + bytes * count;
++      return ptr;
++    };
++    SmallVector<Value> smemBases(indices.size());
++    SmallVector<Value> loopResCacheSmemBases(indices.size());
++    for (unsigned i : indices)
++      smemBases[i] = reserve(i, elems);
++    if (isNeedLoopCacheResult(op))
++      for (unsigned i : indices)
++        loopResCacheSmemBases[i] = reserve(i, 1);
+ 
+     helper.setSMOffsets(helper.getReduceId(), offsets);
+     return {smemBases, loopResCacheSmemBases};
+diff --git a/third_party/xpu/python/test/unit/language/test_kl3_mixed_reduction.py b/third_party/xpu/python/test/unit/language/test_kl3_mixed_reduction.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..72f91648a2409f73223c798d63ab551476beef90
+--- /dev/null
++++ b/third_party/xpu/python/test/unit/language/test_kl3_mixed_reduction.py
+@@ -0,0 +1,31 @@
++"""Check KL3 scratch layout across i1 and fp32 reductions."""
++import pytest
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _bool_or(a, b):
++    return a | b
++
++
++@triton.jit
++def _row_stats(src, dst, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
++    i = tl.program_id(0)
++    j = tl.arange(0, BLOCK)[None, :]
++    x = tl.load(src + i * WIDTH + j, j < WIDTH, other=-float("inf"))
++    valid = tl.reduce(x > 0, 1, _bool_or)
++    peak = tl.max(x, 1)
++    total = tl.sum(tl.where(j < WIDTH, x, 0.), 1)
++    tl.store(dst + i + tl.arange(0, 1), tl.where(valid, peak + total, 0.))
++
++
++@pytest.mark.parametrize("width,rows", [(15, 3840), (29, 3712)])
++def test_mixed_reductions(width, rows):
++    x = ((torch.arange(rows * width) % 17) - 7).float().reshape(rows, width)
++    x[::3] = -1
++    ref = torch.where((x > 0).any(dim=1), x.amax(dim=1) + x.sum(dim=1), 0.)
++    y = torch.empty_like(ref, device="cuda")
++    _row_stats[(rows, )](x.cuda(), y, width, triton.next_power_of_2(width), num_warps=2, num_stages=1)
++    torch.testing.assert_close(y.cpu(), ref, rtol=0, atol=0)

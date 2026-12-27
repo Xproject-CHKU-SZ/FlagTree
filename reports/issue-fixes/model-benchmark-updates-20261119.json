@@ -52534,6 +52534,140 @@
           "path": "work/2026-12-26/f06-complete-ir/b47_payload.py"
         }
       ]
+    },
+    {
+      "id": "M204",
+      "date": "2026-12-27",
+      "status": "官方纯净 main 已复现 reason[7]；四 PR 联合构建后 P800 扩展用例 7/7 通过，整模复验待做。",
+      "notes": [
+        "2026-12-27，本地 flagtree-official 拉取至官方 4cb78fda4，tree 15953dadee，Release xpu LLVM22 XTDK19 构建库 25603efb9550。官方编译的填充写回核在 P800 物理 6 号卡返回 719，驱动报 cluster[9] reason[7] dma operation length equal zero；退卡重准入后原生健康检查通过。同一输入下候选 M204 补丁生成的镜像为 rc=0、bad=0、max_abs=0，前后保护区与输入不变。仅验证缩减核，未重跑原整模。",
+        "2026-12-27 03:02，将 M204、M205、M210、M212 四个补丁同时应用到同一官方纯净 4cb78fda4 树，Git 应用无冲突，联合树 b8e6069d78f4，组合补丁 SHA-256 a53db4f6dba5。联合库 libtriton.so 为 826765d9d9a4，compiler.py 为 71aaddd2a926。 联合库生成的目标镜像与原单补丁逐字节一致。P800 上 M204 扩展执行 7 项：FP32/FP16、宽度 77/122/195、cut0/cut7 和 buffer_size_limit=1024，全部 rc=0、bad=0、max_abs=0、实际与参考摘要相等，保护区与输入不变且前后自检通过；其余 3 个变体完成编译且镜像与单补丁一致，未单独上卡。"
+      ],
+      "refs": [
+        {
+          "label": "官方复现包与 issue/PR 草稿",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/README.md"
+        },
+        {
+          "label": "M204 官方故障驱动回执",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M204/official-before/driver-events.json"
+        },
+        {
+          "label": "M204 候选修复实卡回执",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M204/fixed-after/verified.json"
+        },
+        {
+          "label": "四个 PR 联合应用复验报告",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/validation/pr-all/README.md"
+        }
+      ]
+    },
+    {
+      "id": "M205",
+      "date": "2026-12-27",
+      "status": "官方纯净 main 已复现 reason[26]；四 PR 联合构建后 P800 两个宽度变体 2/2 通过，整模复验待做。",
+      "notes": [
+        "2026-12-27，官方 4cb78fda4 构建库 25603efb9550、compiler.py cab688a727b5。官方 AOT 归约核在 P800 返回 719，驱动多个 cluster 报 reason[26] sm rdwr conflict；退卡重准入后原生健康检查通过。叠加 M205 补丁后的库 792ded17e0a7 生成镜像 6d3f43f728a8，同一输入 rc=0、bad=0、max_abs=0，3,840 个输出与参考逐项一致，前后保护区与输入不变。",
+        "2026-12-27 03:02，将 M204、M205、M210、M212 四个补丁同时应用到同一官方纯净 4cb78fda4 树，Git 应用无冲突，联合树 b8e6069d78f4，组合补丁 SHA-256 a53db4f6dba5。联合库 libtriton.so 为 826765d9d9a4，compiler.py 为 71aaddd2a926。 P800 上 M205 联合构建的 width=15 与 width=29 两项均 rc=0、bad=0、max_abs=0，实际与参考完全一致，保护区和输入不变且前后自检通过；镜像 6d3f43f728a8、447936faed9d 与原单补丁库逐字节相同。"
+      ],
+      "refs": [
+        {
+          "label": "官方复现包与 issue/PR 草稿",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/README.md"
+        },
+        {
+          "label": "M205 官方故障驱动回执",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M205/official-before/driver-events.json"
+        },
+        {
+          "label": "M205 候选修复实卡回执",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M205/fixed-after/verified.json"
+        },
+        {
+          "label": "四个 PR 联合应用复验报告",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/validation/pr-all/README.md"
+        }
+      ]
+    },
+    {
+      "id": "M210",
+      "date": "2026-12-27",
+      "status": "官方纯净 main 离线重现竞态；四 PR 联合构建后 16 模块并发 64/64 与串行一致，0 竞态，2 个锁单测通过。",
+      "notes": [
+        "2026-12-27，用官方 4cb78fda4 构建的编译器及相同 16 份 SDNN MLIR 串行与四线程重放。官方串行 16/16 成功，四线程仅 3/64 镜像与串行一致，16/16 模块出现竞态及 uni_sram/l1d allocation overflow 或 isKnownSentinel() 断言。叠加 M210 互斥补丁后 libtriton.so 哈希不变，compiler.py 为 71aaddd2a926，串行镜像与官方逐个一致，四线程 64/64 一致且 0 竞态。该验证只用 CPU 编译器管线，未占卡。",
+        "2026-12-27 03:02，将 M204、M205、M210、M212 四个补丁同时应用到同一官方纯净 4cb78fda4 树，Git 应用无冲突，联合树 b8e6069d78f4，组合补丁 SHA-256 a53db4f6dba5。联合库 libtriton.so 为 826765d9d9a4，compiler.py 为 71aaddd2a926。 联合库沿用同一 16 份 SDNN MLIR 与四线程驱动，串行 16/16 成功，四线程 64/64 与串行镜像一致，races=0、unknown=0；逐模块记录的 lib/compiler 均为联合构建哈希，补丁锁边界单测 2 passed in 0.94s。"
+      ],
+      "refs": [
+        {
+          "label": "官方复现包与 issue/PR 草稿",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/README.md"
+        },
+        {
+          "label": "M210 官方摘要",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M210/official/summary.json"
+        },
+        {
+          "label": "M210 修复摘要",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M210/fixed/summary.json"
+        },
+        {
+          "label": "四个 PR 联合应用复验报告",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/validation/pr-all/README.md"
+        }
+      ]
+    },
+    {
+      "id": "M212",
+      "date": "2026-12-27",
+      "status": "官方纯净 main 已复现位置错误；四 PR 联合构建后六种分块 P800 全部通过，96 个宽度×分块组合编译通过，整模待复验。",
+      "notes": [
+        "2026-12-27，官方 4cb78fda4 编译的 32×129 int64 位置扫描核在 P800 4,128 个输出中 490 个错误，最大绝对差 2，首错索引 1680 实际 2、期望 4，保护区与输入正常。旧本地 M212 草稿在该缩减核上生成与官方相同的镜像，不能作为修复。本次交付的修订候选在官方基线上重放，库 7320d9ed786f，镜像 56f671e9a081，同一输入 rc=0、bad=0、max_abs=0，4,128 项逐项一致，前后自检通过。整模新回执不在本次范围。",
+        "2026-12-27 03:02，将 M204、M205、M210、M212 四个补丁同时应用到同一官方纯净 4cb78fda4 树，Git 应用无冲突，联合树 b8e6069d78f4，组合补丁 SHA-256 a53db4f6dba5。联合库 libtriton.so 为 826765d9d9a4，compiler.py 为 71aaddd2a926。 联合库编译 M212 的 16 宽度×6 分块共 96 个组合全部成功；宽度为运行时参数，每个分块只有 1 个唯一二进制，6 个镜像与 scan3 单补丁逐字节相同。P800 对 BLOCK=16/32/64/128/256/512 各以宽度 129 实测，6/6 均 rc=0、bad=0、max_abs=0、实际与参考一致，保护区和输入不变且前后自检通过。其余 90 个宽度组合只完成编译核验。"
+      ],
+      "refs": [
+        {
+          "label": "官方复现包与 issue/PR 草稿",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/README.md"
+        },
+        {
+          "label": "M212 官方错误实卡回执",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M212/official-before/verified.json"
+        },
+        {
+          "label": "M212 修订候选实卡回执",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M212/fixed-after/verified.json"
+        },
+        {
+          "label": "M212 修订候选补丁",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/patches/M212.patch"
+        },
+        {
+          "label": "四个 PR 联合应用复验报告",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/validation/pr-all/README.md"
+        }
+      ]
+    },
+    {
+      "id": "M230",
+      "date": "2026-12-27",
+      "status": "官方纯净 main 4cb78fda4 的缩减矩阵核未复现故障；空块防护属 F06 生成器，不提交 FlagTree 官方 issue/PR。",
+      "notes": [
+        "2026-12-27，核对官方 flagtree-official 4cb78fda4 不含 scripts/kl3_f06/joint_search/build_joint.py。主机结构检查显示行桶上界使原始生成核 108 个程序中 54 个无有效行并全部进入掩码核体，带早退版本只有 54 个进入。用官方库 25603efb9550 编译原始矩阵核，在 P800 M=480、K=384、N=128、grid=[2,1,1] 上 rc=0、bad=0、max_abs=0，保护区和输入正常。官方编译器未引入此故障；原始 MPNet FP16 719 后续已按 M212 位置扫描越界解释。"
+      ],
+      "refs": [
+        {
+          "label": "官方复现包总览与 M230 复核",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/m230/M230-官方库复核.md"
+        },
+        {
+          "label": "M230 官方原核实卡回执",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M230/verified.json"
+        },
+        {
+          "label": "M230 主机结构检查",
+          "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M230/host-grid-summary.json"
+        }
+      ]
     }
   ],
   "items": [
