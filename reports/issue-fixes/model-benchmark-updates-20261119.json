@@ -52668,6 +52668,116 @@
           "path": "reports/issue-fixes/FlagTree-M204-M205-M210-M212-官方复现包-20261227/evidence/M230/host-grid-summary.json"
         }
       ]
+    },
+    {
+      "id": "M124",
+      "date": "2026-12-28",
+      "notes": [
+        "2026-12-28，M124 / #2044 的 BF16 窗口测试修订。batch4.8 RC 081ac1bf1e81 中，宽度 12、28 的输出 DMA 基本块排在输入 DMA 之前，原断言依赖汇编文本位置，错误拒绝两种分块。统一分支 44d75266b 在 test_row_window.py 中沿分支检查单行输出，要求所有输入和两次结果写回位于必经路径，排除填充和显式栈溢出写入，保留次数、基址与偏移检查。6 份 xpubin 修订前后哈希相同，16 个异常样本全部被拒绝。1 号机物理 6 复测 6 项编译检查和 2 项 BF16 执行均通过，5,760 个结果与 FP64 参考舍入到 BF16 后逐位一致，保护区、原生前后检查和设备事件核对通过。本次只修订测试，不改变历史超时的归因或原有避让条件。"
+      ],
+      "status": "batch4.8 窗口检查 6/6、BF16 实卡复测 2/2，保留此前行距及原地回归各 24/24，历史超时根因未定",
+      "fix_paths": [
+        "third_party/xpu/python/test/unit/language/test_row_window.py"
+      ],
+      "refs": [
+        {
+          "label": "M124 单文件修订",
+          "path": "work/2026-12-27/batch4.8/promote/M124-test.patch"
+        },
+        {
+          "label": "M124 原断言失败",
+          "path": "work/2026-12-27/batch4.8/window/original.xml"
+        },
+        {
+          "label": "M124 修订主机复测",
+          "path": "work/2026-12-27/batch4.8/promote/retest.xml"
+        },
+        {
+          "label": "M124 错误写回对照",
+          "path": "work/2026-12-27/batch4.8/promote/negative.json"
+        },
+        {
+          "label": "M124 P800 两种宽度核对",
+          "path": "work/2026-12-27/batch4.8/promote/row-audit.json"
+        },
+        {
+          "label": "M124 原生前后自检与复测目录",
+          "path": "work/2026-12-27/batch4.8/promote/p800/b48-rowcheck-1798439912006018097/verified.json"
+        }
+      ]
+    },
+    {
+      "id": "M252",
+      "date": "2026-12-28",
+      "related": [
+        "M256"
+      ],
+      "notes": [
+        "2026-12-28，完整图按实际两轮总时长排名的规则保持不变。新增按入口复核混合方案的覆盖，详见 M256。"
+      ],
+      "refs": [
+        {
+          "label": "整模主图差距与验收明细",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/FUSION.md"
+        },
+        {
+          "label": "逐方案配对计时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/fusion-comparison.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_entry_race.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_full_release.py"
+      ]
+    },
+    {
+      "id": "M253",
+      "date": "2026-12-28",
+      "related": [
+        "M256"
+      ],
+      "notes": [
+        "2026-12-28，两次 BGE FP32 冷启动中，主图替换 49 处行归约，每轮整模比备选图慢 2.450–2.479 秒。主机发射与设备时间未拆分。新增受限的已校验程序启动器复用、统一注意力及 FP16 布局复制实验，实测与待验项目见 M256。"
+      ],
+      "refs": [
+        {
+          "label": "整模主图差距与验收明细",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/FUSION.md"
+        },
+        {
+          "label": "逐方案配对计时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/fusion-comparison.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_search.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_program.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_kernel.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_replay.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_full_ir.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_full_cover.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_full_emit.py"
+      ]
+    },
+    {
+      "id": "M256",
+      "notes": [
+        "2026-12-28，导出补丁 db17cf24a73a 对应候选 02786aaf1117a8490ceb2e971a3af857b8d4a797+fusion.036f8974efb7。与 72684edc2995 相比，运行包源码输入只去除了入口复核及启动器模块的末尾空行。四项运行包重建、离线回归和基于 44d75266b 的 14 个文件补丁逐字节回读通过，未增加设备性能样本。"
+      ],
+      "refs": [
+        {
+          "label": "最终导出补丁",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/fusion-source.patch"
+        },
+        {
+          "label": "补丁与源码指纹",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/fusion-patch.json"
+        },
+        {
+          "label": "最终运行包离线回归",
+          "path": "/run/media/f/f/Documents/FlagTree/work/2026-12-28/f06-betch48/431-clean-eof.log.zst"
+        }
+      ]
     }
   ],
   "items": [
@@ -513456,6 +513566,75 @@
           "path": "work/2026-12-26/f06-complete-ir/sig_audit.py"
         }
       ]
+    },
+    {
+      "id": "M256",
+      "title": "按形状独立取最小估价导致跨入口组合无法获得整模复核机会",
+      "date": "2026-12-28",
+      "component": "F06 整模选路与实测入口组合",
+      "group": "本地 F06 与集成",
+      "historical_status": "",
+      "baseline": "启用完整 IR 管线时，两张完整图均保留。额外提名按最小预估总和选择。逐形状方案的可行域包含按入口方案，后者无法以更低的估价胜出。早期局部计时与完整运行还可能给出相反的入口排序。",
+      "solution": "启用 F06_ENTRY_RACE 后，从已完成的正反序结果按入口比较完整实现的绝对与相对耗时，保留两轮均有优势的选择。其他入口沿用整套实测最优方案的分组。仅对不同的新组合再执行一对完整任务，经相同的输入、公共输出、分数及发布校验后排名。",
+      "evidence": "CLIP FP16 的 entry 估计约 −206 ms，weighted 约 −260 ms，只有后者获得额外挑战。完整实测后提名文本主图 36 组和图像备选图 2 组。该遗漏影响混合方案的覆盖，未阻挡完整主图参与计时。",
+      "notes": [
+        "原版 02786aaf1 配合 batch4.8 RC 081ac1bf1e81，在同一张 P800 上完成五次冷启动。主图全部形状组通过，整套正反序总和五次均高于备选图。CLIP FP16 文本主图快约 11.43 ms，图像慢约 1060.28 ms。按实测入口复核仅对该项产生新提名，禁止将不同对照的时间相加作为新结果。",
+        "本地候选 02786aaf1117a8490ceb2e971a3af857b8d4a797+fusion.72684edc2995 默认关闭入口复核、统一注意力、FP16 原生复制和内核启动器复用。双序、计时反转、分数或输入变化和设备异常回归通过。常规 CPU 编译通过，batch4.8 无设备编译 14/14。",
+        "仍缺完整的优化版整模回执，待测项目为 CLIP-L/14 FP16、CLIP-L/14 FP32、BGE-M3 FP32、BGE-M3 FP16。跨容器占用触发任务停止和安全释放，未以离线结果替代硬件复测。",
+        "CLIP FP16 原版独立 forward 的 8 个公开输出仅 2 个通过逐项判定，仍缺完整写回前值。保留独立数值问题，不扣减失败清单。"
+      ],
+      "related": [
+        "M252",
+        "M253"
+      ],
+      "refs": [
+        {
+          "label": "整模主图差距与验收明细",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/FUSION.md"
+        },
+        {
+          "label": "逐方案配对计时",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/fusion-comparison.json"
+        },
+        {
+          "label": "CLIP FP16 初筛",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-b48-m003-16-1798463327768136925/raw/screening.json"
+        },
+        {
+          "label": "CLIP FP16 原始配对记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-b48-m003-16-1798463327768136925/raw/paired-choice.json"
+        },
+        {
+          "label": "BGE FP32 归约与线性层",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-b48-m002-32-1798463898266851315/raw/inductor-ir.json"
+        },
+        {
+          "label": "分段统计",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/fusion-bands.json"
+        },
+        {
+          "label": "入口重跑及验收回归",
+          "path": "/run/media/f/f/Documents/FlagTree/work/2026-12-28/f06-betch48/344-test-policy.log.zst"
+        },
+        {
+          "label": "四项表达式编译",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/fusion-image-compile-1798468346624725574.json"
+        },
+        {
+          "label": "占用停止和安全关闭记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/reservation-0-4-1798467877146527159/release.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_entry_race.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_full_release.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_edge_replay.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_entry_policy.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_full_cover.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_replay_buffers.py",
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/EDGE_REPLAY.md"
+      ],
+      "status": "入口复核已通过离线回归，整模复测仍有缺项"
     }
   ]
 }
