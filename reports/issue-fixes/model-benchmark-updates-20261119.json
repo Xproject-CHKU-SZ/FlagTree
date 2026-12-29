@@ -52778,6 +52778,185 @@
           "path": "/run/media/f/f/Documents/FlagTree/work/2026-12-28/f06-betch48/431-clean-eof.log.zst"
         }
       ]
+    },
+    {
+      "id": "M225",
+      "date": "2026-12-29",
+      "notes": [
+        "2026-12-29 四机共享池的设备占用复核。旧逻辑把跨容器打开的设备句柄直接算作计算占用，令零显存、零利用率且设备进程表为空的卡持续被跳过。逐次新建 SSH 连接还会中断连续取样。此次只调整 batch4.7 对照与切换后外置 F06 共用的控制器，原调度器的历史结果保留。",
+        "共享池版本 830，准入签名 f7d9260d9bceab6b9376a19ae1d9c6876f7f6bae429dd8eac29eab93d96a3f8b。每槽独立连接，按物理 PCI 和设备号复核跨容器句柄，留存原始检查与实际占用。无租约时只对已确认的设备查询做有界重采，要求 12 次合格观测。租约内继续双次检查和原生自检。执行时比对本容器与设备进程，发现外部计算或无法归属时，保留记录，拒收该次结果，重新派发。故障与计算干扰分开处置。",
+        "4.7 在 H0 的 3 号卡上取得 12 次合格样本，每次仍有非监控句柄。该卡与 H0 的 0 号卡通过原生自检，分别派发第 605 项和第 606 至 612 项。H1 的 2 号卡自检通过，因后检未取得连续两次合格观测而释放。H2 的 1 号卡自检触发同卡 NoC 超时，已释放隔离。记录只验证准入和派发，尚不能证明整模通过或 4.8 性能提升。"
+      ],
+      "refs": [
+        {
+          "label": "本次控制器签名",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/admit-47.json"
+        },
+        {
+          "label": "共享池准入回放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/compute-replay-1798555217810334911.json"
+        },
+        {
+          "label": "有句柄时的合格样本",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-reservation-0-3-1798554987705391445/unleased.json"
+        },
+        {
+          "label": "H0 物理 3 号原生自检",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-reservation-0-3-1798554987705391445/accepted.json"
+        },
+        {
+          "label": "H0 物理 0 号原生自检",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-reservation-0-0-1798555130421177821/accepted.json"
+        },
+        {
+          "label": "H1 物理 2 号后检查询",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-reservation-1-2-1798554987707091049/post-native-1.json"
+        },
+        {
+          "label": "H2 物理 1 号原生事件",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-reservation-2-1-1798554987711430334/qualification-events.json"
+        },
+        {
+          "label": "查询与外部计算回放",
+          "path": "work/2026-12-28/f06-betch48/750-offline.log"
+        },
+        {
+          "label": "独立连接核验",
+          "path": "work/2026-12-28/f06-betch48/796-reuse.log"
+        },
+        {
+          "label": "重采回放",
+          "path": "work/2026-12-28/f06-betch48/807-stage.log"
+        },
+        {
+          "label": "首项对照派发",
+          "path": "work/2026-12-27/batch4.8/promote/p800-h0c3/b48-models-1798555065743207729/request.json"
+        },
+        {
+          "label": "第二组对照派发",
+          "path": "work/2026-12-27/batch4.8/promote/p800-h0c0/b48-models-1798555215909764452/request.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-28/f06-betch48/shared27.py",
+        "work/2026-12-28/f06-betch48/shared_slot.py",
+        "work/2026-12-28/f06-betch48/shared_pool.py",
+        "work/2026-12-28/f06-betch48/paired_watch.py",
+        "work/2026-12-28/f06-betch48/slot_transport.py",
+        "work/2026-12-28/f06-betch48/activity_proof.py",
+        "work/2026-12-27/batch4.8/promote/compute_guard.py",
+        "work/2026-12-27/batch4.8/promote/compute_events.py",
+        "work/2026-12-27/batch4.8/promote/compute_watch.py",
+        "work/2026-12-27/batch4.8/promote/compute_retry.py"
+      ]
+    },
+    {
+      "id": "M13",
+      "date": "2026-12-29",
+      "notes": [
+        "2026-12-29 本地重启后的共享池恢复。控制机在 23:01 重启，两个单项状态停留在 running。H0 的 3 号卡仍在执行第 626 项，0 号卡已结束第 627 至 633 项。两个单项均缺少连续的活动记录、退出回执和最终原生自检，远端结果未计入验收。",
+        "本次沿用共享池 830 的程序签名与原 43 项依赖，恢复服务编号 970。先对照本机启动时间、内核租约、请求、工作容器及两张物理卡的远端锁。原任务自然结束后，两次确认容器和锁均已退出，单独保存失联期间的关闭证据。保留旧索引、原始回执和 625 项已验收结果，余下 124 项按原顺序领取。首两组在新租约自检后重派 626 至 633。派发不能作为完成依据。",
+        "重启前新准入的两张卡已完成 21 项对照。909 次整模采样未见外部计算，任务得分及分类无变化，其中 17 项通过，3 项两版均失败，1 项缺少可比基线。此记录未覆盖最终 4.8 切换或 F06 计时。"
+      ],
+      "refs": [
+        {
+          "label": "两轮准入与自检",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/POOL-ACTIVITY.md"
+        },
+        {
+          "label": "中断前的共享池",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798554967954769272-pre-reboot.json"
+        },
+        {
+          "label": "旧容器仍在计算",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/reboot830-check-1798556789701961111.json"
+        },
+        {
+          "label": "旧进程和租约核验",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798554967954769272-restart-audit.json"
+        },
+        {
+          "label": "重启前 21 项活动复核",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/paired-activity-625-1798556811454587955.json"
+        },
+        {
+          "label": "补测索引核验",
+          "path": "work/2026-12-27/batch4.8/promote/recovery-830/reconciled.json"
+        },
+        {
+          "label": "恢复后原索引派发",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/reboot830-resumed-1798557467724303408.json"
+        },
+        {
+          "label": "中断恢复反例",
+          "path": "work/2026-12-28/f06-betch48/962-recovery-channel.log"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-28/f06-betch48/recover830.py",
+        "work/2026-12-28/f06-betch48/end830.py",
+        "work/2026-12-28/f06-betch48/check_end830.py",
+        "work/2026-12-28/f06-betch48/validate_requeue.py",
+        "work/2026-12-28/f06-betch48/verify_resumed.py",
+        "work/2026-12-27/batch4.8/promote/recover_reboot47.py"
+      ]
+    },
+    {
+      "id": "M225",
+      "date": "2026-12-29",
+      "notes": [
+        "2026-12-29 运行中进程归属中断后的整组补测。H0 的 3 号卡跑第 652 至 657 项时，设备仍列出 PID 167317，查询进程归属时它已经退出。上两次采样归属本任务，25 次均未观察到外部计算 PID。因最后一次归属不明，该组未验收，已停止本任务并关闭原租约。",
+        "转到 H0 的 6 号卡后，模型启动前遇到已核对签名的 xpu_smi 查询。原程序只对 xpu-smi 启用重采，未启动的组仍占用索引。核实原生、驱动、单项关闭和总租约释放证据后，按原有未验重测协议退回全部六项，H0 的 5 号卡继承原索引补测成功，每项只有一次有效验收。五项两版同分，第 653 项两版均失败。",
+        "至 657/749 时，新准入队列完成 53 项，2,272 次整模活动采样未发现外部计算。下划线查询的兼容补丁仅做了离线回放，包括 18 个异常输入、持续查询和真实占用。运行中的 970 保留原签名，不会把查询重叠的样本算作通过。此记录不用于判断 F06 加速比。"
+      ],
+      "refs": [
+        {
+          "label": "归属中断的活动记录",
+          "path": "work/2026-12-27/batch4.8/promote/p800-h0c3/b48-models-1798558351375542820/models-activity.json"
+        },
+        {
+          "label": "首次作废",
+          "path": "work/2026-12-27/batch4.8/promote/p800-h0c3/b48-models-1798558351375542820/compute-invalid.json"
+        },
+        {
+          "label": "查询重叠",
+          "path": "work/2026-12-27/batch4.8/promote/p800-h0c6/b48-models-1798558535331785262/pre-run-1.json"
+        },
+        {
+          "label": "未发射的重测凭据",
+          "path": "work/2026-12-27/batch4.8/promote/p800-h0c6/b48-models-1798558535331785262/unverified-retry.json"
+        },
+        {
+          "label": "新租约实测",
+          "path": "work/2026-12-27/batch4.8/promote/p800-h0c5/b48-models-1798558837520296374/verified.json"
+        },
+        {
+          "label": "原索引及新旧租约",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/compute-retries-657-1798559450290521314.json"
+        },
+        {
+          "label": "独立验收",
+          "path": "work/2026-12-27/batch4.8/promote/retry-652-complete.json"
+        },
+        {
+          "label": "53 项对照与采样",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/paired-activity-657-1798559450570350678.json"
+        },
+        {
+          "label": "查询兼容反例",
+          "path": "work/2026-12-28/f06-betch48/1005-alias-check.log"
+        },
+        {
+          "label": "离线补丁",
+          "path": "work/2026-12-28/f06-betch48/observed-query-alias.patch"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-28/f06-betch48/trace_retries.py",
+        "work/2026-12-28/f06-betch48/check_query_alias.py",
+        "work/2026-12-27/batch4.8/promote/compute_retry.py",
+        "work/2026-12-27/batch4.8/promote/send47.py"
+      ]
     }
   ],
   "items": [
