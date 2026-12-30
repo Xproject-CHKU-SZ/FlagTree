@@ -11,7 +11,7 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 PACKAGE_DIR = REPO_ROOT / "python" / "flagtree" / "memory_planner"
-EXAMPLE = REPO_ROOT / "docs" / "project-plan" / "examples" / "f08-g01" / "minimal-linear-alias.json"
+EXAMPLE = Path(__file__).resolve().parent / "fixtures" / "minimal-linear-alias.json"
 
 
 def _load_module(module_name: str, filename: str):

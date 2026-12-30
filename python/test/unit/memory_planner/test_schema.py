@@ -8,7 +8,7 @@ import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-EXAMPLE_DIR = REPO_ROOT / "docs" / "project-plan" / "examples" / "f08-g01"
+EXAMPLE_DIR = Path(__file__).resolve().parent / "fixtures"
 
 
 def _load_validator():
