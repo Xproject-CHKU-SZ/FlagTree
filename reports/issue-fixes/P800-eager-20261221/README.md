@@ -2,7 +2,20 @@
 
 ## 版本与执行状态
 
-[实卡进展与历史对照](回归核对/README.md) · [全部 749 项结果](batch4.3/retest738/models.csv)
+**四台机器的个人默认入口已切换到 [batch4.8](batch4.8/README.md)**。2026 年 12 月 30 日核验。原镜像和工作容器保留，F06 继续外置，#2087 单独验证。
+
+~~~text
+~/p800-work          → batch4.8    081ac1bf1e81
+~/p800-work-batch4.7 → batch4.7    be0376e89e5b
+~~~
+
+[四机切换验收](../../../work/2026-12-27/batch4.8/promote/切换验收.md) · [749 项对照](../../../work/2026-12-27/batch4.8/promote/comparison.csv) · [回执来源与补测](../../../work/2026-12-27/batch4.8/promote/对照来源.md)
+
+20261119 原配置下，两版的 666 项得分逐项相同，631 项达标。保留 9 项超限、26 项缺少非零基准、81 项执行失败和 2 项缺权重。此次未比较性能或 F06 加速比。
+
+### 版本记录
+
+[实卡进展与历史对照](回归核对/README.md) · [batch4.3 的 749 项结果](batch4.3/retest738/models.csv)
 
 ~~~text
 batch4.3 原始复测
@@ -16,7 +29,8 @@ batch4.3 原始复测
 
 |镜像版本|运行与校验|实卡结果|
 |---|---|---|
-|batch4.7|[命令](batch4.7/README.md) · [四机回读](batch4.7/release.json)|[Jina 检索和重排](batch4.7/retest/README.md)|
+|batch4.8（当前）|[入口](batch4.8/README.md) · [四机回读](batch4.8/release.json)|[两版对照](../../../work/2026-12-27/batch4.8/promote/verification.json)|
+|batch4.7（保留）|[命令](batch4.7/README.md) · [四机回读](batch4.7/release.json)|[Jina 检索和重排](batch4.7/retest/README.md)|
 |batch4.6（停用）|[历史命令](batch4.6/README.md) · [四机回读](batch4.6/release.json)|[Jina 检索和重排](batch4.6/retest/README.md)|
 |batch4.5|[命令](batch4.5/README.md) · [四机回读](batch4.5/release.json)|[101、165、192、217 号](batch4.5/retest/README.md)|
 |batch4.4|[命令](batch4.4/README.md) · [四机回读](batch4.4/release.json)|[触发补测的模型](batch4.4/retest/README.md)|

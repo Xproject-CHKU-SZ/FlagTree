@@ -1,7 +1,7 @@
 {
-  "updated": "2026-12-29",
-  "scope": "保留原始 101 项编号，补充 11 项 FlagGems 诊断、8 项整模型接入与 267 项全清单测试记录和 11 项 P800 SDK 接口记录，共 398 条查询记录。部分问题尚未修复，不同条目也可能涉及相同的根因。",
-  "count": 398,
+  "updated": "2026-12-30",
+  "scope": "保留原始 101 项编号，补充 11 项 FlagGems 诊断、8 项整模型接入与 268 项全清单测试记录和 11 项 P800 SDK 接口记录，共 399 条查询记录。部分问题尚未修复，不同条目也可能涉及相同的根因。",
+  "count": 399,
   "group_counts": {
     "本地 F06 与集成": 108,
     "FlagTree 源码": 43,
@@ -10,7 +10,7 @@
     "本次 FlagGems 诊断": 11,
     "后续整模型集成": 10,
     "全清单测试与环境兼容": 156,
-    "整模型测试环境与协调": 28
+    "整模型测试环境与协调": 29
   },
   "historical_baseline_counts": {
     "local": 56,
@@ -8881,13 +8881,13 @@
       "id": "U08a",
       "title": "在线 Softmax 分母的跨块最大值在 CoreTiling 中编码不一致",
       "component": "公开的 CoreTiling 变换",
-      "solution": "从写回指针追踪行索引来源，使循环结果的偏移和基址采用同一布局。",
-      "evidence": "原版在 tt.addptr 报布局不一致。独立修订的原始 IR 通过 1/1，二维分母对照超差 0 项。",
+      "solution": "上游 #2087 在 CoreTiling 中跨循环追踪归约和索引，避免循环结果丢失行布局。候选另保留仅一维写回的指针回退。",
+      "evidence": "纯主线与候选均通过原始 core.mlir、一维 4、8、16 行分块和二维分母对照。未找到只在指针回退下通过的输入。",
       "group": "FlagTree 源码",
-      "status": "独立补丁通过原始 IR 编译，二维分母对照无超差",
-      "date": "2026-12-18",
+      "status": "上游主线已通过原始 IR 和 P800 一维写回复测，PR 回退仍待审核",
+      "date": "2026-12-30",
       "historical_status": "",
-      "baseline": "FlagTree-official c4133920ea8851ec60f756f3c8b2a75425b7c778，P800 KL3。按补丁树分别验算。",
+      "baseline": "FlagTree main 618a37d1bb4f3c69bea3d86a97a9fe189e0db090，P800 KL3，Python 3.10。",
       "related": [],
       "notes": [
         "2026-12-10 官方 main 62a0f6c04、P800 KL3 独立构建复核。同一份 MLIR 在 CoreTiling 首报 tt.addptr 布局不一致，二维状态绕行的 512 个行分母零项超差。",
@@ -8905,7 +8905,8 @@
         "2026-12-16 官方 main 19c3e5ba5，U08a 组附件复验，独立树 c77ad49a8f6f。分段计算 Softmax 后，编译器无法确定结果该写到哪一行。`CoreTiling · tt.addptr` 中，循环结果丢失行索引来源，指针与偏移布局不同。 从写回指针追踪行索引来源，使循环结果的偏移和基址采用同一布局。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线离线探针 0/1、实卡 0/1。修复后离线探针 1/1、实卡 1/1。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。U08a 组，交付树 5526d1324cab。分段计算 Softmax 后，编译器无法确定结果该写到哪一行。`CoreTiling · tt.addptr` 中，循环结果丢失行索引来源，指针与偏移布局不同。从写回指针追踪行索引来源，使循环结果的偏移和基址采用同一布局。基线离线探针 0/1、实卡 0/1。修复后离线探针 1/1、实卡 1/1。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。U08a 组树 5526d1324cab。基线离线探针 0/1、实卡 0/1。修复后离线探针 1/1、实卡 1/1。另测 FP16、BF16 输入转 FP32 后的行分母 2/2。 结论限于所列类型与测试。列入本轮确认稿。",
-        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2033（循环归约后的写回索引）关联的 P800 主计划检查 3/3。主机 277 项重跑通过。主机检查 1/1。"
+        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2033（循环归约后的写回索引）关联的 P800 主计划检查 3/3。主机 277 项重跑通过。主机检查 1/1。",
+        "2026-12-30，上游 #2087 已合入，main 618a37d1b 与 PR #2033 的本地合并候选 17cd39072 分别构建。原始 tt.addptr 校验均通过，FP32 二维分母对照 CPU FP64 超差均为 0，FP16、BF16 对照通过。重建的一维写回在 4、8、16 行分块下对 P800 eager FP32 和 CPU FP64 均无超差，输入及保护区未改写。三个分块的设备二进制哈希均与上游一致。尚未发现必须由 PR 回退修复的样例。 审核版 9eb5b9899 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -9187,6 +9188,30 @@
         {
           "label": "U08a-probe 最新交付树复测",
           "path": "/home/f/Documents/FlagTree/work/2026-12-17/pr-draft-review/regression-plan/latest28/host01/U08a-probe/receipt.json"
+        },
+        {
+          "label": "#2033 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2033.patch"
+        },
+        {
+          "label": "#2033 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2033-1798625958250516656/observed.json"
+        },
+        {
+          "label": "#2033 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "未打补丁的上游主线实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-base-1798625849794781859/observed.json"
+        },
+        {
+          "label": "一维写回用例与哨兵检查",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/U08a-repro/test_row.py"
+        },
+        {
+          "label": "#2033 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/CoreTiling.cpp",
@@ -11012,7 +11037,7 @@
       "evidence": "转换阶段拒绝核内生成的描述符。向公开的 XPU→LLVM pass 加入及注册转换模式后，带行距复制与哨兵逐位正确。",
       "group": "FlagTree 源码",
       "status": "源码修复",
-      "date": "2026-12-18",
+      "date": "2026-12-30",
       "historical_status": "",
       "baseline": "官方固定提交 e6a8799cc；本地条目为历史 v51e 对照。",
       "related": [],
@@ -11033,7 +11058,8 @@
         "2026-12-16 官方 main 19c3e5ba5，U13 组附件复验，独立树 43347ff326d0。内核按行距和偏移复制数据时，XPU 后端没有转换核内创建的张量描述符。Bias + GELU 还会用 FP32 寄存器读写要求 BF16 的全局内存。 在 `LoadStoreOpToLLVM.cpp` 中转换描述符基址、范围、行距与偏移。在 `TritonToTritonXPUPass.cpp` 中让满足对齐要求的连续二维 BF16 块通过描述符搬运。暂存会生成 `MakeTensorDescOp`，只有前一步能把它转换为设备可执行的复制操作。 官方 `19c3e5ba5`，XPU Release，Python 3.10，P800 KL3。基线核内描述符编译 0/1，暂存实卡 2/8。仅补描述符后复制 1/1，暂存编译仍为 1/4。整合后暂存编译 4/4、范围检查 11/11，实卡复制 1/1、暂存 8/8。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。U13 组，交付树 f4759a035809。内核按行距和偏移复制数据时，XPU 后端没有转换核内创建的张量描述符。Bias + GELU 还会用 FP32 寄存器读写要求 BF16 的全局内存。在 `LoadStoreOpToLLVM.cpp` 中转换描述符基址、范围、行距与偏移。在 `TritonToTritonXPUPass.cpp` 中让满足对齐要求的连续二维 BF16 块通过描述符搬运。暂存会生成 `MakeTensorDescOp`，只有前一步能把它转换为设备可执行的复制操作。基线核内描述符编译 0/1，暂存实卡 2/8。仅补描述符后离线复制编译 1/1，暂存编译仍为 1/4。整合后暂存编译 4/4、范围检查 11/11，实卡复制 1/1、暂存 8/8。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。U13 组树 f4759a035809。基线核内描述符编译 0/1，暂存实卡 2/8。仅补描述符后离线复制编译 1/1，暂存编译仍为 1/4。整合后暂存编译 4/4、范围检查 11/11，实卡复制 1/1、暂存 8/8。核内描述符另测 FP16 和 FP32 2/2。 结论限于所列类型与测试。列入本轮确认稿。",
-        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2035（核内描述符与 BF16 暂存）关联的 P800 主计划检查 11/11。主机 277 项重跑通过。主机检查 16/16。"
+        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2035（核内描述符与 BF16 暂存）关联的 P800 主计划检查 11/11。主机 277 项重跑通过。主机检查 16/16。",
+        "2026-12-30，PR #2035 本地合并 main 618a37d1b，候选 bb4aa25b4。同时注册核内张量描述符转换和主线周期共享内存加载，保留 BF16 全局内存与局部暂存的类型边界。P800 KL3 上该 PR 回归及主线相关检查共 24 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 bd42fc691 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -11389,6 +11415,22 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-17/pr-draft-review/regression-plan/latest28/host01/U14-suite/receipt.json"
         },
         {
+          "label": "#2035 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2035.patch"
+        },
+        {
+          "label": "#2035 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2035-1798625259914153691/observed.json"
+        },
+        {
+          "label": "#2035 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2035 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
         },
@@ -11415,7 +11457,7 @@
       "evidence": "官方诊断点名公开的 TritonXPUTLEDtypeConvert，变换后的 BF16 普通 store 指针与值类型不一致。 2026-12-10 源码复测。官方原形状仅 1/4 通过，补丁在两种形状通过 8/8。327,680 个 BF16 输出零超差，输入与哨兵完整。另验 11 项编译准入对照。提交时先合 U13，再采用 U14 增量补丁。KL3 二维致密 BF16 的地址、对齐及可写行主序私有 LM 均有匹配条件，另有编译对照。",
       "group": "FlagTree 源码",
       "status": "混合指针、DMA 和原始 TTIR 在最终两版实卡通过，极小值舍入差异已分解",
-      "date": "2026-12-16",
+      "date": "2026-12-30",
       "historical_status": "",
       "baseline": "官方固定提交 e6a8799cc；本地条目为历史 v51e 对照。",
       "related": [],
@@ -11438,7 +11480,8 @@
         "2026-12-15 KL3 实卡复核 R2。基线 c4133920e。U14 PR 通过。U13 之后的 BF16 全局 I/O 与描述符边界 8/8。前置复制另列。",
         "2026-12-16 官方 main 19c3e5ba5，U13 组附件复验，独立树 43347ff326d0。内核按行距和偏移复制数据时，XPU 后端没有转换核内创建的张量描述符。Bias + GELU 还会用 FP32 寄存器读写要求 BF16 的全局内存。 在 `LoadStoreOpToLLVM.cpp` 中转换描述符基址、范围、行距与偏移。在 `TritonToTritonXPUPass.cpp` 中让满足对齐要求的连续二维 BF16 块通过描述符搬运。暂存会生成 `MakeTensorDescOp`，只有前一步能把它转换为设备可执行的复制操作。 官方 `19c3e5ba5`，XPU Release，Python 3.10，P800 KL3。基线核内描述符编译 0/1，暂存实卡 2/8。仅补描述符后复制 1/1，暂存编译仍为 1/4。整合后暂存编译 4/4、范围检查 11/11，实卡复制 1/1、暂存 8/8。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。U13 组，交付树 f4759a035809。内核按行距和偏移复制数据时，XPU 后端没有转换核内创建的张量描述符。Bias + GELU 还会用 FP32 寄存器读写要求 BF16 的全局内存。在 `LoadStoreOpToLLVM.cpp` 中转换描述符基址、范围、行距与偏移。在 `TritonToTritonXPUPass.cpp` 中让满足对齐要求的连续二维 BF16 块通过描述符搬运。暂存会生成 `MakeTensorDescOp`，只有前一步能把它转换为设备可执行的复制操作。基线核内描述符编译 0/1，暂存实卡 2/8。仅补描述符后离线复制编译 1/1，暂存编译仍为 1/4。整合后暂存编译 4/4、范围检查 11/11，实卡复制 1/1、暂存 8/8。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
-        "2026-12-16 官方 310295e32，P800 KL3 精度复核。U13 组树 f4759a035809。基线核内描述符编译 0/1，暂存实卡 2/8。仅补描述符后离线复制编译 1/1，暂存编译仍为 1/4。整合后暂存编译 4/4、范围检查 11/11，实卡复制 1/1、暂存 8/8。核内描述符另测 FP16 和 FP32 2/2。 结论限于所列类型与测试。列入本轮确认稿。"
+        "2026-12-16 官方 310295e32，P800 KL3 精度复核。U13 组树 f4759a035809。基线核内描述符编译 0/1，暂存实卡 2/8。仅补描述符后离线复制编译 1/1，暂存编译仍为 1/4。整合后暂存编译 4/4、范围检查 11/11，实卡复制 1/1、暂存 8/8。核内描述符另测 FP16 和 FP32 2/2。 结论限于所列类型与测试。列入本轮确认稿。",
+        "2026-12-30，PR #2035 本地合并 main 618a37d1b，候选 bb4aa25b4。同时注册核内张量描述符转换和主线周期共享内存加载，保留 BF16 全局内存与局部暂存的类型边界。P800 KL3 上该 PR 回归及主线相关检查共 24 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 bd42fc691 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -11852,6 +11895,22 @@
         {
           "label": "补充精度原始回执",
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/runs/U13/precision.U13/receipt.json"
+        },
+        {
+          "label": "#2035 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2035.patch"
+        },
+        {
+          "label": "#2035 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2035-1798625259914153691/observed.json"
+        },
+        {
+          "label": "#2035 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2035 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/TLEDtypeConvert.cpp",
@@ -15442,7 +15501,7 @@
       "evidence": "官方 GM 原地址和夹紧地址均对 1 至 33 求得 561。",
       "group": "历史线索与未解决项",
       "status": "P20 和 N15 四类型各 32 项实卡通过",
-      "date": "2026-12-26",
+      "date": "2026-12-30",
       "historical_status": "调用写法规避",
       "baseline": "官方固定提交 e6a8799cc；本地条目为历史 v51e 对照。",
       "related": [
@@ -15478,7 +15537,8 @@
         "2026-12-16 依赖复核。官方基线 19c3e5ba5，M128 的本地 Issue 和 PR，独立整合树 ff1b6b8b3400。LoadStoreOpToLLVM.cpp 混用全局行距与本地步幅，谓词为假时覆盖回填值。分开计算位置并逐列保留填充，实卡搬运由 52/233 提升至 233/233。同址换掩码另测 12/12。 结果限于所列附件。",
         "2026-12-16 官方 main 310295e32 复验。M128 组，交付树 0692925861f5。同一地址先后使用不同掩码或填充值时，`MemoryCache.cpp` 可能把上一次读数直接交给下一次。实际搬运又会混用全局行距和本地步幅，并覆盖未选中位置的填充值。仅在掩码、填充值、类型和搬运属性都相同且中间没有冲突写入时复用读数。真正读取时，在 `LoadStoreOpToLLVM.cpp` 中分开计算行首和本地位置，按原掩码搬运，逐列保留填充值。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。M128 组树 0692925861f5。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。覆盖 FP16、BF16、FP32、INT8、INT32、布尔，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
-        "2026-12-26，P800 batch4.7 原镜像缺少统一分支 PR #2010 的连续 LM 布局处理。跨步 GM 读入已写入紧凑 LM，消费者仍按来源步长读取会取错值。96 组边界用例原库失败 15 组，仅加 M58 后余 6 组跨步读取失败。再补 PredicateDMALayout.h 和两处已有调用，96 组通过。三个热点核在仅 M58 与两项合用时二进制一致。"
+        "2026-12-26，P800 batch4.7 原镜像缺少统一分支 PR #2010 的连续 LM 布局处理。跨步 GM 读入已写入紧凑 LM，消费者仍按来源步长读取会取错值。96 组边界用例原库失败 15 组，仅加 M58 后余 6 组跨步读取失败。再补 PredicateDMALayout.h 和两处已有调用，96 组通过。三个热点核在仅 M58 与两项合用时二进制一致。",
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -16082,6 +16142,30 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-25/f06-cold-graphs/m58-compiler/batch47-r2/layout.patch"
         },
         {
+          "label": "#2010 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2010.patch"
+        },
+        {
+          "label": "#2010 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2010-1798626063156296943/observed.json"
+        },
+        {
+          "label": "#2010 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "连续读取原始 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/guarded/base-1024.mlir"
+        },
+        {
+          "label": "连续读取修订后 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/guarded/fixed-1024.mlir"
+        },
+        {
+          "label": "#2010 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
         },
@@ -16133,7 +16217,7 @@
       "evidence": "官方文档限定核心分块归约的末轴；旧轴零测试得到 misaligned address，未以同一输入证明所提多阶段写法修复这个诊断。 2026-12-10 源码复测。原 8×128 输入两轴全部正确，首列 56 → 3584。两轴与三种精度共 72 项，带行距 DMA 9 项、纯索引构造 9 项，合计由 21/90 到 90/90。普通非 TLE 的 8×1024 轴 0 配置在两版均有布局校验失败。 2026-12-10 普通轴 0 复测。普通 8×1024 轴 0 由编译失败到 131,072 个输出全部正确。普通 sum/max 扩展矩阵 6/48 → 48/48，原有 TLE 回归 90/90。 独立补丁 144/144，六补丁组合 209/209。",
       "group": "历史线索与未解决项",
       "status": "TLE 与普通 KL3 逐列归约已实卡复核，待上游审核",
-      "date": "2026-12-18",
+      "date": "2026-12-30",
       "historical_status": "受限能力",
       "baseline": "官方 main 62a0f6c04a956e8a34265c917e42db5358288aa1；同一提交编译的 XPU 后端与 P800 KL3。",
       "related": [
@@ -16158,7 +16242,8 @@
         "2026-12-16 官方 main 19c3e5ba5，U26e 组附件复验，独立树 3cbec4342e3b。逐列求和本应为每一列保留一个结果，编译器却把不同列分到了同一位置。`TileAnalysis.cpp` 中，沿轴 0 归约时，编译器连同输出列一起折叠。 只折叠归约轴，按每核实际槽数分配缓存，并对齐搬运与索引布局。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。U26e 组，交付树 e4702c36b4cd。逐列求和本应为每一列保留一个结果，编译器却把不同列分到了同一位置。`TileAnalysis.cpp` 中，沿轴 0 归约时，编译器连同输出列一起折叠。只折叠归约轴，按每核实际槽数分配缓存，并对齐搬运与索引布局。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。U26e 组树 e4702c36b4cd。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
-        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2040（普通与 TLE 逐列归约）关联的 P800 主计划检查 138/138。主机 277 项重跑通过。主机检查 8/8。"
+        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2040（普通与 TLE 逐列归约）关联的 P800 主计划检查 138/138。主机 277 项重跑通过。主机检查 8/8。",
+        "2026-12-30，PR #2040 本地合并 main 618a37d1b，候选 31dcfcc4a。按 PR 的归约形状计算临时区，让分配器调用主线的统一字节数接口。循环索引存在时，每个操作数额外保留一个缓存槽。P800 KL3 上该 PR 回归及主线相关检查共 148 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 7b5def10f 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -16452,6 +16537,22 @@
         {
           "label": "U26e-suite 最新交付树复测",
           "path": "/home/f/Documents/FlagTree/work/2026-12-17/pr-draft-review/regression-plan/latest28/host01/U26e-suite/receipt.json"
+        },
+        {
+          "label": "#2040 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2040.patch"
+        },
+        {
+          "label": "#2040 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2040-1798625706572672801/observed.json"
+        },
+        {
+          "label": "#2040 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2040 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Analysis/TileAnalysis.cpp",
@@ -24442,6 +24543,22 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-17/pr-draft-review/integrated/runner28/integrated/runs/D03D05/receipt.json"
         },
         {
+          "label": "#1998 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/1998.patch"
+        },
+        {
+          "label": "#1998 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-1998-1798625087508751361/observed.json"
+        },
+        {
+          "label": "#1998 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#1998 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 work/2026-11-19/flaggems-repair/debug_grid.py",
           "path": "/home/f/Documents/FlagTree/work/2026-11-19/flaggems-repair/debug_grid.py"
         },
@@ -24493,10 +24610,11 @@
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。D05 组树 fb54d1165ccd。基线实卡 18/89（空核 3/18）。修复后实卡 89/89（空核 18/18）。组合对照实卡 233/233。本组未验证另一份缓存用例的宽 32 路径。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
         "2026-12-16 官方 310295e32，离线复查。短块保护仅在宽 16、32 时改变 D03 诊断代码，宽 64、128 不变。LoadStoreOpToLLVM.cpp 对超出逻辑块的核心跳过读写，完整补丁和仅搬运保护在三种精度、四种块宽下二进制一致，缓存问题独立。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。",
         "2026-12-17 官方基线 310295e32。仅作为 D03 短块边界回归。跳过超出逻辑范围的核心后，三种精度和四个宽度的组合树汇编主机回放无漏写、重复写或越界。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。",
-        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #1998（窄块写回与周期掩码）关联的 P800 主计划检查 89/89。主机 277 项重跑通过。LoadStoreOpToLLVM.cpp 保护短块搬运，配合 D03 覆盖三种精度、两种网格、四种宽度，96 次无保护区改写。仅覆盖 #1962 评论中的运行时现象。"
+        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #1998（窄块写回与周期掩码）关联的 P800 主计划检查 89/89。主机 277 项重跑通过。LoadStoreOpToLLVM.cpp 保护短块搬运，配合 D03 覆盖三种精度、两种网格、四种宽度，96 次无保护区改写。仅覆盖 #1962 评论中的运行时现象。",
+        "2026-12-30，PR #1998 本地合并 main 618a37d1b，候选 78d25870b。保留切片所属核检查、逐行扫描、元组归约和循环状态修复。非活动通道沿用主线分支跳过 DMA，避免发射零字节传输。P800 KL3 上该 PR 回归及主线相关检查共 66 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 265ba2f26 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "group": "本次 FlagGems 诊断",
-      "date": "2026-12-18",
+      "date": "2026-12-30",
       "historical_status": "",
       "baseline": "FlagTree-official c4133920ea8851ec60f756f3c8b2a75425b7c778，P800 KL3。按补丁树分别验算。"
     },
@@ -30027,7 +30145,8 @@
         "work/2026-12-28/f06-betch48/check_end830.py",
         "work/2026-12-28/f06-betch48/validate_requeue.py",
         "work/2026-12-28/f06-betch48/verify_resumed.py",
-        "work/2026-12-27/batch4.8/promote/recover_reboot47.py"
+        "work/2026-12-27/batch4.8/promote/recover_reboot47.py",
+        "work/2026-12-28/f06-betch48/standby_loss.py"
       ],
       "refs": [
         {
@@ -30359,6 +30478,26 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/962-recovery-channel.log.zst"
         },
         {
+          "label": "旧心跳",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798573147633789390-heartbeat.json"
+        },
+        {
+          "label": "待命退出核对",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798573147633789390-idle-loss.json"
+        },
+        {
+          "label": "重建关闭记录",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798573147633789390-closed.json"
+        },
+        {
+          "label": "原签名重新启动",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798642023373682438.json"
+        },
+        {
+          "label": "既有整模完成记录",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-f06-completed.json"
+        },
+        {
           "label": "本地源码 work/2026-12-28/f06-betch48/recover830.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/recover830.py"
         },
@@ -30381,6 +30520,10 @@
         {
           "label": "本地源码 work/2026-12-27/batch4.8/promote/recover_reboot47.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/recover_reboot47.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-28/f06-betch48/standby_loss.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/standby_loss.py"
         }
       ],
       "related": [
@@ -30417,10 +30560,11 @@
         "2026-12-12 749 模型批次原调度心跳停止、锁已释放。两项尚未发射，保留旧目录后重排。一项已发至 152 主机，按原运行目录等候回收，暂不重复发射。52 项补充待测归入主队列。旧 build_inputs 入口由档案中的源码确认，恢复 41 项此前被新目录断言阻断的回放，并重排 10 项设备自检或占用阻塞。c70b60b96ba1 包保持不变。已核查 77 项旧输入构造依据及五个运行器文件的重建结果。BGE-M3 FP16 已过验卡并发射，重排本身不计通过。",
         "2026-12-29 本地重启后的共享池恢复。控制机在 23:01 重启，两个单项状态停留在 running。H0 的 3 号卡仍在执行第 626 项，0 号卡已结束第 627 至 633 项。两个单项均缺少连续的活动记录、退出回执和最终原生自检，远端结果未计入验收。",
         "本次沿用共享池 830 的程序签名与原 43 项依赖，恢复服务编号 970。先对照本机启动时间、内核租约、请求、工作容器及两张物理卡的远端锁。原任务自然结束后，两次确认容器和锁均已退出，单独保存失联期间的关闭证据。保留旧索引、原始回执和 625 项已验收结果，余下 124 项按原顺序领取。首两组在新租约自检后重派 626 至 633。派发不能作为完成依据。",
-        "重启前新准入的两张卡已完成 21 项对照。909 次整模采样未见外部计算，任务得分及分类无变化，其中 17 项通过，3 项两版均失败，1 项缺少可比基线。此记录未覆盖最终 4.8 切换或 F06 计时。"
+        "重启前新准入的两张卡已完成 21 项对照。909 次整模采样未见外部计算，任务得分及分类无变化，其中 17 项通过，3 项两版均失败，1 项缺少可比基线。此记录未覆盖最终 4.8 切换或 F06 计时。",
+        "2026-12-30，四项 batch4.8 F06 整模已完成。共享池待命期间本地出现磁盘 I/O 错误，旧进程退出后仍有一条持卡状态。重复核对进程、内核锁、无在途项和完成回执，保留原心跳及日志原始哈希，仅补记因进程退出关闭的空闲租约。沿用原程序清单恢复唯一巡检并重新检查准入，未重派已完成整模。磁盘故障根因未据此认定。"
       ],
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-29",
+      "date": "2026-12-30",
       "historical_status": "",
       "baseline": "固定 f06_p800 0.3.0+v51e.inductor1；P800 个人 Docker；各项验证范围见证据。"
     },
@@ -33323,6 +33467,22 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-m58/positions.json"
         },
         {
+          "label": "#2042 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 work/2026-12-14/github-pr-review/fix/precision/control/variant-r2/changes.diff",
           "path": "/home/f/Documents/FlagTree/work/2026-12-14/github-pr-review/fix/precision/control/variant-r2/changes.diff"
         },
@@ -33373,10 +33533,11 @@
         "2026-12-16 官方 main 310295e32 复验。loops 组，交付树 e6caf67b543f。给三维数据添加偏置或掩码时，只有一个元素的索引也可能造成形状冲突。`Legalize.cpp` 中，退化维度的单元素范围在广播后保留了错误形状。在合法化时等价折叠单元素范围，按目标秩重建索引。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。loops 组树 e6caf67b543f。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
         "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。",
-        "2026-12-26，原版 batch4.7 在 BGE-M3 FP32 位置扫描上缺少统一分支单元素范围折叠。XBLOCK=1 的行范围应只取起点，旧布局给第二逻辑组多加一个行偏移。已修复分组后仍有 308/320 批错误，每轮 33,595 个位置不一致。只恢复 Legalize.cpp 的单元素范围折叠与恢复完整文件在此核上生成完全相同的机器码，且逐字节命中历史 build13。三轮各 767,552 个位置，CPU、同输入设备 eager 和编译器结果无差异。最终整模的命中和得分另见 M58。"
+        "2026-12-26，原版 batch4.7 在 BGE-M3 FP32 位置扫描上缺少统一分支单元素范围折叠。XBLOCK=1 的行范围应只取起点，旧布局给第二逻辑组多加一个行偏移。已修复分组后仍有 308/320 批错误，每轮 33,595 个位置不一致。只恢复 Legalize.cpp 的单元素范围折叠与恢复完整文件在此核上生成完全相同的机器码，且逐字节命中历史 build13。三轮各 767,552 个位置，CPU、同输入设备 eager 和编译器结果无差异。最终整模的命中和得分另见 M58。",
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-26",
+      "date": "2026-12-30",
       "historical_status": "",
       "baseline": "P800个人Docker；固定Triton语义源码SHA2560764a221...，原生成内核与编译器来源、各脚本哈希见验证JSON。"
     },
@@ -33719,6 +33880,22 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-17/pr-draft-review/regression-plan/latest28/host01/loops-suite/receipt.json"
         },
         {
+          "label": "#2042 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
         },
@@ -33764,10 +33941,11 @@
         "2026-12-16 官方 main 19c3e5ba5，loops 组附件复验，独立树 0dbbed582a46。检查一组数里是否存在无穷大时，分块较大就可能无法编译。`UnrollControl.cpp` 中，循环携带的布尔累加器未随区域内的值一起缩小。 同步切分循环状态、条件和退出值，保持原始布尔语义。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。loops 组，交付树 e6caf67b543f。检查一组数里是否存在无穷大时，分块较大就可能无法编译。`UnrollControl.cpp` 中，循环携带的布尔累加器未随区域内的值一起缩小。同步切分循环状态、条件和退出值，保持原始布尔语义。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。loops 组树 e6caf67b543f。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
-        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。"
+        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。",
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-18",
+      "date": "2026-12-30",
       "historical_status": "",
       "baseline": "P800个人Docker固定Inductor源码SHA2560dd634ba...；原生成核为43个8038元素分组，实际有效输入345600，原num_warps16；指纹见证据。"
     },
@@ -473829,7 +474007,7 @@
       "title": "Tipsv2 的 FP32 Welford 归约在 16×32 分块触发 XPU 展开阶段的常量类型错误",
       "group": "全清单测试与环境兼容",
       "component": "Triton XPU TritonXPUUnrollControl 与 Inductor 归约配置",
-      "date": "2026-12-18",
+      "date": "2026-12-30",
       "status": "通用常量切片已修；原TTIR和P800算子回归通过，CLIP整模剩余数值拒绝另记",
       "baseline": "Tipsv2 SO400M14 原权重精度，9b102a53，F06 0.3.81+v51e.inductor64、XRE 5.41.0.0。",
       "historical_status": "",
@@ -473862,7 +474040,8 @@
         "2026-12-16 官方 main 19c3e5ba5，loops 组附件复验，独立树 0dbbed582a46。分块计算均值和方差时，编译器把整块常量传给了更小的计算块。`UnrollControl.cpp` 中，循环展开后仍给窄切片传入原宽度常量。 按实际使用片段重建常量，保留原值供未切片的使用者读取。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。loops 组，交付树 e6caf67b543f。分块计算均值和方差时，编译器把整块常量传给了更小的计算块。`UnrollControl.cpp` 中，循环展开后仍给窄切片传入原宽度常量。按实际使用片段重建常量，保留原值供未切片的使用者读取。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。loops 组树 e6caf67b543f。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
-        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。"
+        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。",
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "related": [
         "M32",
@@ -474423,6 +474602,22 @@
         {
           "label": "loops-suite 最新交付树复测",
           "path": "/home/f/Documents/FlagTree/work/2026-12-17/pr-draft-review/regression-plan/latest28/host01/loops-suite/receipt.json"
+        },
+        {
+          "label": "#2042 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
@@ -475798,7 +475993,7 @@
     {
       "id": "M119",
       "title": "Tipsv2 官方图文输入的 32×64 Welford 归约在 XPU 展开后违反 SSA 支配关系",
-      "date": "2026-12-18",
+      "date": "2026-12-30",
       "component": "TritonXPUUnrollControl / Welford 循环归约",
       "group": "全清单测试与环境兼容",
       "status": "循环状态及支配关系通用修复已过原TTIR和P800双Welford回归；整模剩余问题单列",
@@ -475839,7 +476034,8 @@
         "2026-12-16 官方 main 19c3e5ba5，loops 组附件复验，独立树 0dbbed582a46。循环展开后，一条分支可能引用只在另一条分支里定义的值。`UnrollControl.cpp` 中，展开循环后值映射跨越了有效支配范围。 同步映射循环初值、区域参数和结果，确保定义支配使用点。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。loops 组，交付树 e6caf67b543f。循环展开后，一条分支可能引用只在另一条分支里定义的值。`UnrollControl.cpp` 中，展开循环后值映射跨越了有效支配范围。同步映射循环初值、区域参数和结果，确保定义支配使用点。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。loops 组树 e6caf67b543f。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
-        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。"
+        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。",
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -476419,6 +476615,22 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-17/pr-draft-review/regression-plan/latest28/host01/loops-suite/receipt.json"
         },
         {
+          "label": "#2042 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
         },
@@ -476737,7 +476949,7 @@
       "status": "batch4.8 窗口检查 6/6、BF16 实卡复测 2/2，保留此前行距及原地回归各 24/24，历史超时根因未定",
       "historical_status": "",
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-28",
+      "date": "2026-12-30",
       "baseline": "F06 0.3.81+v51e.inductor64，SDK 5.41.0.0，固定 Jina tiny 修订。",
       "solution": "按实际编译身份在校准前排除单个已确认故障变体，保留其余原生候选及原始数值和计时准入。",
       "evidence": "日志给出的编译哈希、缓存键和设备 ELF 哈希与归档逐一匹配。四种变体的可执行指令段与两台主机的前次运行相同。归约宽度提示为 16，不满足 M58 扩展候选所要求的最小宽度 256。已定位到具体变体和执行边界，尚无法由这份调用栈确定变体内部的故障指令。",
@@ -476770,7 +476982,8 @@
         "2026-12-16 官方 310295e32，离线复查。TileAnalysis.cpp 按每核元素总数选择向量，Vectorize.cpp 却按末维打包，两行各 16 个 FP16 得到零个 32 元向量。M124 加 M197 的末维检查并还原原测试的两次 FP32 转换，候选 7ab1ae201624 编译 24/24，旧窗口断言 6/6，主机解释器 12/12。完整 M197 组合改变每核行数，窗口断言 0/6。基线标量用例旧 NoC 299 的设备原因未确认。 0 号机 4 号卡原生自检 85 秒超时即停，已释放租约，本轮无新增实卡结果。",
         "2026-12-17 官方基线 310295e32。完整 M197 分两轮各处理一行。旧断言误取两次初始化，改为按输入与输出搬运间的写入核对偏移和条数。955fe42bf511 六项窗口及 21 项短行通过，基线和仅末维对照各 0/6。六份窗口和 24 份行距二进制未变。新增整行 FP16 宽 32 对独立参考舍入有 7 处差异，观察前值峰值差 1.49e-8，观察值舍入与公开输出逐位一致。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。",
         "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2044（Softmax 物理行距与写回窗口）关联的 P800 主计划检查 48/48。主机 277 项重跑通过。主机检查 6/6。LoadStoreOpToLLVM.cpp 按行距取数并限制列窗口，TileAnalysis.cpp 检查末维。合并后允许每列一次输入 DMA。两份旧断言各 0/6，分别误计初始化或要求读写搬运条数相等。test_row_window.py 改查实际输出偏移，新版主机对照在官方基线 0/6、合并版 6/6。行距与原地 Softmax 各 24/24，含 FP16、BF16 写回前值与舍入核对。历史 NoC 超时归因未定。",
-        "2026-12-28，M124 / #2044 的 BF16 窗口测试修订。batch4.8 RC 081ac1bf1e81 中，宽度 12、28 的输出 DMA 基本块排在输入 DMA 之前，原断言依赖汇编文本位置，错误拒绝两种分块。统一分支 44d75266b 在 test_row_window.py 中沿分支检查单行输出，要求所有输入和两次结果写回位于必经路径，排除填充和显式栈溢出写入，保留次数、基址与偏移检查。6 份 xpubin 修订前后哈希相同，16 个异常样本全部被拒绝。1 号机物理 6 复测 6 项编译检查和 2 项 BF16 执行均通过，5,760 个结果与 FP64 参考舍入到 BF16 后逐位一致，保护区、原生前后检查和设备事件核对通过。本次只修订测试，不改变历史超时的归因或原有避让条件。"
+        "2026-12-28，M124 / #2044 的 BF16 窗口测试修订。batch4.8 RC 081ac1bf1e81 中，宽度 12、28 的输出 DMA 基本块排在输入 DMA 之前，原断言依赖汇编文本位置，错误拒绝两种分块。统一分支 44d75266b 在 test_row_window.py 中沿分支检查单行输出，要求所有输入和两次结果写回位于必经路径，排除填充和显式栈溢出写入，保留次数、基址与偏移检查。6 份 xpubin 修订前后哈希相同，16 个异常样本全部被拒绝。1 号机物理 6 复测 6 项编译检查和 2 项 BF16 执行均通过，5,760 个结果与 FP64 参考舍入到 BF16 后逐位一致，保护区、原生前后检查和设备事件核对通过。本次只修订测试，不改变历史超时的归因或原有避让条件。",
+        "2026-12-30，PR #2044 本地合并 main 618a37d1b，候选 bfcdf4ac0。保留主线逐元素谓词判断，同时按物理行距定位行首，用有效列宽计算局部窗口位置。 汇编测试同时识别按行搬运与主线按有效列逐个搬运的形式。P800 KL3 上该 PR 回归及主线相关检查共 34 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。按有效列搬运时原测试把 24、56 次输出 DMA 计为行数。test_row_window.py 现按有效宽度还原行数，仍逐一核对偏移。6 份实测汇编均通过。分别引入错误偏移、缺少一次读取和缺少一次写入，18 份反例均被拒绝。 审核版 d367f4971 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -477246,6 +477459,26 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/p800/b48-rowcheck-1798439912006018097/verified.json"
         },
         {
+          "label": "#2044 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2044.patch"
+        },
+        {
+          "label": "#2044 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2044-1798625374289567042/observed.json"
+        },
+        {
+          "label": "#2044 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "标量偏移和 DMA 缺失反例",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/negative.py"
+        },
+        {
+          "label": "#2044 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 review-local/f06-all-models-20261119/continuation-20261125/jina-row-variant-precision_diagnostics.py",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/continuation-20261125/jina-row-variant-precision_diagnostics.py"
         },
@@ -477542,7 +477775,7 @@
       "title": "第 23 行 masked pooling + L2 开启候选裁剪时触发 KeyError: 'cluster'",
       "group": "后续整模型集成",
       "component": "F06 图融合 / P800 资源候选与精度校验",
-      "date": "2026-12-24",
+      "date": "2026-12-30",
       "status": "原池化尾批、带孔掩码与 JobBERT-v2 FP32 原配置已在 P800 通过。局部模板的加速收益仍未证实",
       "baseline": "原验收包 0.3.81+v51e.inductor64 加五处文件补丁，另测当前工作区图融合源码。两次成功运行使用同一张 P800 OAM 物理 5 号卡、独立编译缓存及相同的部署编译器。各自的 F06 源码 SHA256 随结果归档。",
       "historical_status": "11 月 27 日原验收在读取 parent._f06_resource_variants()['cluster'] 时中断。关闭裁剪可通过该样例",
@@ -477622,7 +477855,8 @@
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。M128 组树 0692925861f5。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。覆盖 FP16、BF16、FP32、INT8、INT32、布尔，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
         "2026-12-17 官方基线 310295e32。M158 的独立双归约用例在拆出的三个布局文件和完整 M128 上分别编译 36/36。XBLOCK=128 主机回放 18/18。只作机制对照，不计作原模型或新设备通过。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。",
         "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2010（掩码读取复用与物理行距）关联的 P800 主计划检查 245/245。主机 277 项重跑通过。主机检查 90/90。",
-        "Issue #2000 对应 PR #2010 的掩码搬运保护会让可证明连续的前缀逐项读取，性能回归归入 M231。独立修订保留了原行距、填充和缓存条件，同一棵独立树上 221 项旧测试、66 项前缀及周期测试、2 个原始内核配置均通过。远端 PR 保持原状态。"
+        "Issue #2000 对应 PR #2010 的掩码搬运保护会让可证明连续的前缀逐项读取，性能回归归入 M231。独立修订保留了原行距、填充和缓存条件，同一棵独立树上 221 项旧测试、66 项前缀及周期测试、2 个原始内核配置均通过。远端 PR 保持原状态。",
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "related": [
         "D05",
@@ -478353,6 +478587,30 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/joint/reunion/build12/pr2010/revision/revision.json"
         },
         {
+          "label": "#2010 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2010.patch"
+        },
+        {
+          "label": "#2010 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2010-1798626063156296943/observed.json"
+        },
+        {
+          "label": "#2010 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "连续读取原始 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/guarded/base-1024.mlir"
+        },
+        {
+          "label": "连续读取修订后 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/guarded/fixed-1024.mlir"
+        },
+        {
+          "label": "#2010 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 python/triton/experimental/graph_fusion/_model_inductor.py",
           "path": "/home/f/Documents/FlagTree/python/triton/experimental/graph_fusion/_model_inductor.py"
         },
@@ -478427,7 +478685,7 @@
       "title": "未掩码投影与带行间填充的输入被合并为错误的连续 DMA",
       "group": "FlagTree 源码",
       "component": "P800 GM2LM 地址分析及 LLVM 降层",
-      "date": "2026-12-16",
+      "date": "2026-12-30",
       "status": "通用修正已通过两组设备回归、原 RMS/RoPE 的 23,986,176 个中间值，以及 Eximius FP32 整模型的 65,536 个最终值。",
       "baseline": "routes1 批次 Eximius FP32 首个驱动故障镜像 triton_unk__37，XBLOCK=32768，4 warps，1 stage。",
       "historical_status": "入队时为设备访存错误。应用在后一内核 triton_red__38 校准同步时收到异常。",
@@ -478458,7 +478716,8 @@
         "2026-12-16 官方 main 19c3e5ba5，M128 组附件复验，独立树 f721c674baa4。跨列读取时，程序可能从错误的行取数，还会覆盖原本应保留的填充值。`LoadStoreOpToLLVM.cpp` 在跨列读取时混用全局行距和本地步幅，假谓词搬运还会覆盖回填值。 分开计算物理行首与本地连续槽位，按原谓词搬运，逐列保留回填值。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线实卡 52/233。修复后实卡 233/233。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 依赖复核。官方基线 19c3e5ba5，M128 的本地 Issue 和 PR，独立整合树 ff1b6b8b3400。LoadStoreOpToLLVM.cpp 混用全局行距与本地步幅，谓词为假时覆盖回填值。分开计算位置并逐列保留填充，实卡搬运由 52/233 提升至 233/233。同址换掩码另测 12/12。 结果限于所列附件。",
         "2026-12-16 官方 main 310295e32 复验。M128 组，交付树 0692925861f5。同一地址先后使用不同掩码或填充值时，`MemoryCache.cpp` 可能把上一次读数直接交给下一次。实际搬运又会混用全局行距和本地步幅，并覆盖未选中位置的填充值。仅在掩码、填充值、类型和搬运属性都相同且中间没有冲突写入时复用读数。真正读取时，在 `LoadStoreOpToLLVM.cpp` 中分开计算行首和本地位置，按原掩码搬运，逐列保留填充值。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
-        "2026-12-16 官方 310295e32，P800 KL3 精度复核。M128 组树 0692925861f5。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。覆盖 FP16、BF16、FP32、INT8、INT32、布尔，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。"
+        "2026-12-16 官方 310295e32，P800 KL3 精度复核。M128 组树 0692925861f5。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。覆盖 FP16、BF16、FP32、INT8、INT32、布尔，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "related": [
         "M118",
@@ -478802,6 +479061,30 @@
         {
           "label": "M128 本轮原始回执",
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/runs/fiveLoads/M128/receipt.json"
+        },
+        {
+          "label": "#2010 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2010.patch"
+        },
+        {
+          "label": "#2010 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2010-1798626063156296943/observed.json"
+        },
+        {
+          "label": "#2010 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "连续读取原始 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/guarded/base-1024.mlir"
+        },
+        {
+          "label": "连续读取修订后 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/guarded/fixed-1024.mlir"
+        },
+        {
+          "label": "#2010 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
@@ -479699,6 +479982,22 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-17/pr-draft-review/regression-plan/latest28/host01/loops-suite/receipt.json"
         },
         {
+          "label": "#2042 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 review-local/f06-all-models-20261119/loader_compat.py",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/loader_compat.py"
         },
@@ -479727,7 +480026,7 @@
         "reports/issue-fixes/submission-20261215-kl3-final/patches/loops.patch"
       ],
       "group": "本地 F06 与集成",
-      "date": "2026-12-18",
+      "date": "2026-12-30",
       "notes": [
         "两个 colSmol 的原配置整模均已命中 XBLOCK=128 替代块，均生成 39b748c6… 的相同设备程序。下游均在 Idefics3 视觉连接器的 pixel_shuffle 拒绝步幅 (786432,32,1,1024)。已接入 M130 修复包分别回归完整模型。",
         "colSmol 500M 的 M130 后继复测已完成，20 个公开输出有 8 个通过。与 256M 的原配置结果一并记录于 M130。",
@@ -479739,7 +480038,8 @@
         "2026-12-16 官方 main 19c3e5ba5，loops 组附件复验，独立树 0dbbed582a46。用二分查找给数据分组时，循环条件和循环里的数据宽度对不上。`UnrollControl.cpp` 中，while 内部值已切片，条件和循环参数仍用整宽张量。 统一切分循环参数、条件转交的值和退出结果。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。loops 组，交付树 e6caf67b543f。用二分查找给数据分组时，循环条件和循环里的数据宽度对不上。`UnrollControl.cpp` 中，while 内部值已切片，条件和循环参数仍用整宽张量。统一切分循环参数、条件转交的值和退出结果。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。loops 组树 e6caf67b543f。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
-        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。"
+        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。",
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ]
     },
     {
@@ -480465,7 +480765,7 @@
     {
       "id": "U26f",
       "group": "FlagTree 源码",
-      "date": "2026-12-16",
+      "date": "2026-12-30",
       "title": "普通 KL3 轴 0 归约折叠独立列块，造成布局转换形状不一致",
       "component": "XPU UnrollControl 的核内归约改写",
       "status": "已在本地官方源码与 P800 复核，纳入 U26e 稿待审",
@@ -480490,7 +480790,8 @@
         "2026-12-15 KL3 实卡复核 R2。基线 c4133920e。U26e PR 通过。普通与 TLE 按轴归约 138/138，另有 6 项缓存编译检查。",
         "2026-12-16 官方 main 19c3e5ba5，U26e 组附件复验，独立树 3cbec4342e3b。逐列求和本应为每一列保留一个结果，编译器却把不同列分到了同一位置。`TileAnalysis.cpp` 中，沿轴 0 归约时，编译器连同输出列一起折叠。 只折叠归约轴，按每核实际槽数分配缓存，并对齐搬运与索引布局。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。U26e 组，交付树 e4702c36b4cd。逐列求和本应为每一列保留一个结果，编译器却把不同列分到了同一位置。`TileAnalysis.cpp` 中，沿轴 0 归约时，编译器连同输出列一起折叠。只折叠归约轴，按每核实际槽数分配缓存，并对齐搬运与索引布局。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
-        "2026-12-16 官方 310295e32，P800 KL3 精度复核。U26e 组树 e4702c36b4cd。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。"
+        "2026-12-16 官方 310295e32，P800 KL3 精度复核。U26e 组树 e4702c36b4cd。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
+        "2026-12-30，PR #2040 本地合并 main 618a37d1b，候选 31dcfcc4a。按 PR 的归约形状计算临时区，让分配器调用主线的统一字节数接口。循环索引存在时，每个操作数额外保留一个缓存槽。P800 KL3 上该 PR 回归及主线相关检查共 148 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 7b5def10f 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -480622,6 +480923,22 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/runs/U26e/U26e/receipt.json"
         },
         {
+          "label": "#2040 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2040.patch"
+        },
+        {
+          "label": "#2040 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2040-1798625706572672801/observed.json"
+        },
+        {
+          "label": "#2040 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2040 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
         }
@@ -480630,7 +480947,7 @@
     {
       "id": "U26g",
       "group": "FlagTree 源码",
-      "date": "2026-12-16",
+      "date": "2026-12-30",
       "title": "KL3 逐列归约的每核累加缓存按整行预留",
       "component": "XPU 归约共享暂存的分配与降层",
       "status": "已在本地官方源码与 P800 复核，纳入 U26e 稿待审",
@@ -480658,7 +480975,8 @@
         "2026-12-15 KL3 实卡复核 R2。基线 c4133920e。U26e PR 通过。普通与 TLE 按轴归约 138/138，另有 6 项缓存编译检查。",
         "2026-12-16 官方 main 19c3e5ba5，U26e 组附件复验，独立树 3cbec4342e3b。逐列求和本应为每一列保留一个结果，编译器却把不同列分到了同一位置。`TileAnalysis.cpp` 中，沿轴 0 归约时，编译器连同输出列一起折叠。 只折叠归约轴，按每核实际槽数分配缓存，并对齐搬运与索引布局。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。U26e 组，交付树 e4702c36b4cd。逐列求和本应为每一列保留一个结果，编译器却把不同列分到了同一位置。`TileAnalysis.cpp` 中，沿轴 0 归约时，编译器连同输出列一起折叠。只折叠归约轴，按每核实际槽数分配缓存，并对齐搬运与索引布局。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
-        "2026-12-16 官方 310295e32，P800 KL3 精度复核。U26e 组树 e4702c36b4cd。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。"
+        "2026-12-16 官方 310295e32，P800 KL3 精度复核。U26e 组树 e4702c36b4cd。基线离线探针 2/2、主机套件 3/6。修复后离线探针 2/2、主机套件 6/6、实卡 138/138。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
+        "2026-12-30，PR #2040 本地合并 main 618a37d1b，候选 31dcfcc4a。按 PR 的归约形状计算临时区，让分配器调用主线的统一字节数接口。循环索引存在时，每个操作数额外保留一个缓存槽。P800 KL3 上该 PR 回归及主线相关检查共 148 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 7b5def10f 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -480790,6 +481108,22 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/runs/U26e/U26e/receipt.json"
         },
         {
+          "label": "#2040 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2040.patch"
+        },
+        {
+          "label": "#2040 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2040-1798625706572672801/observed.json"
+        },
+        {
+          "label": "#2040 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2040 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 third_party/xpu/lib/Analysis/NewAnalysis/Utility.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Analysis/NewAnalysis/Utility.cpp"
         },
@@ -480840,7 +481174,8 @@
         "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。",
         "2026-12-26，batch4.7 的 CLIP-L/14 224 图像分支在连续 Welford 的 new_weight 加法再次出现累加器 1×1024 与 1×128 切片不一致。归档生成核显式指定 KL3 时可重现，21 次中两次在相同 1×1024 配置被拒绝。采用 c22cab8d2 树上已有的 UnrollControl.cpp，两组均为 21/21。该项与逐元素搬运区分。",
         "2026-12-26，全新只读 batch4.7 容器中显式给定 KL3，归档的 21 次编译通过 19 次，失败两次均为 img1_triton_red__0 的 1×1024 分块。UnrollControl 仍将 1×1024 的累加器传到 1×128 切片。R6 归档有 21 份二进制，镜像内置版本仍存在此问题。",
-        "2026-12-26，确认 #2042 在 12 月 18 日的 32 PR 整合包内。相同归约编译记录离线回放，整合包通过 21/21，镜像和本地 F24alone 均为 19/21，后两者成功的 19 份二进制逐一相同。"
+        "2026-12-26，确认 #2042 在 12 月 18 日的 32 PR 整合包内。相同归约编译记录离线回放，整合包通过 21/21，镜像和本地 F24alone 均为 19/21，后两者成功的 19 份二进制逐一相同。",
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "fix_paths": [
         "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
@@ -481390,6 +481725,22 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261226-ir-pipeline/batch47-archive-compile-pr32.json"
         },
         {
+          "label": "#2042 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
         },
@@ -481407,7 +481758,7 @@
         }
       ],
       "group": "FlagTree 源码",
-      "date": "2026-12-26",
+      "date": "2026-12-30",
       "historical_status": ""
     },
     {
@@ -481439,7 +481790,8 @@
         "2026-12-16 官方 main 310295e32 复验。loops 组，交付树 e6caf67b543f。给三维索引增加维度后，编译器仍按原来的形状处理数据。`UnrollControl.cpp` 中，展开后继续沿用切片前的来源维度和布局。按实际插入轴和切片后的形状重建升维与关联布局。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。loops 组树 e6caf67b543f。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
         "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。",
-        "2026-12-18，EmbeddingGemma-300M 的非有限输出已定位到 FP16 残差加法。原输入与权重修订 57c266a740f5 在 32 份 PR 整合树 bd5fd4103697 上使用 P800 eager，关闭 F06 与 FlagGems，未观测到 Triton 发射。第 23 层末出现 22 个无穷值，最终 7,680 个公开输出全部非有限。这个现象能在不触发三维展开编译的环境下复现。具体对照见 M160，M141 的编译验收范围保持不变。"
+        "2026-12-18，EmbeddingGemma-300M 的非有限输出已定位到 FP16 残差加法。原输入与权重修订 57c266a740f5 在 32 份 PR 整合树 bd5fd4103697 上使用 P800 eager，关闭 F06 与 FlagGems，未观测到 Triton 发射。第 23 层末出现 22 个无穷值，最终 7,680 个公开输出全部非有限。这个现象能在不触发三维展开编译的环境下复现。具体对照见 M160，M141 的编译验收范围保持不变。",
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "fix_paths": [
         "third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
@@ -481785,6 +482137,22 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-18/pr32-eager-749/README.md"
         },
         {
+          "label": "#2042 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/UnrollControl.cpp"
         },
@@ -481802,7 +482170,7 @@
         }
       ],
       "group": "FlagTree 源码",
-      "date": "2026-12-18",
+      "date": "2026-12-30",
       "historical_status": ""
     },
     {
@@ -487674,7 +488042,7 @@
     },
     {
       "id": "M156",
-      "date": "2026-12-16",
+      "date": "2026-12-30",
       "group": "本地 F06 与集成",
       "historical_status": "",
       "notes": [
@@ -487689,7 +488057,8 @@
         "2026-12-16 官方 main 19c3e5ba5，M128 组附件复验，独立树 f721c674baa4。跨列读取时，程序可能从错误的行取数，还会覆盖原本应保留的填充值。`LoadStoreOpToLLVM.cpp` 在跨列读取时混用全局行距和本地步幅，假谓词搬运还会覆盖回填值。 分开计算物理行首与本地连续槽位，按原谓词搬运，逐列保留回填值。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线实卡 52/233。修复后实卡 233/233。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 依赖复核。官方基线 19c3e5ba5，M128 的本地 Issue 和 PR，独立整合树 ff1b6b8b3400。LoadStoreOpToLLVM.cpp 混用全局行距与本地步幅，谓词为假时覆盖回填值。分开计算位置并逐列保留填充，实卡搬运由 52/233 提升至 233/233。同址换掩码另测 12/12。 结果限于所列附件。",
         "2026-12-16 官方 main 310295e32 复验。M128 组，交付树 0692925861f5。同一地址先后使用不同掩码或填充值时，`MemoryCache.cpp` 可能把上一次读数直接交给下一次。实际搬运又会混用全局行距和本地步幅，并覆盖未选中位置的填充值。仅在掩码、填充值、类型和搬运属性都相同且中间没有冲突写入时复用读数。真正读取时，在 `LoadStoreOpToLLVM.cpp` 中分开计算行首和本地位置，按原掩码搬运，逐列保留填充值。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
-        "2026-12-16 官方 310295e32，P800 KL3 精度复核。M128 组树 0692925861f5。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。覆盖 FP16、BF16、FP32、INT8、INT32、布尔，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。"
+        "2026-12-16 官方 310295e32，P800 KL3 精度复核。M128 组树 0692925861f5。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。覆盖 FP16、BF16、FP32、INT8、INT32、布尔，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -488067,6 +488436,30 @@
         {
           "label": "M128 本轮原始回执",
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/runs/fiveLoads/M128/receipt.json"
+        },
+        {
+          "label": "#2010 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2010.patch"
+        },
+        {
+          "label": "#2010 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2010-1798626063156296943/observed.json"
+        },
+        {
+          "label": "#2010 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "连续读取原始 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/guarded/base-1024.mlir"
+        },
+        {
+          "label": "连续读取修订后 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/guarded/fixed-1024.mlir"
+        },
+        {
+          "label": "#2010 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
           "label": "本地源码 python/triton/experimental/graph_fusion/_model.py",
@@ -491210,7 +491603,7 @@
     },
     {
       "id": "M169",
-      "date": "2026-12-18",
+      "date": "2026-12-30",
       "group": "全清单测试与环境兼容",
       "component": "TTIR 索引降维",
       "historical_status": "",
@@ -491230,7 +491623,8 @@
         "2026-12-16 官方 main 19c3e5ba5，loops 组附件复验，独立树 0dbbed582a46。读取二维数据并写出一维结果时，改动共用的行号会让另一处访问失效。`TritonToTritonXPUPass.cpp` 中，共享行号或布尔掩码被直接 reshape，原布局仍被另一使用点依赖。 只在目标使用点重建去掉单维的索引，不改变其他使用者。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。loops 组，交付树 e6caf67b543f。读取二维数据并写出一维结果时，改动共用的行号会让另一处访问失效。`TritonToTritonXPUPass.cpp` 中，共享行号或布尔掩码被直接 reshape，原布局仍被另一使用点依赖。只在目标使用点重建去掉单维的索引，不改变其他使用者。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。loops 组树 e6caf67b543f。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
-        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。"
+        "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。",
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -491508,6 +491902,22 @@
         {
           "label": "loops-suite 最新交付树复测",
           "path": "/home/f/Documents/FlagTree/work/2026-12-17/pr-draft-review/regression-plan/latest28/host01/loops-suite/receipt.json"
+        },
+        {
+          "label": "#2042 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Conversion/TritonToTritonXPU/TritonToTritonXPUPass.cpp",
@@ -493778,7 +494188,7 @@
     },
     {
       "id": "M175",
-      "date": "2026-12-19",
+      "date": "2026-12-30",
       "group": "全清单测试与环境兼容",
       "component": "cluster 掩码与归约",
       "historical_status": "",
@@ -493805,7 +494215,8 @@
         "2026-12-16 官方 main 310295e32 两组失败补充定位。数值树 6998a9aca608 的非 SDNN 空核与基线 15 项报错相同。Mask.cpp 以首元素控制整段尾块执行，破坏多结果归约状态。P800 实卡新增定值输入，宽 256 首尾放 +4 和 −4，中心平方和应为 32，原结果 8。宽 512、1024 分别多计 31、47。仅加 M175 及测试到 67df6ea87ded，平方和恢复 32、计数均为 257，原混合回归 30/45 → 45/45。仿射 27/27 无变化。该项属于交叉回归。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。M175 组树 cdcea7c7c5b0。空核基线 3/18，计数混入无效元素，或中心平方和超差。本修复 60/60，含空核 18/18。保持 SDNN 行修复不变，仅加入本修复后，空核 3/18 → 18/18，仿射保持 27/27。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。列入本轮确认稿。",
         "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2018（多结果归约与空核计数）关联的 P800 主计划检查 60/60。主机 277 项重跑通过。主机检查 6/6。",
-        "2026-12-19 原失败 10 项覆盖核查。m010 FP16 的非有限值已追到 M209。旧加载条件限制了无关的输出写回。新问题与归约地址、加载缓存复用分别验证。"
+        "2026-12-19 原失败 10 项覆盖核查。m010 FP16 的非有限值已追到 M209。旧加载条件限制了无关的输出写回。新问题与归约地址、加载缓存复用分别验证。",
+        "2026-12-30，PR #2018 本地合并 main 618a37d1b，候选 1bd5b25db。先将需要逐通道掩码的元组归约移出长度转换，再让主线判断其余读是否可共享通道条件。P800 KL3 上该 PR 回归及主线相关检查共 28 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 7582270f7 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -494329,6 +494740,22 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261219/diagnosis/priority10/attribution.json"
         },
         {
+          "label": "#2018 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2018.patch"
+        },
+        {
+          "label": "#2018 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2018-1798624852530436846/observed.json"
+        },
+        {
+          "label": "#2018 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2018 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp"
         },
@@ -494826,7 +495253,7 @@
     },
     {
       "id": "M177",
-      "date": "2026-12-16",
+      "date": "2026-12-30",
       "group": "全清单测试与环境兼容",
       "component": "XPU 编译器的分块与全局传输",
       "historical_status": "",
@@ -494842,7 +495269,8 @@
         "2026-12-15 KL3 独立复核。 D05 PR 官方独立验证通过。构建、加载，套件见实卡栏。expanded 28/28，moments 42/42，neutral 18/18，tile 1/1。完整单补丁自含 M175、逐项读与展开修订。只采用 D05Region 的四组测试，跨列叠加结果另计。",
         "2026-12-16 官方 main 19c3e5ba5，D05 组附件复验，独立树 01eb4695c0dd。只应更新一个 8×8 的区域，实际却改写了区域外的数据，后续累计值也会受影响。`LoadStoreOpToLLVM.cpp` 按静态列宽搬运。`Mask.cpp` 和 `UnrollControl.cpp` 在切片时丢失周期掩码或前缀。 按有效宽度搬运，跨切片传递前缀，逐项判断掩码，展开时同步常量类型并限制分支内替换。 官方基线 `19c3e5ba5`，XPU Release，Python 3.10，目标 P800 KL3。基线实卡 18/89（空核 3/18）。修复后实卡 89/89（空核 18/18）。组合对照实卡 233/233。 以上为组内结果，重叠用例不累计，未据此验收整模。",
         "2026-12-16 官方 main 310295e32 复验。D05 组，交付树 fb54d1165ccd。只应更新一个 8×8 的区域，实际却改写了区域外的数据，后续累计值也会受影响。`LoadStoreOpToLLVM.cpp` 按静态列宽搬运。`Mask.cpp` 和 `UnrollControl.cpp` 在切片时丢失周期掩码或前缀。按有效宽度搬运，跨切片传递前缀，逐项判断掩码，展开时同步常量类型并限制分支内替换。基线实卡 18/89（空核 3/18）。修复后实卡 89/89（空核 18/18）。组合对照实卡 233/233。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
-        "2026-12-16 官方 310295e32，P800 KL3 精度复核。D05 组树 fb54d1165ccd。基线实卡 18/89（空核 3/18）。修复后实卡 89/89（空核 18/18）。组合对照实卡 233/233。本组未验证另一份缓存用例的宽 32 路径。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。"
+        "2026-12-16 官方 310295e32，P800 KL3 精度复核。D05 组树 fb54d1165ccd。基线实卡 18/89（空核 3/18）。修复后实卡 89/89（空核 18/18）。组合对照实卡 233/233。本组未验证另一份缓存用例的宽 32 路径。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
+        "2026-12-30，PR #1998 本地合并 main 618a37d1b，候选 78d25870b。保留切片所属核检查、逐行扫描、元组归约和循环状态修复。非活动通道沿用主线分支跳过 DMA，避免发射零字节传输。P800 KL3 上该 PR 回归及主线相关检查共 66 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 265ba2f26 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -495040,6 +495468,22 @@
         {
           "label": "D05 本轮原始回执",
           "path": "/home/f/Documents/FlagTree/work/2026-12-16/issue-pr-summary/concise/grouped/official-final/precision-final/runs/D05/D05/receipt.json"
+        },
+        {
+          "label": "#1998 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/1998.patch"
+        },
+        {
+          "label": "#1998 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-1998-1798625087508751361/observed.json"
+        },
+        {
+          "label": "#1998 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#1998 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
@@ -499468,7 +499912,7 @@
     },
     {
       "id": "M198",
-      "date": "2026-12-19",
+      "date": "2026-12-30",
       "group": "全清单测试与环境兼容",
       "component": "Triton XPU / KL3",
       "historical_status": "",
@@ -499495,7 +499939,8 @@
         "2026-12-16 依赖复核。官方基线 19c3e5ba5，M128 的本地 Issue 和 PR，独立整合树 ff1b6b8b3400。修正上版“跨行回归”的表述。test_predicated_values 在一维数组同址改变谓词或回填值。MemoryCache.cpp 必须校验复用条件，实际搬运必须保留掩码和逐列填充。单改缓存主机 90/90，实卡 0/12，单改搬运 3/12，两项整合后 12/12。 结果限于所列附件。",
         "2026-12-16 官方 main 310295e32 复验。M128 组，交付树 0692925861f5。同一地址先后使用不同掩码或填充值时，`MemoryCache.cpp` 可能把上一次读数直接交给下一次。实际搬运又会混用全局行距和本地步幅，并覆盖未选中位置的填充值。仅在掩码、填充值、类型和搬运属性都相同且中间没有冲突写入时复用读数。真正读取时，在 `LoadStoreOpToLLVM.cpp` 中分开计算行首和本地位置，按原掩码搬运，逐列保留填充值。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。M128 组树 0692925861f5。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。覆盖 FP16、BF16、FP32、INT8、INT32、布尔，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
-        "2026-12-19 原失败 10 项覆盖核查。m010 FP16 的非有限值已追到 M209。旧加载条件限制了无关的输出写回。新问题与归约地址、加载缓存复用分别验证。"
+        "2026-12-19 原失败 10 项覆盖核查。m010 FP16 的非有限值已追到 M209。旧加载条件限制了无关的输出写回。新问题与归约地址、加载缓存复用分别验证。",
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
       ],
       "refs": [
         {
@@ -500005,6 +500450,30 @@
         {
           "label": "P800 复测及中间结果",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261219/diagnosis/priority10/attribution.json"
+        },
+        {
+          "label": "#2010 合并差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/2010.patch"
+        },
+        {
+          "label": "#2010 P800 实机回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/device/kl3-2010-1798626063156296943/observed.json"
+        },
+        {
+          "label": "#2010 版本和检查明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "连续读取原始 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/guarded/base-1024.mlir"
+        },
+        {
+          "label": "连续读取修订后 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/guarded/fixed-1024.mlir"
+        },
+        {
+          "label": "#2010 合并审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/MemoryCache.cpp",
@@ -508516,7 +508985,7 @@
     },
     {
       "id": "M225",
-      "date": "2026-12-29",
+      "date": "2026-12-30",
       "title": "P800 整模复测漏掉设备仍被打开时的启动前拒绝，限制后续空闲卡派发",
       "component": "P800 eager 整模复测调度器",
       "group": "整模型测试环境与协调",
@@ -508536,7 +509005,9 @@
         "4.7 在 H0 的 3 号卡上取得 12 次合格样本，每次仍有非监控句柄。该卡与 H0 的 0 号卡通过原生自检，分别派发第 605 项和第 606 至 612 项。H1 的 2 号卡自检通过，因后检未取得连续两次合格观测而释放。H2 的 1 号卡自检触发同卡 NoC 超时，已释放隔离。记录只验证准入和派发，尚不能证明整模通过或 4.8 性能提升。",
         "2026-12-29 运行中进程归属中断后的整组补测。H0 的 3 号卡跑第 652 至 657 项时，设备仍列出 PID 167317，查询进程归属时它已经退出。上两次采样归属本任务，25 次均未观察到外部计算 PID。因最后一次归属不明，该组未验收，已停止本任务并关闭原租约。",
         "转到 H0 的 6 号卡后，模型启动前遇到已核对签名的 xpu_smi 查询。原程序只对 xpu-smi 启用重采，未启动的组仍占用索引。核实原生、驱动、单项关闭和总租约释放证据后，按原有未验重测协议退回全部六项，H0 的 5 号卡继承原索引补测成功，每项只有一次有效验收。五项两版同分，第 653 项两版均失败。",
-        "至 657/749 时，新准入队列完成 53 项，2,272 次整模活动采样未发现外部计算。下划线查询的兼容补丁仅做了离线回放，包括 18 个异常输入、持续查询和真实占用。运行中的 970 保留原签名，不会把查询重叠的样本算作通过。此记录不用于判断 F06 加速比。"
+        "至 657/749 时，新准入队列完成 53 项，2,272 次整模活动采样未发现外部计算。下划线查询的兼容补丁仅做了离线回放，包括 18 个异常输入、持续查询和真实占用。运行中的 970 保留原签名，不会把查询重叠的样本算作通过。此记录不用于判断 F06 加速比。",
+        "2026-12-30，完成新增的 145 项原配置配对，7,557 次运行采样未发现其他计算进程。749 项两版分类与任务得分一致。H0 物理 7 号卡的 F06 第四项退出时，PID 1402339 已无法查到，之前两次属于本任务。293 次采样没有发现外部计算，末次归属不全，未作抢占认定，整项无后检并作废。",
+        "在全部租约自然关闭后核实原进程、驱动与执行锁，保留前三项回执，以原程序签名在 H0 物理 0 号卡上重新测完四项。共 822 次整模活动采样，无外部计算和新增驱动告警，各项前后原生自检均通过。待命仅保留协调器租约。"
       ],
       "refs": [
         {
@@ -508704,6 +509175,26 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/observed-query-alias.patch"
         },
         {
+          "label": "新增 145 项对照",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/paired-activity-749-1798570143089240508.json"
+        },
+        {
+          "label": "末次归属中断",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m002-16-1798572449955031696/compute-invalid.json"
+        },
+        {
+          "label": "原活动采样",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m002-16-1798572449955031696/model-activity.json"
+        },
+        {
+          "label": "空载核对及重新申请",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798563634385173947-f06-invalid.json"
+        },
+        {
+          "label": "有效同卡复测",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-f06-completed.json"
+        },
+        {
           "label": "本地源码 work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/retest/service.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/retest/service.py"
         },
@@ -508814,6 +509305,10 @@
         {
           "label": "本地源码 work/2026-12-27/batch4.8/promote/send47.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/send47.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-28/f06-betch48/cold_after_switch.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/cold_after_switch.py"
         }
       ],
       "fix_paths": [
@@ -508844,7 +509339,8 @@
         "work/2026-12-27/batch4.8/promote/compute_retry.py",
         "work/2026-12-28/f06-betch48/trace_retries.py",
         "work/2026-12-28/f06-betch48/check_query_alias.py",
-        "work/2026-12-27/batch4.8/promote/send47.py"
+        "work/2026-12-27/batch4.8/promote/send47.py",
+        "work/2026-12-28/f06-betch48/cold_after_switch.py"
       ],
       "related": []
     },
@@ -512724,7 +513220,7 @@
     {
       "id": "M256",
       "title": "按形状独立取最小估价导致跨入口组合无法获得整模复核机会",
-      "date": "2026-12-28",
+      "date": "2026-12-30",
       "component": "F06 整模选路与实测入口组合",
       "group": "本地 F06 与集成",
       "historical_status": "",
@@ -512736,7 +513232,13 @@
         "本地候选 02786aaf1117a8490ceb2e971a3af857b8d4a797+fusion.72684edc2995 默认关闭入口复核、统一注意力、FP16 原生复制和内核启动器复用。双序、计时反转、分数或输入变化和设备异常回归通过。常规 CPU 编译通过，batch4.8 无设备编译 14/14。",
         "仍缺完整的优化版整模回执，待测项目为 CLIP-L/14 FP16、CLIP-L/14 FP32、BGE-M3 FP32、BGE-M3 FP16。跨容器占用触发任务停止和安全释放，未以离线结果替代硬件复测。",
         "CLIP FP16 原版独立 forward 的 8 个公开输出仅 2 个通过逐项判定，仍缺完整写回前值。保留独立数值问题，不扣减失败清单。",
-        "2026-12-28，导出补丁 db17cf24a73a 对应候选 02786aaf1117a8490ceb2e971a3af857b8d4a797+fusion.036f8974efb7。与 72684edc2995 相比，运行包源码输入只去除了入口复核及启动器模块的末尾空行。四项运行包重建、离线回归和基于 44d75266b 的 14 个文件补丁逐字节回读通过，未增加设备性能样本。"
+        "2026-12-28，导出补丁 db17cf24a73a 对应候选 02786aaf1117a8490ceb2e971a3af857b8d4a797+fusion.036f8974efb7。与 72684edc2995 相比，运行包源码输入只去除了入口复核及启动器模块的末尾空行。四项运行包重建、离线回归和基于 44d75266b 的 14 个文件补丁逐字节回读通过，未增加设备性能样本。",
+        "2026-12-30，749 项版本对照无新增回退。四机登记 batch4.8 镜像 081ac1bf1e81 后，使用外置候选 02786aaf1117a8490ceb2e971a3af857b8d4a797+fusion.036f8974efb7。H0 物理 0 号卡四项同租约完成，主图所有形状组均通过预检，正反序整模均慢于备选图。",
+        "此前 H0 的 7 号卡上 CLIP FP16 入口组合以文本主图和图像原生胜出。在 0 号卡上按形状混合方案胜出，主图用于 118 批文本。按两张完整图逐批对齐输入，文本每批快 1.33 毫秒，图像每批慢 23.43 毫秒。BGE FP32 主图每批多 49 个行归约，整图每批慢 7.47 毫秒。",
+        "最终整模加速比分别为 CLIP FP16 的 1.033605×、CLIP FP32 的 1.119961×、BGE FP32 的 1.544773×，均低于各自可比历史最高。BGE FP16 全部 320 批走原生。四项 A100 任务得分偏差均小于 5%。CLIP FP16 独立 forward 的 9 份输出哈希一致，均走原生，存储值仅 2/8 通过，未扣减历史失败。",
+        "2026-12-30，复核 batch4.8 外置候选 02786aaf1117a8490ceb2e971a3af857b8d4a797+fusion.036f8974efb7 的四项整模及另一卡三项有效回执。重建 22 份图方案。主图估价在六个入口都占优，实测仅 CLIP 文本 FP16 快 12.88%。图像 FP16 换用 72 处融合，每批多 23.43 毫秒。每档流水仅保留首个合格矩阵分块，局部校验没有同期原生对照。",
+        "FP32 行归约网格按二次幂向上取整。BGE 每批 16 条序列，长度由 128 增至 129 时，逻辑块从 256 增至 512，有 254 块无有效行。CLIP 图像 47 处双输出融合在两卡独立同步计时约 48 毫秒，拆分约 14 毫秒。尚未用相同输入单独改变网格，空块占比不等于提速幅度。",
+        "BGE FP16 两图均在 Softmax 前逐分数缩放并加掩码。长度 145 主图 24 次同步计时共 68.92 毫秒，96 次复制共 3.83 毫秒。排除备选图回退的一批后，主图仍慢 4.84% 和 4.98%。此处仅补充定位，未改执行程序、计分、精度和部署结论。"
       ],
       "related": [
         "M252",
@@ -512792,6 +513294,54 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/431-clean-eof.log.zst"
         },
         {
+          "label": "四项同卡结果",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/F06-RESULTS.md"
+        },
+        {
+          "label": "逐项得分与原始回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/FLEET.md"
+        },
+        {
+          "label": "入口与长度分组",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/f06-entry-gaps.json"
+        },
+        {
+          "label": "主图批次与历史对照",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/f06-paired-routes.json"
+        },
+        {
+          "label": "同租约完成",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-f06-completed.json"
+        },
+        {
+          "label": "镜像切换确认",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/switch-confirmed.json"
+        },
+        {
+          "label": "融合效率定位",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/FUSION-LOCATION.md"
+        },
+        {
+          "label": "逐图与逐批复核",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/fusion-location.json"
+        },
+        {
+          "label": "图像双输出回放",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m003-32-1798574130230898014/raw/operator-traces.json"
+        },
+        {
+          "label": "图像投影分块",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m003-16-1798573241348582203/raw/inductor-ir.json"
+        },
+        {
+          "label": "变长行网格",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m002-32-1798573669595717374/raw/inductor-ir.json"
+        },
+        {
+          "label": "掩码核回放",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m002-16-1798574465519991237/raw/operator-traces.json"
+        },
+        {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_entry_race.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_entry_race.py"
         },
@@ -512818,6 +513368,22 @@
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/EDGE_REPLAY.md",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/EDGE_REPLAY.md"
+        },
+        {
+          "label": "本地源码 work/2026-12-28/f06-betch48/retest_digest.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/retest_digest.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-28/f06-betch48/retest_gaps.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/retest_gaps.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-28/f06-betch48/locate_fusion.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/locate_fusion.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-28/f06-betch48/location_report.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/location_report.py"
         }
       ],
       "fix_paths": [
@@ -512827,9 +513393,81 @@
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_entry_policy.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_full_cover.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_replay_buffers.py",
-        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/EDGE_REPLAY.md"
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/EDGE_REPLAY.md",
+        "work/2026-12-28/f06-betch48/retest_digest.py",
+        "work/2026-12-28/f06-betch48/retest_gaps.py",
+        "work/2026-12-28/f06-betch48/locate_fusion.py",
+        "work/2026-12-28/f06-betch48/location_report.py"
       ],
-      "status": "入口复核已通过离线回归，整模复测仍有缺项"
+      "status": "四项同卡复测完成。入口组合获整模实测，纯主图 0/4，CLIP FP16 仍缺独立 forward 的完整写回前值。"
+    },
+    {
+      "id": "M257",
+      "group": "整模型测试环境与协调",
+      "date": "2026-12-30",
+      "title": "batch4.8 工作容器缺少 /bin/pwd，切换验收返回 127 并回退",
+      "component": "P800 个人工作容器的入口与工作目录检查",
+      "status": "验收脚本已修订，四台工作机切换和入口复测通过",
+      "baseline": "P800 batch4.8，镜像摘要 081ac1bf1e81，四台常驻工作容器均未映射设备。H0 首次切换通过两份任务清单检查后，执行 /bin/pwd 失败，自动恢复 batch4.7 入口。",
+      "solution": "四台工作容器中均未安装 /bin/pwd。原检查依赖这个可执行文件，导致无法读取实际工作目录。在 workspace_remote.py 的 entrycheck 中，通过原启动入口调用镜像内的 Python 执行 os.getcwd()，仍严格要求结果为 /work。保留启动器和旧入口备份哈希、镜像摘要、任务清单及回退检查。",
+      "evidence": "在相同容器上，四次 /bin/pwd 均返回 127，四次 Python 读取目录均返回 /work。修订后再次从个人入口读取 20261119 和 20261217 两份清单，四台均通过，两份清单各选中 749 项。四机身份登记、原工作目录与旧容器保留情况已核对。",
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/workspace_remote.py"
+      ],
+      "related": [
+        "M69",
+        "M70"
+      ],
+      "refs": [
+        {
+          "label": "首次切换后自动恢复旧入口",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/entry-recovery/original-restore-0.json"
+        },
+        {
+          "label": "H0 同容器两种命令对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/entry-recovery/probe-0.json"
+        },
+        {
+          "label": "H1 同容器两种命令对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/entry-recovery/probe-1.json"
+        },
+        {
+          "label": "H2 同容器两种命令对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/entry-recovery/probe-2.json"
+        },
+        {
+          "label": "H3 同容器两种命令对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/entry-recovery/probe-3.json"
+        },
+        {
+          "label": "单行修改",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/entry-recovery/workdir.patch"
+        },
+        {
+          "label": "修订前后摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/entry-recovery/patched.json"
+        },
+        {
+          "label": "启动及回退核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/entry-recovery/复核.md"
+        },
+        {
+          "label": "四机登记",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/fleet/registered.json"
+        },
+        {
+          "label": "切换与验收",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/切换验收.md"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/workspace_remote.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/workspace_remote.py"
+        }
+      ],
+      "notes": [
+        "只修订本地验收脚本，镜像、FlagTree、启动器均未改动。未向镜像安装 pwd，继续使用 Python 核验目录。工作容器入口核验没有发射设备任务，原配置整模精度成绩独立记录。"
+      ],
+      "historical_status": ""
     },
     {
       "id": "SDK01",
@@ -513460,7 +514098,7 @@
     },
     {
       "path": "/home/f/Documents/FlagTree/reports/issue-fixes/model-benchmark-updates-20261119.json",
-      "sha256": "ffc5aba1f61ea23e59415a8bf7c4e952fa64427112149e56e3636130a4bdebcf"
+      "sha256": "bb76ab8f0c4f81ccf0cfe761b603c122540e39c4fbdf8fd965081188742ba9d8"
     },
     {
       "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/issue-handbook-lookups.json",
@@ -513588,7 +514226,7 @@
     "main": "6efe5a03e5053fa273c181ad2b961d042175936d",
     "head": "44d75266b95d1dad937b4ead744e52eb7a78ed5f",
     "tree": "fd86428309ed706601e551ce4a1c04c22b211389",
-    "issues": 398,
+    "issues": 399,
     "mapped": 64,
     "pending": []
   }

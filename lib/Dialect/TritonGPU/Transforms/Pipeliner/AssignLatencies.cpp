@@ -160,11 +160,13 @@ public:
       auto ptrTy = loadOp.getPtr().getType();
       if (auto tensorTy = dyn_cast<RankedTensorType>(ptrTy))
         ptrTy = tensorTy.getElementType();
-      if (auto ttPtrTy = dyn_cast<tt::PointerType>(ptrTy);
-          ttPtrTy.getAddressSpace() == 3) {
-        // Shared-memory loads should not be pipelined into async global copies.
+      // The async copy width check requires an integer or floating-point
+      // element type. And shared-memory loads should not be pipelined into
+      // async global copies.
+      auto ttPtrTy = dyn_cast<tt::PointerType>(ptrTy);
+      if (!ttPtrTy || !ttPtrTy.getPointeeType().isIntOrFloat() ||
+          ttPtrTy.getAddressSpace() == 3)
         return false;
-      }
 #endif
       if (filterSmall && !canBeConvertedToAsyncLoad(loadOp, axisInfoAnalysis)) {
         LDBG("Load " << *loadOp << " is too small for pipelining");

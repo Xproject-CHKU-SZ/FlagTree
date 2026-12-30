@@ -52957,6 +52957,782 @@
         "work/2026-12-27/batch4.8/promote/compute_retry.py",
         "work/2026-12-27/batch4.8/promote/send47.py"
       ]
+    },
+    {
+      "id": "M256",
+      "date": "2026-12-30",
+      "status": "四项同卡复测完成。入口组合获整模实测，纯主图 0/4，CLIP FP16 仍缺独立 forward 的完整写回前值。",
+      "notes": [
+        "2026-12-30，749 项版本对照无新增回退。四机登记 batch4.8 镜像 081ac1bf1e81 后，使用外置候选 02786aaf1117a8490ceb2e971a3af857b8d4a797+fusion.036f8974efb7。H0 物理 0 号卡四项同租约完成，主图所有形状组均通过预检，正反序整模均慢于备选图。",
+        "此前 H0 的 7 号卡上 CLIP FP16 入口组合以文本主图和图像原生胜出。在 0 号卡上按形状混合方案胜出，主图用于 118 批文本。按两张完整图逐批对齐输入，文本每批快 1.33 毫秒，图像每批慢 23.43 毫秒。BGE FP32 主图每批多 49 个行归约，整图每批慢 7.47 毫秒。",
+        "最终整模加速比分别为 CLIP FP16 的 1.033605×、CLIP FP32 的 1.119961×、BGE FP32 的 1.544773×，均低于各自可比历史最高。BGE FP16 全部 320 批走原生。四项 A100 任务得分偏差均小于 5%。CLIP FP16 独立 forward 的 9 份输出哈希一致，均走原生，存储值仅 2/8 通过，未扣减历史失败。"
+      ],
+      "refs": [
+        {
+          "label": "四项同卡结果",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/F06-RESULTS.md"
+        },
+        {
+          "label": "逐项得分与原始回执",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/FLEET.md"
+        },
+        {
+          "label": "入口与长度分组",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/f06-entry-gaps.json"
+        },
+        {
+          "label": "主图批次与历史对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/f06-paired-routes.json"
+        },
+        {
+          "label": "同租约完成",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-f06-completed.json"
+        },
+        {
+          "label": "镜像切换确认",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/switch-confirmed.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-28/f06-betch48/retest_digest.py",
+        "work/2026-12-28/f06-betch48/retest_gaps.py"
+      ]
+    },
+    {
+      "id": "M225",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，完成新增的 145 项原配置配对，7,557 次运行采样未发现其他计算进程。749 项两版分类与任务得分一致。H0 物理 7 号卡的 F06 第四项退出时，PID 1402339 已无法查到，之前两次属于本任务。293 次采样没有发现外部计算，末次归属不全，未作抢占认定，整项无后检并作废。",
+        "在全部租约自然关闭后核实原进程、驱动与执行锁，保留前三项回执，以原程序签名在 H0 物理 0 号卡上重新测完四项。共 822 次整模活动采样，无外部计算和新增驱动告警，各项前后原生自检均通过。待命仅保留协调器租约。"
+      ],
+      "refs": [
+        {
+          "label": "新增 145 项对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/paired-activity-749-1798570143089240508.json"
+        },
+        {
+          "label": "末次归属中断",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m002-16-1798572449955031696/compute-invalid.json"
+        },
+        {
+          "label": "原活动采样",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m002-16-1798572449955031696/model-activity.json"
+        },
+        {
+          "label": "空载核对及重新申请",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798563634385173947-f06-invalid.json"
+        },
+        {
+          "label": "有效同卡复测",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-f06-completed.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-28/f06-betch48/cold_after_switch.py",
+        "work/2026-12-28/f06-betch48/paired_watch.py"
+      ]
+    },
+    {
+      "id": "U08a",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，上游 #2087 已合入，main 618a37d1b 与 PR #2033 的本地合并候选 17cd39072 分别构建。原始 tt.addptr 校验均通过，FP32 二维分母对照 CPU FP64 超差均为 0，FP16、BF16 对照通过。重建的一维写回在 4、8、16 行分块下对 P800 eager FP32 和 CPU FP64 均无超差，输入及保护区未改写。三个分块的设备二进制哈希均与上游一致。尚未发现必须由 PR 回退修复的样例。 审核版 9eb5b9899 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2033 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2033.patch"
+        },
+        {
+          "label": "#2033 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2033-1798625958250516656/observed.json"
+        },
+        {
+          "label": "#2033 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "未打补丁的上游主线实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-base-1798625849794781859/observed.json"
+        },
+        {
+          "label": "一维写回用例与哨兵检查",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/U08a-repro/test_row.py"
+        },
+        {
+          "label": "#2033 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ],
+      "status": "上游主线已通过原始 IR 和 P800 一维写回复测，PR 回退仍待审核",
+      "solution": "上游 #2087 在 CoreTiling 中跨循环追踪归约和索引，避免循环结果丢失行布局。候选另保留仅一维写回的指针回退。",
+      "baseline": "FlagTree main 618a37d1bb4f3c69bea3d86a97a9fe189e0db090，P800 KL3，Python 3.10。",
+      "evidence": "纯主线与候选均通过原始 core.mlir、一维 4、8、16 行分块和二维分母对照。未找到只在指针回退下通过的输入。"
+    },
+    {
+      "id": "D05",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #1998 本地合并 main 618a37d1b，候选 78d25870b。保留切片所属核检查、逐行扫描、元组归约和循环状态修复。非活动通道沿用主线分支跳过 DMA，避免发射零字节传输。P800 KL3 上该 PR 回归及主线相关检查共 66 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 265ba2f26 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#1998 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/1998.patch"
+        },
+        {
+          "label": "#1998 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-1998-1798625087508751361/observed.json"
+        },
+        {
+          "label": "#1998 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#1998 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M177",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #1998 本地合并 main 618a37d1b，候选 78d25870b。保留切片所属核检查、逐行扫描、元组归约和循环状态修复。非活动通道沿用主线分支跳过 DMA，避免发射零字节传输。P800 KL3 上该 PR 回归及主线相关检查共 66 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 265ba2f26 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#1998 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/1998.patch"
+        },
+        {
+          "label": "#1998 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-1998-1798625087508751361/observed.json"
+        },
+        {
+          "label": "#1998 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#1998 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "U26d",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2010 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2010.patch"
+        },
+        {
+          "label": "#2010 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2010-1798626063156296943/observed.json"
+        },
+        {
+          "label": "#2010 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "连续读取原始 IR",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/guarded/base-1024.mlir"
+        },
+        {
+          "label": "连续读取修订后 IR",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/guarded/fixed-1024.mlir"
+        },
+        {
+          "label": "#2010 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M128",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2010 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2010.patch"
+        },
+        {
+          "label": "#2010 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2010-1798626063156296943/observed.json"
+        },
+        {
+          "label": "#2010 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "连续读取原始 IR",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/guarded/base-1024.mlir"
+        },
+        {
+          "label": "连续读取修订后 IR",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/guarded/fixed-1024.mlir"
+        },
+        {
+          "label": "#2010 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M129",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2010 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2010.patch"
+        },
+        {
+          "label": "#2010 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2010-1798626063156296943/observed.json"
+        },
+        {
+          "label": "#2010 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "连续读取原始 IR",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/guarded/base-1024.mlir"
+        },
+        {
+          "label": "连续读取修订后 IR",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/guarded/fixed-1024.mlir"
+        },
+        {
+          "label": "#2010 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M156",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2010 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2010.patch"
+        },
+        {
+          "label": "#2010 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2010-1798626063156296943/observed.json"
+        },
+        {
+          "label": "#2010 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "连续读取原始 IR",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/guarded/base-1024.mlir"
+        },
+        {
+          "label": "连续读取修订后 IR",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/guarded/fixed-1024.mlir"
+        },
+        {
+          "label": "#2010 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M198",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2010 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2010.patch"
+        },
+        {
+          "label": "#2010 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2010-1798626063156296943/observed.json"
+        },
+        {
+          "label": "#2010 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "连续读取原始 IR",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/guarded/base-1024.mlir"
+        },
+        {
+          "label": "连续读取修订后 IR",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/guarded/fixed-1024.mlir"
+        },
+        {
+          "label": "#2010 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M175",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2018 本地合并 main 618a37d1b，候选 1bd5b25db。先将需要逐通道掩码的元组归约移出长度转换，再让主线判断其余读是否可共享通道条件。P800 KL3 上该 PR 回归及主线相关检查共 28 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 7582270f7 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2018 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2018.patch"
+        },
+        {
+          "label": "#2018 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2018-1798624852530436846/observed.json"
+        },
+        {
+          "label": "#2018 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2018 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "U13",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2035 本地合并 main 618a37d1b，候选 bb4aa25b4。同时注册核内张量描述符转换和主线周期共享内存加载，保留 BF16 全局内存与局部暂存的类型边界。P800 KL3 上该 PR 回归及主线相关检查共 24 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 bd42fc691 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2035 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2035.patch"
+        },
+        {
+          "label": "#2035 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2035-1798625259914153691/observed.json"
+        },
+        {
+          "label": "#2035 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2035 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "U14",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2035 本地合并 main 618a37d1b，候选 bb4aa25b4。同时注册核内张量描述符转换和主线周期共享内存加载，保留 BF16 全局内存与局部暂存的类型边界。P800 KL3 上该 PR 回归及主线相关检查共 24 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 bd42fc691 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2035 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2035.patch"
+        },
+        {
+          "label": "#2035 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2035-1798625259914153691/observed.json"
+        },
+        {
+          "label": "#2035 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2035 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "U26e",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2040 本地合并 main 618a37d1b，候选 31dcfcc4a。按 PR 的归约形状计算临时区，让分配器调用主线的统一字节数接口。循环索引存在时，每个操作数额外保留一个缓存槽。P800 KL3 上该 PR 回归及主线相关检查共 148 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 7b5def10f 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2040 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2040.patch"
+        },
+        {
+          "label": "#2040 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2040-1798625706572672801/observed.json"
+        },
+        {
+          "label": "#2040 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2040 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "U26f",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2040 本地合并 main 618a37d1b，候选 31dcfcc4a。按 PR 的归约形状计算临时区，让分配器调用主线的统一字节数接口。循环索引存在时，每个操作数额外保留一个缓存槽。P800 KL3 上该 PR 回归及主线相关检查共 148 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 7b5def10f 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2040 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2040.patch"
+        },
+        {
+          "label": "#2040 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2040-1798625706572672801/observed.json"
+        },
+        {
+          "label": "#2040 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2040 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "U26g",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2040 本地合并 main 618a37d1b，候选 31dcfcc4a。按 PR 的归约形状计算临时区，让分配器调用主线的统一字节数接口。循环索引存在时，每个操作数额外保留一个缓存槽。P800 KL3 上该 PR 回归及主线相关检查共 148 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 7b5def10f 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2040 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2040.patch"
+        },
+        {
+          "label": "#2040 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2040-1798625706572672801/observed.json"
+        },
+        {
+          "label": "#2040 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2040 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M31",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2042 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M32",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2042 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M103",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2042 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M119",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2042 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M135",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2042 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M140",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2042 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M141",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2042 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M169",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2042 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2042.patch"
+        },
+        {
+          "label": "#2042 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2042-1798624976493052069/observed.json"
+        },
+        {
+          "label": "#2042 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "#2042 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M124",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，PR #2044 本地合并 main 618a37d1b，候选 bfcdf4ac0。保留主线逐元素谓词判断，同时按物理行距定位行首，用有效列宽计算局部窗口位置。 汇编测试同时识别按行搬运与主线按有效列逐个搬运的形式。P800 KL3 上该 PR 回归及主线相关检查共 34 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。按有效列搬运时原测试把 24、56 次输出 DMA 计为行数。test_row_window.py 现按有效宽度还原行数，仍逐一核对偏移。6 份实测汇编均通过。分别引入错误偏移、缺少一次读取和缺少一次写入，18 份反例均被拒绝。 审核版 d367f4971 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+      ],
+      "refs": [
+        {
+          "label": "#2044 合并差异",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/2044.patch"
+        },
+        {
+          "label": "#2044 P800 实机回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/device/kl3-2044-1798625374289567042/observed.json"
+        },
+        {
+          "label": "#2044 版本和检查明细",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/verified.json"
+        },
+        {
+          "label": "标量偏移和 DMA 缺失反例",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/negative.py"
+        },
+        {
+          "label": "#2044 合并审核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        }
+      ]
+    },
+    {
+      "id": "M256",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，复核 batch4.8 外置候选 02786aaf1117a8490ceb2e971a3af857b8d4a797+fusion.036f8974efb7 的四项整模及另一卡三项有效回执。重建 22 份图方案。主图估价在六个入口都占优，实测仅 CLIP 文本 FP16 快 12.88%。图像 FP16 换用 72 处融合，每批多 23.43 毫秒。每档流水仅保留首个合格矩阵分块，局部校验没有同期原生对照。",
+        "FP32 行归约网格按二次幂向上取整。BGE 每批 16 条序列，长度由 128 增至 129 时，逻辑块从 256 增至 512，有 254 块无有效行。CLIP 图像 47 处双输出融合在两卡独立同步计时约 48 毫秒，拆分约 14 毫秒。尚未用相同输入单独改变网格，空块占比不等于提速幅度。",
+        "BGE FP16 两图均在 Softmax 前逐分数缩放并加掩码。长度 145 主图 24 次同步计时共 68.92 毫秒，96 次复制共 3.83 毫秒。排除备选图回退的一批后，主图仍慢 4.84% 和 4.98%。此处仅补充定位，未改执行程序、计分、精度和部署结论。"
+      ],
+      "refs": [
+        {
+          "label": "融合效率定位",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/FUSION-LOCATION.md"
+        },
+        {
+          "label": "逐图与逐批复核",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/fusion-location.json"
+        },
+        {
+          "label": "图像双输出回放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m003-32-1798574130230898014/raw/operator-traces.json"
+        },
+        {
+          "label": "图像投影分块",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m003-16-1798573241348582203/raw/inductor-ir.json"
+        },
+        {
+          "label": "变长行网格",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m002-32-1798573669595717374/raw/inductor-ir.json"
+        },
+        {
+          "label": "掩码核回放",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m002-16-1798574465519991237/raw/operator-traces.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-28/f06-betch48/locate_fusion.py",
+        "work/2026-12-28/f06-betch48/location_report.py"
+      ]
+    },
+    {
+      "id": "M13",
+      "date": "2026-12-30",
+      "notes": [
+        "2026-12-30，四项 batch4.8 F06 整模已完成。共享池待命期间本地出现磁盘 I/O 错误，旧进程退出后仍有一条持卡状态。重复核对进程、内核锁、无在途项和完成回执，保留原心跳及日志原始哈希，仅补记因进程退出关闭的空闲租约。沿用原程序清单恢复唯一巡检并重新检查准入，未重派已完成整模。磁盘故障根因未据此认定。"
+      ],
+      "refs": [
+        {
+          "label": "旧心跳",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798573147633789390-heartbeat.json"
+        },
+        {
+          "label": "待命退出核对",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798573147633789390-idle-loss.json"
+        },
+        {
+          "label": "重建关闭记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798573147633789390-closed.json"
+        },
+        {
+          "label": "原签名重新启动",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-start-1798642023373682438.json"
+        },
+        {
+          "label": "既有整模完成记录",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-f06-completed.json"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-28/f06-betch48/standby_loss.py"
+      ]
     }
   ],
   "items": [
@@ -513814,6 +514590,69 @@
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/EDGE_REPLAY.md"
       ],
       "status": "入口复核已通过离线回归，整模复测仍有缺项"
+    },
+    {
+      "id": "M257",
+      "group": "整模型测试环境与协调",
+      "date": "2026-12-30",
+      "title": "batch4.8 工作容器缺少 /bin/pwd，切换验收返回 127 并回退",
+      "component": "P800 个人工作容器的入口与工作目录检查",
+      "status": "验收脚本已修订，四台工作机切换和入口复测通过",
+      "baseline": "P800 batch4.8，镜像摘要 081ac1bf1e81，四台常驻工作容器均未映射设备。H0 首次切换通过两份任务清单检查后，执行 /bin/pwd 失败，自动恢复 batch4.7 入口。",
+      "solution": "四台工作容器中均未安装 /bin/pwd。原检查依赖这个可执行文件，导致无法读取实际工作目录。在 workspace_remote.py 的 entrycheck 中，通过原启动入口调用镜像内的 Python 执行 os.getcwd()，仍严格要求结果为 /work。保留启动器和旧入口备份哈希、镜像摘要、任务清单及回退检查。",
+      "evidence": "在相同容器上，四次 /bin/pwd 均返回 127，四次 Python 读取目录均返回 /work。修订后再次从个人入口读取 20261119 和 20261217 两份清单，四台均通过，两份清单各选中 749 项。四机身份登记、原工作目录与旧容器保留情况已核对。",
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/workspace_remote.py"
+      ],
+      "related": [
+        "M69",
+        "M70"
+      ],
+      "refs": [
+        {
+          "label": "首次切换后自动恢复旧入口",
+          "path": "work/2026-12-27/batch4.8/promote/entry-recovery/original-restore-0.json"
+        },
+        {
+          "label": "H0 同容器两种命令对照",
+          "path": "work/2026-12-27/batch4.8/promote/entry-recovery/probe-0.json"
+        },
+        {
+          "label": "H1 同容器两种命令对照",
+          "path": "work/2026-12-27/batch4.8/promote/entry-recovery/probe-1.json"
+        },
+        {
+          "label": "H2 同容器两种命令对照",
+          "path": "work/2026-12-27/batch4.8/promote/entry-recovery/probe-2.json"
+        },
+        {
+          "label": "H3 同容器两种命令对照",
+          "path": "work/2026-12-27/batch4.8/promote/entry-recovery/probe-3.json"
+        },
+        {
+          "label": "单行修改",
+          "path": "work/2026-12-27/batch4.8/promote/entry-recovery/workdir.patch"
+        },
+        {
+          "label": "修订前后摘要",
+          "path": "work/2026-12-27/batch4.8/promote/entry-recovery/patched.json"
+        },
+        {
+          "label": "启动及回退核验",
+          "path": "work/2026-12-27/batch4.8/promote/entry-recovery/复核.md"
+        },
+        {
+          "label": "四机登记",
+          "path": "work/2026-12-27/batch4.8/promote/fleet/registered.json"
+        },
+        {
+          "label": "切换与验收",
+          "path": "work/2026-12-27/batch4.8/promote/切换验收.md"
+        }
+      ],
+      "notes": [
+        "只修订本地验收脚本，镜像、FlagTree、启动器均未改动。未向镜像安装 pwd，继续使用 Python 核验目录。工作容器入口核验没有发射设备任务，原配置整模精度成绩独立记录。"
+      ]
     }
   ]
 }
