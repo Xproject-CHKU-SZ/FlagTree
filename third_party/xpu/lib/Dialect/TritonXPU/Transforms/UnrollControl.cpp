@@ -2117,6 +2117,39 @@ public:
     }
   }
 
+  // A loop-carried pointer is a block argument. Walking users in the body
+  // misses its initial address. Tile that address with the same offset as
+  // the length calculation, and keep the per-trip step at the same width.
+  static void includeLoopPointers(SetVector<Operation *> &tree) {
+    SmallVector<Operation *> extra;
+    for (Operation *op : tree) {
+      auto loop = dyn_cast<scf::ForOp>(op);
+      if (!loop)
+        continue;
+      auto yields = loop.getBody()->getTerminator()->getOperands();
+      for (auto [init, arg, next] :
+           llvm::zip(loop.getInitArgs(), loop.getRegionIterArgs(), yields)) {
+        auto start = init.getDefiningOp<triton::AddPtrOp>();
+        auto advance = next.getDefiningOp<triton::AddPtrOp>();
+        if (!start || !advance || advance.getPtr() != arg ||
+            !tree.count(start.getOffset().getDefiningOp()))
+          continue;
+        auto base = start.getPtr().getDefiningOp<triton::SplatOp>();
+        auto step = advance.getOffset().getDefiningOp<triton::SplatOp>();
+        if (!base || !step)
+          continue;
+        extra.push_back(base);
+        extra.push_back(start);
+        if (loop.isDefinedOutsideOfLoop(step.getResult()))
+          extra.push_back(step);
+      }
+    }
+    if (!extra.empty()) {
+      tree.insert(extra.begin(), extra.end());
+      tree = sortOpTree(tree);
+    }
+  }
+
   void unrollControl(MLIRContext *context,
                      SmallVector<SetVector<Operation *>> &unrollOpTrees,
                      ArrayRef<int64_t> plan, bool postReduce = false) {
@@ -2144,6 +2177,8 @@ public:
         // want one, so this must not abandon the remaining trees.
         if (iterNum <= 1)
           continue;
+        if (!postReduce)
+          includeLoopPointers(unrollOpTree);
         LLVM_DEBUG(llvm::dbgs()
                    << "[Unroll Control] Hit Unroll Control Pointwise\n");
         // 2. Unroll control

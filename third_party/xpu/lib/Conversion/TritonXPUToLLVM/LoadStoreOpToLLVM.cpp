@@ -2120,7 +2120,7 @@ struct XPUAllocaOpConversion
 
     unsigned numElems = getTotalElemsPerThread(resTy);
 
-    auto allocNumElems = numElems;
+    uint64_t allocNumElems = numElems;
     if (static_cast<XPUArch>(targetInfo.getXPUArch()) == XPUArch::XPU2 &&
         valueElemTy.isF16()) {
       // algin to 32, cause fp16tofp32 use vector<32*fp16> instruction
@@ -2128,24 +2128,25 @@ struct XPUAllocaOpConversion
       // double space to accommodate 32*fp32
       allocNumElems *= 2;
     }
-    for (auto user : op->getUsers()) {
-      if (auto gm2lmOp = dyn_cast<triton::xpu::GM2LMOp>(user)) {
-        auto fixedStride = gm2lmOp.getFixedStride();
-        if (fixedStride > 0 &&
-            fixedStride * numElems <= targetInfo.getXPUBufferSize()) {
-          allocNumElems *= fixedStride;
-        }
-      } else if (auto gm2lmOp = dyn_cast<triton::xpu::GM2LMMaskOp>(user)) {
-        auto fixedStride = gm2lmOp.getFixedStride();
-        if (fixedStride > 0 &&
-            fixedStride * numElems <= targetInfo.getXPUBufferSize()) {
-          allocNumElems *= fixedStride;
-        }
-      }
+    // Reused LM fills share a base. Size it for the widest single transfer,
+    // independent of how many other transfers use the same allocation.
+    int32_t maxStride = 1;
+    for (Operation *user : op->getUsers()) {
+      int32_t stride;
+      if (auto fill = dyn_cast<triton::xpu::GM2LMOp>(user))
+        stride = fill.getFixedStride();
+      else if (auto fill = dyn_cast<triton::xpu::GM2LMMaskOp>(user))
+        stride = fill.getFixedStride();
+      else
+        continue;
+      if (stride > maxStride &&
+          uint64_t(numElems) * stride <= targetInfo.getXPUBufferSize())
+        maxStride = stride;
     }
 
-    allocNumElems =
-        align(allocNumElems, valueElemTy, 64); // 64 bytes aligned for LM
+    allocNumElems = align(allocNumElems * maxStride, valueElemTy, 64);
+    if (allocNumElems > INT32_MAX)
+      return op.emitOpError("LM allocation size exceeds the i32 element count");
     auto lmPtrTy = LLVM::LLVMPointerType::get(ctx, 0);
     auto lmBuf = allocate(lmPtrTy, valueElemTy, i32_val(allocNumElems));
 
@@ -2216,15 +2217,19 @@ struct XPUGM2LMOpConversion
     Value elemBytes = i32_val(elemNbits / 8u);
     Value offsetBytes = i32_val(0);
 
+    const bool isXPU3 =
+        static_cast<XPUArch>(targetInfo.getXPUArch()) == XPUArch::XPU3;
     bool mask = false;
     unsigned lenElemBit = 32;
     llvm::SmallVector<Value> llLens;
     if (op.getLen()) {
       auto lenElemTy = getElementTypeOrSelf(op.getLen().getType());
       lenElemBit = lenElemTy.getIntOrFloatBitWidth();
-      mask = llGMPtrs.size() > 1 ? mlir::isa<mlir::IntegerType>(lenElemTy) &&
-                                       (lenElemBit == 32 || lenElemBit == 64)
-                                 : false;
+      // A tensor tile can have just one pointer per core. Its remaining
+      // length still determines whether this lane transfers any bytes.
+      mask =
+          (llGMPtrs.size() > 1 || (isXPU3 && isa<RankedTensorType>(ptrTy))) &&
+          isa<IntegerType>(lenElemTy) && (lenElemBit == 32 || lenElemBit == 64);
     }
 
     Value bufLen = i32_val(numElems);
@@ -2428,7 +2433,22 @@ struct XPUGM2LMOpConversion
 
     Value dstPtr = bitcast(llLMPtrs[0], ptr_ty(ctx, 0));
     Value srcPtr = bitcast(llGMPtrs[0], ptr_ty(ctx, 1));
-    createGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes, readBytes);
+    // The core can be active while a later tile is empty. In that case
+    // retain the existing fill and wait, but issue no XPU3 transfer.
+    if (isXPU3 && mask && offsetState == OffsetState::Continuous) {
+      Value nonempty = icmp_sgt(readBytes, i32_val(0));
+      Block *before = rewriter.getInsertionBlock();
+      Block *after = rewriter.splitBlock(before, rewriter.getInsertionPoint());
+      Block *copy = rewriter.createBlock(after);
+      rewriter.setInsertionPointToEnd(before);
+      rewriter.create<LLVM::CondBrOp>(loc, nonempty, copy, after);
+      rewriter.setInsertionPointToStart(copy);
+      createGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes, readBytes);
+      rewriter.create<LLVM::BrOp>(loc, after);
+      rewriter.setInsertionPointToStart(after);
+    } else {
+      createGM2LMOp(rewriter, ctx, loc, srcPtr, dstPtr, offsetBytes, readBytes);
+    }
     if (!async)
       createMfenceLMOp(rewriter, loc);
 
@@ -3271,8 +3291,76 @@ struct XPUAtomicRMWOpConversion
 
 namespace {
 
-/// Lower ttg::LocalAllocOp to XPU local memory allocation.
-/// This is the TLE equivalent of XPUAllocaOpConversion.
+// For a full one-dimensional cluster tile the core owns consecutive
+// elements, as in MakeRangeOpConversion. A slot index has already advanced
+// the AS2 base in MemDescIndexOpConversion.
+static FailureOr<Value> sharedCoreBase(Operation *op, Value object,
+                                       triton::gpu::MemDescType desc,
+                                       RankedTensorType tile, Type element,
+                                       ConversionPatternRewriter &rewriter) {
+  auto loc = op->getLoc();
+  auto layout =
+      dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(tile.getEncoding());
+  auto enc = dyn_cast_or_null<triton::gpu::SwizzledSharedEncodingAttr>(
+      desc.getEncoding());
+  if (!isa<LLVM::LLVMStructType>(object.getType()) || !layout || !enc ||
+      enc.getMaxPhase() != 1 || tile.getRank() != 1 ||
+      layout.getGroupsPerCluster()[0] != 1 ||
+      layout.getCoresPerGroup()[0] !=
+          triton::gpu::TritonGPUDialect::getThreadsPerWarp(
+              op->getParentOfType<ModuleOp>()) ||
+      tile.getShape()[0] !=
+          layout.getCoresPerGroup()[0] * layout.getSizePerCore()[0] ||
+      !element.isIntOrFloat() || element.getIntOrFloatBitWidth() < 8)
+    return op->emitError(
+        "expected a full, linear XPU cluster tile in shared memory");
+  // Allocation and view strides use the per-CTA shape. The address below
+  // spans the full cluster tile, which does not fit a split CTA's slot.
+  if (llvm::any_of(triton::gpu::getCTASplitNum(enc),
+                   [](unsigned split) { return split != 1; }))
+    return op->emitError("expected an unsplit XPU shared tile");
+  Value base =
+      LLVM::getSharedMemoryObjectFromStruct(loc, object, element, rewriter)
+          .getBase();
+  Value core = LLVM::XPU::getThreadId(rewriter, loc);
+  Value offset = mul(core, i32_val(layout.getSizePerCore()[0]));
+  Value ptr = gep(base.getType(), element, base, offset);
+  return ptr;
+}
+
+static LogicalResult storeSharedTile(Operation *op, Value object,
+                                     triton::gpu::MemDescType desc,
+                                     RankedTensorType tile, Value source,
+                                     Type element,
+                                     ConversionPatternRewriter &rewriter) {
+  auto loc = op->getLoc();
+  auto base = sharedCoreBase(op, object, desc, tile, element, rewriter);
+  if (failed(base))
+    return failure();
+  auto values = unpackLLElements(loc, source, rewriter);
+  for (auto [index, value] : llvm::enumerate(values)) {
+    Value ptr = gep(base->getType(), element, *base, i32_val(index));
+    store_sm(value, ptr);
+  }
+  xpu_barrier();
+  return success();
+}
+
+struct XPUSharedDeallocOpConversion
+    : public ConvertOpToLLVMPattern<triton::gpu::LocalDeallocOp> {
+  using ConvertOpToLLVMPattern<
+      triton::gpu::LocalDeallocOp>::ConvertOpToLLVMPattern;
+  LogicalResult
+  matchAndRewrite(triton::gpu::LocalDeallocOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    // The allocation pass has already accounted for the lifetime marker.
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+/// Explicit shared accesses use the assigned AS2 byte range.
+/// TLE private buffers use the per-core allocation below.
 ///
 /// SPMD model (方向 B): the memdesc shape describes the WHOLE tile, but on XPU
 /// each core owns only a contiguous slice of the tile. The tile is partitioned
@@ -3280,10 +3368,10 @@ namespace {
 /// allocates only `ceil(tileElems / groupSize)` elements of private LM. This
 /// matches make_range/local_ptr which index the buffer with per-core-local
 /// indices [0, elemsPerCore).
-struct XPUTLELocalAllocOpConversion
+struct XPULocalAllocOpConversion
     : public ConvertOpToLLVMPattern<triton::gpu::LocalAllocOp>,
       public LoadStoreConversionBase {
-  XPUTLELocalAllocOpConversion(LLVMTypeConverter &converter,
+  XPULocalAllocOpConversion(LLVMTypeConverter &converter,
                                const xpu::TargetInfo &targetInfo,
                                ModuleAxisInfoAnalysis &axisAnalysisPass,
                                PatternBenefit benefit)
@@ -3300,6 +3388,20 @@ struct XPUTLELocalAllocOpConversion
     auto shape = memDescTy.getShape();
     Type elemTy = memDescTy.getElementType();
     Type llvmElemTy = getTypeConverter()->convertType(elemTy);
+
+    if (isa<LLVM::LLVMStructType>(
+            getTypeConverter()->convertType(op.getResult()))) {
+      Value base = LLVM::getSharedMemoryBase(loc, rewriter, targetInfo, op);
+      LLVM::SharedMemoryObject shared(base, llvmElemTy, memDescTy.getRank(),
+                                      loc, rewriter);
+      Value object = LLVM::getStructFromSharedMemoryObject(loc, shared, rewriter);
+      if (op.getSrc() &&
+          failed(storeSharedTile(op, object, memDescTy, op.getSrc().getType(),
+                                 adaptor.getSrc(), llvmElemTy, rewriter)))
+        return failure();
+      rewriter.replaceOp(op, object);
+      return success();
+    }
 
     // Total elements in the whole tile.
     unsigned tileElems = 1;
@@ -3356,89 +3458,51 @@ struct XPUTLELocalAllocOpConversion
     auto lmPtrTy = LLVM::LLVMPointerType::get(ctx, 0);
     auto lmBuf = allocate(lmPtrTy, llvmElemTy, i32_val(allocNumElems));
 
-    // For TLE, we store the base pointer as the lowered result.
-    // The memdesc type will be converted to a struct containing the base ptr.
+    // Private TLE consumers still receive the bare AS0 pointer.
     rewriter.replaceOp(op, lmBuf);
     return success();
   }
 };
 
-/// Lower ttg::LocalLoadOp: load all elements from LM buffer into a tensor.
-struct XPUTLELocalLoadOpConversion
-    : public ConvertOpToLLVMPattern<triton::gpu::LocalLoadOp>,
-      public LoadStoreConversionBase {
-  XPUTLELocalLoadOpConversion(LLVMTypeConverter &converter,
-                              const xpu::TargetInfo &targetInfo,
-                              ModuleAxisInfoAnalysis &axisAnalysisPass,
-                              PatternBenefit benefit)
-      : ConvertOpToLLVMPattern<triton::gpu::LocalLoadOp>(converter, benefit),
-        LoadStoreConversionBase(targetInfo, axisAnalysisPass) {}
-
+struct XPUSharedLoadOpConversion
+    : public ConvertOpToLLVMPattern<triton::gpu::LocalLoadOp> {
+  using ConvertOpToLLVMPattern<triton::gpu::LocalLoadOp>::ConvertOpToLLVMPattern;
   LogicalResult
   matchAndRewrite(triton::gpu::LocalLoadOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto loc = op->getLoc();
-    MLIRContext *ctx = rewriter.getContext();
-    auto typeConverter = getTypeConverter();
-
-    auto resTy = op.getResult().getType();
-    Type llvmResultTy = typeConverter->convertType(resTy);
-    Type elemTy = cast<RankedTensorType>(resTy).getElementType();
-    Type llvmElemTy = typeConverter->convertType(elemTy);
-    unsigned numElems = getTotalElemsPerThread(resTy);
-
-    // src is lowered memdesc → base LM pointer
-    Value lmBase = adaptor.getSrc();
-    auto lmPtrTy = LLVM::LLVMPointerType::get(ctx, 0);
-
-    SmallVector<Value> loadedVals;
-    for (unsigned i = 0; i < numElems; ++i) {
-      Value elemPtr = gep(lmPtrTy, llvmElemTy, lmBase, i32_val(i));
-      Value val = load(llvmElemTy, elemPtr);
-      loadedVals.push_back(val);
+    auto loc = op.getLoc();
+    auto *converter = getTypeConverter();
+    auto tile = op.getResult().getType();
+    Type element = converter->convertType(tile.getElementType());
+    auto base = sharedCoreBase(op, adaptor.getSrc(), op.getSrc().getType(),
+                               tile, element, rewriter);
+    if (failed(base))
+      return failure();
+    SmallVector<Value> values;
+    unsigned count = triton::xpu::getTotalElemsPerThread(tile);
+    for (unsigned i = 0; i < count; ++i) {
+      Value ptr = gep(base->getType(), element, *base, i32_val(i));
+      values.push_back(load_sm(element, ptr));
     }
-
-    Value resultStruct =
-        packLLElements(loc, typeConverter, loadedVals, rewriter, llvmResultTy);
-    rewriter.replaceOp(op, {resultStruct});
+    // The next allocation or collective may immediately reuse this range.
+    xpu_barrier();
+    rewriter.replaceOp(op, packLLElements(loc, converter, values, rewriter,
+                                           converter->convertType(tile)));
     return success();
   }
 };
 
-/// Lower ttg::LocalStoreOp: store tensor elements into LM buffer.
-struct XPUTLELocalStoreOpConversion
-    : public ConvertOpToLLVMPattern<triton::gpu::LocalStoreOp>,
-      public LoadStoreConversionBase {
-  XPUTLELocalStoreOpConversion(LLVMTypeConverter &converter,
-                               const xpu::TargetInfo &targetInfo,
-                               ModuleAxisInfoAnalysis &axisAnalysisPass,
-                               PatternBenefit benefit)
-      : ConvertOpToLLVMPattern<triton::gpu::LocalStoreOp>(converter, benefit),
-        LoadStoreConversionBase(targetInfo, axisAnalysisPass) {}
-
+struct XPUSharedStoreOpConversion
+    : public ConvertOpToLLVMPattern<triton::gpu::LocalStoreOp> {
+  using ConvertOpToLLVMPattern<triton::gpu::LocalStoreOp>::ConvertOpToLLVMPattern;
   LogicalResult
   matchAndRewrite(triton::gpu::LocalStoreOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto loc = op->getLoc();
-    MLIRContext *ctx = rewriter.getContext();
-    auto typeConverter = getTypeConverter();
-
-    Value srcVal = adaptor.getSrc();
-    Value dstBuf = adaptor.getDst();
-
-    auto srcTy = op.getSrc().getType();
-    Type elemTy = cast<RankedTensorType>(srcTy).getElementType();
-    Type llvmElemTy = typeConverter->convertType(elemTy);
-    unsigned numElems = getTotalElemsPerThread(srcTy);
-
-    auto lmPtrTy = LLVM::LLVMPointerType::get(ctx, 0);
-    auto srcVals = unpackLLElements(loc, srcVal, rewriter);
-
-    for (unsigned i = 0; i < numElems; ++i) {
-      Value elemPtr = gep(lmPtrTy, llvmElemTy, dstBuf, i32_val(i));
-      store(srcVals[i], elemPtr);
-    }
-
+    auto tile = op.getSrc().getType();
+    Type element = getTypeConverter()->convertType(tile.getElementType());
+    if (failed(storeSharedTile(op, adaptor.getDst(), op.getDst().getType(),
+                               tile, adaptor.getSrc(), element, rewriter)))
+      return failure();
     rewriter.eraseOp(op);
     return success();
   }
@@ -4511,13 +4575,16 @@ void mlir::triton::xpu::populateLoadStoreOpToLLVMPatterns(
     LLVMTypeConverter &typeConverter, const TargetInfo &targetInfo,
     RewritePatternSet &patterns, ModuleAxisInfoAnalysis &axisInfoAnalysis,
     PatternBenefit benefit) {
+  patterns.add<XPUSharedLoadOpConversion, XPUSharedStoreOpConversion,
+               XPUSharedDeallocOpConversion>(typeConverter, benefit);
   patterns
       .add<XPULoadOpConversion, XPUStoreOpConversion, XPUAllocaOpConversion,
            XPULoadScalarIndexedOpConversion, XPUStageSMOpConversion,
            XPUGM2LMMaskOpConversion, XPULM2GMMaskOpConversion,
            XPUAtomicRMWOpConversion, XPUGM2LMOpConversion, XPULM2GMOpConversion,
+           XPULocalAllocOpConversion,
            // TLE patterns
-           XPUTLELocalAllocOpConversion, XPUTLECopyG2LOpConversion,
+           XPUTLECopyG2LOpConversion,
            XPUTLECopyL2GOpConversion, XPUTLENormCopyG2LOpConversion,
            XPUTLENormCopyL2GOpConversion, XPUTLELocalPtrOpConversion,
            XPUTLETritonLoadOpConversion, XPUTLETritonStoreOpConversion,

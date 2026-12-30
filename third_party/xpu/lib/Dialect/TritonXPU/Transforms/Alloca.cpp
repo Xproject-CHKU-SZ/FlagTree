@@ -147,6 +147,26 @@ public:
       }
     });
 
+    // Pack and Unpack transfer the same bytes through LM. Use the scalar
+    // side's layout so each core gets one slot per lane, not per vector.
+    auto attachBuffer = [](auto op, Value scalars, Value vectors) {
+      auto tensor = dyn_cast<RankedTensorType>(scalars.getType());
+      if (!tensor || op.getBufPtr() ||
+          !isa<RankedTensorType>(vectors.getType()))
+        return;
+      auto ptrType = tensor.clone(getPointerType(tensor.getElementType(), 0));
+      OpBuilder builder(op);
+      auto buffer = builder.create<triton::xpu::AllocaOp>(
+          op.getLoc(), ptrType, tensor.getNumElements());
+      op.getBufPtrMutable().assign(buffer.getResult());
+    };
+    m.walk([&](triton::xpu::PackOp op) {
+      attachBuffer(op, op.getSrc(), op.getResult());
+    });
+    m.walk([&](triton::xpu::UnpackOp op) {
+      attachBuffer(op, op.getResult(), op.getSrc());
+    });
+
     // Move Alloca in the Front of FuncOp Body
     m.walk([&](triton::xpu::AllocaOp allocaOp) {
       // 1.Find FuncOp

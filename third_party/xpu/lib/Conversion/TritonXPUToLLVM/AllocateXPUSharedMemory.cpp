@@ -13,34 +13,26 @@ using namespace mlir;
 
 namespace {
 
-unsigned getXPUAllocationAnalysisScratchSize(Operation *op) {
-  if (auto reduceOp = dyn_cast<triton::xpu::ReduceOp>(op)) {
-    auto srcTy = cast<RankedTensorType>(reduceOp.getOperands()[0].getType());
-    auto smemShape = convertType<unsigned>(srcTy.getShape());
-    smemShape[reduceOp.getAxis()] = 64;
-
-    unsigned bytesPerElem = 0;
-    for (const auto &ty : reduceOp.getElementTypes()) {
-      bytesPerElem +=
-          ceil<unsigned>(getElementTypeOrSelf(ty).getIntOrFloatBitWidth(), 8);
-    }
-    return bytesPerElem * product<unsigned>(smemShape);
-  }
-
-  if (isa<triton::xpu::ScanOp>(op))
-    return 128 * 4;
-
-  return triton::defaultAllocationAnalysisScratchSizeFn(op);
-}
-
 struct AllocateXPUSharedMemory
     : public triton::impl::AllocateXPUSharedMemoryBase<
           AllocateXPUSharedMemory> {
   void runOnOperation() override {
     ModuleOp mod = getOperation();
+    const auto plan = triton::xpu::planScratch(mod);
+    if (failed(plan))
+      return signalPassFailure();
+    auto getXPUAllocationAnalysisScratchSize = [&](Operation *op) {
+      if (plan->loopStarts.contains(op))
+        return 0u;
+      auto it = plan->sizes.find(op);
+      if (it != plan->sizes.end())
+        return it->second;
+      return triton::defaultAllocationAnalysisScratchSizeFn(op);
+    };
     ModuleAllocation allocation(mod, getXPUAllocationAnalysisScratchSize);
 
     triton::gpu::attachAllocationSizeAndOffsetAttr(mod, allocation);
+    plan->placeLoopScratch(allocation);
   }
 };
 

@@ -2,8 +2,11 @@
 // TODO[dyq]: Pass Description
 //===----------------------------------------------------------------------===//
 
+#include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonXPU/IR/Dialect.h"
 #include "triton/Dialect/TritonXPU/Transforms/Passes.h"
+#include "llvm/ADT/DenseMap.h"
+#include <array>
 
 namespace mlir {
 namespace triton {
@@ -28,10 +31,18 @@ struct TritonXPULoopGrid
   }
 
   void runOnOperation() override {
-    MLIRContext *context = &getContext();
     ModuleOp m = getOperation();
+    // [pid.x, pid.y, pid.z, grid.x, grid.y, grid.z] for this logical program.
+    DenseMap<Operation *, std::array<Value, 6>> programInfo;
+    DenseMap<Operation *, SmallVector<triton::CallOp>> callers;
+    m.walk([&](triton::CallOp call) {
+      callers[m.lookupSymbol<triton::FuncOp>(call.getCallee())].push_back(call);
+    });
 
     m.walk([&](triton::FuncOp func) {
+      // Only a launch entry owns the cluster loop and the grid arguments.
+      if (!triton::isKernel(func))
+        return;
       OpBuilder b(func);
 
       auto i32Ty = b.getI32Type();
@@ -88,13 +99,7 @@ struct TritonXPULoopGrid
       auto pidY = b.create<arith::RemSIOp>(loc, index, gridY);
       auto pidX = b.create<arith::DivSIOp>(loc, index, gridY);
 
-      SmallVector<Value, 4> programId{pidX, pidY, pidZ};
-      func.walk([&](triton::GetProgramIdOp op) {
-        op.replaceAllUsesWith(programId[op.getAxisAsInt()]);
-      });
-      func.walk([&](triton::GetNumProgramsOp op) {
-        op.replaceAllUsesWith(func.getArgument(argIdx + op.getAxisAsInt()));
-      });
+      programInfo[func] = {pidX, pidY, pidZ, gridX, gridY, gridZ};
       func.walk([&](XPUPrintOp op) {
         OpBuilder replacer(op);
         Value outerIdx = replacer.create<arith::ExtSIOp>(
@@ -102,6 +107,43 @@ struct TritonXPULoopGrid
         op->setOperand(3, outerIdx);
       });
     });
+
+    // A physical cluster may run several logical programs. Forward a queried
+    // coordinate once per private function, including intermediate callers.
+    auto getInfo = [&](auto &&self, triton::FuncOp func, unsigned key) -> Value {
+      if (Value value = programInfo[func][key])
+        return value;
+      unsigned n = func.getNumArguments();
+      if (failed(func.insertArgument(n, IntegerType::get(&getContext(), 32),
+                                     {}, func.getLoc())))
+        return {};
+      Value arg = func.getArgument(n);
+      programInfo[func][key] = arg;
+      for (auto call : callers.lookup(func)) {
+        Value value = self(self, call->getParentOfType<triton::FuncOp>(), key);
+        if (!value)
+          return {};
+        call->insertOperands(call.getNumOperands(), {value});
+      }
+      return arg;
+    };
+    WalkResult result = m.walk([&](Operation *op) -> WalkResult {
+      unsigned key;
+      if (auto pid = dyn_cast<triton::GetProgramIdOp>(op))
+        key = pid.getAxisAsInt();
+      else if (auto dim = dyn_cast<triton::GetNumProgramsOp>(op))
+        key = TRITON_PROGRAM_INFO_ARG_COUNT + dim.getAxisAsInt();
+      else
+        return WalkResult::advance();
+      Value value = getInfo(getInfo, op->getParentOfType<triton::FuncOp>(), key);
+      if (!value)
+        return WalkResult::interrupt();
+      op->getResult(0).replaceAllUsesWith(value);
+      op->erase();
+      return WalkResult::advance();
+    });
+    if (result.wasInterrupted())
+      signalPassFailure();
   }
 };
 

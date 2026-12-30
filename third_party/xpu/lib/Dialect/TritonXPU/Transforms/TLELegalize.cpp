@@ -72,31 +72,6 @@ struct TritonXPUTLELegalizePass
       reduceOp->replaceAllUsesWith(newReduceOp->getResults());
       reduceOp->erase();
     }
-
-    // Count reduce/scan ops for helper id assignment below. (TLE elementwise
-    // kernels have none; kept so ReduceOpHelper/ScanLoweringHelper stay valid.)
-    unsigned reduceId = 0;
-    unsigned reduceNum = 0;
-    unsigned scanId = 0;
-    unsigned scanNum = 0;
-    m.walk([&](triton::xpu::ReduceOp) { reduceNum++; });
-    m.walk([&](triton::xpu::ScanOp) { scanNum++; });
-
-    // Set ReduceOpHelper
-    m.walk([&](triton::xpu::ReduceOp redOp) {
-      ReduceOpHelper helper(redOp);
-      helper.setReduceId(reduceId);
-      helper.setReduceNum(reduceNum);
-      reduceId++;
-    });
-
-    // Set ScanLoweringHelper
-    m.walk([&](triton::xpu::ScanOp scanOp) {
-      ScanLoweringHelper helper(scanOp);
-      helper.setScanId(scanId);
-      helper.setScanNum(scanNum);
-      scanId++;
-    });
   }
 };
 

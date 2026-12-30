@@ -750,13 +750,7 @@ public:
         for (int j = sortedOpsToMoveAndErase.size() - 1; j >= 0; --j) {
           auto bodyOp = sortedOpsToMoveAndErase[j];
           auto newBodyOp = builder.clone(*bodyOp, mapping); // Clone bodyOps
-          if (auto reduceOp = dyn_cast<triton::xpu::ReduceOp>(bodyOp)) {
-            auto newReduceOp = cast<triton::xpu::ReduceOp>(newBodyOp);
-            ReduceOpHelper helper(reduceOp);
-            ReduceOpHelper newHelper(newReduceOp);
-            newHelper.setReduceId(helper.getReduceId());
-            newHelper.setReduceNum(helper.getReduceNum());
-          } else if (auto storeOp = dyn_cast<triton::xpu::StoreSMOp>(bodyOp)) {
+          if (auto storeOp = dyn_cast<triton::xpu::StoreSMOp>(bodyOp)) {
             SMHelper helper(storeOp);
             SMHelper newHelper(newBodyOp);
             newHelper.setOffset(helper.getOffset());

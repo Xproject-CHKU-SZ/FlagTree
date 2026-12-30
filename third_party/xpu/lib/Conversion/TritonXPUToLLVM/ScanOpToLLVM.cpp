@@ -484,104 +484,54 @@ struct XPUScanOpConversion
     return true;
   }
 
-  // Helper to compute the smem bases in both reductions and scans
+  // Data, prefix cache and optional carry share one physical field order.
   std::pair<SmallVector<Value>, SmallVector<Value>>
   getSmemBases(triton::xpu::ScanOp op, unsigned elems,
                ConversionPatternRewriter &rewriter,
                SmallVector<Value> *carryBases = nullptr) const {
     ScanLoweringHelper helper(op);
-    SmallVector<int64_t> offsets;
-
-    auto prevSMOffset =
-        helper.getScanId() == 0
-            ? 0 // [TODO]: find reduceOp and replace the last endOffset
-            : helper.getSMOffsets(helper.getScanId() - 1)->endOffset;
-
     auto loc = op.getLoc();
-    // indices will store the index of the op operands in descending order
-    // of their bitwidths
-    // std::vector<unsigned> indices(op.getNumOperands() - 1); // skip loopIndex
-    // std::iota(indices.begin(), indices.end(), 0);
+    unsigned scanId = helper.getScanId();
+    unsigned fields = op.getNumOperands() - 1; // Exclude the loop index.
+    SmallVector<Type> types;
+    SmallVector<unsigned> order;
+    for (unsigned i = 0; i < fields; ++i) {
+      types.push_back(getElementType(op, i));
+      order.push_back(i);
+    }
+    // Wide fields first keep even the single-slot carry fields aligned.
+    llvm::stable_sort(order, [&](unsigned i, unsigned j) {
+      return types[i].getIntOrFloatBitWidth() >
+             types[j].getIntOrFloatBitWidth();
+    });
 
-    // std::sort(indices.begin(), indices.end(), [&](unsigned i, unsigned j) {
-    //   if (i == op.getNumOperands() - 1 ||
-    //       j == op.getNumOperands() - 1) { // skip loopIndex
-    //     return false;
-    //   }
-    //   return op.getElementTypes()[i].getIntOrFloatBitWidth() >
-    //          op.getElementTypes()[j].getIntOrFloatBitWidth();
-    // });
-
-    // Assign base index to each operand in their order in indices
-    std::map<unsigned, Value> indexToBase;
-    indexToBase[0] =
+    // The previous scan's local byte count is a typed index into the first
+    // physical field. Each subsequent GEP steps over the field just placed.
+    Value base =
         LLVM::getSharedMemoryBase(loc, rewriter, targetInfo, op.getOperation());
-    // add prev reduceOp used sm bytes offset
-    indexToBase[0] =
-        gep(ptr_ty(rewriter.getContext(), 2), getElementType(op, 0),
-            indexToBase[0], i32_val(prevSMOffset));
-
-    offsets.push_back((getElementType(op, 0).getIntOrFloatBitWidth() * elems) /
-                      8);
-    for (unsigned i = 1; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
-      indexToBase[i] =
-          gep(ptr_ty(rewriter.getContext(), 2), getElementType(op, i),
-              indexToBase[i - 1], i32_val(elems));
-      offsets.push_back(
-          (getElementType(op, i).getIntOrFloatBitWidth() * elems) / 8);
-    }
-
-    // smemBases[k] is the base pointer for the k-th operand
-    SmallVector<Value> smemBases(op.getNumOperands() - 1);     // skip loopIndex
-    for (unsigned i = 0; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
-      smemBases[i] = indexToBase[i];
-    }
-
-    // accCacheSmemBases[k] is the base pointer for the k-th operand which
-    // is the prev accmulate result
-    SmallVector<Value> accCacheSmemBases(op.getNumOperands() -
-                                         1); // skip loopIndex
-    std::map<unsigned, Value> indexToBaseForAccCache;
-    indexToBaseForAccCache[0] = gep(ptr_ty(rewriter.getContext(), 2),
-                                    getElementType(op, op.getNumOperands() - 2),
-                                    smemBases.back(), i32_val(elems));
-    offsets.push_back((getElementType(op, 0).getIntOrFloatBitWidth() * elems) /
-                      8);
-    for (unsigned i = 1; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
-      indexToBaseForAccCache[i] =
-          gep(ptr_ty(rewriter.getContext(), 2), getElementType(op, i),
-              indexToBaseForAccCache[i - 1], i32_val(elems));
-      offsets.push_back(
-          (getElementType(op, i).getIntOrFloatBitWidth() * elems) / 8);
-    }
-
-    for (unsigned i = 0; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
-      accCacheSmemBases[i] = indexToBaseForAccCache[i];
-    }
-
-    // Persistent carry region (1 slot per operand) used to accumulate a scan
-    // across grid-stride loop iterations. It lives just past the accCache
-    // region and is recorded in `offsets` so later scans/reduces don't reuse
-    // it. Only populated when the caller asks (scan inside a loop).
-    if (carryBases) {
-      carryBases->resize(op.getNumOperands() - 1);
-      std::map<unsigned, Value> indexToBaseForCarry;
-      indexToBaseForCarry[0] = gep(ptr_ty(rewriter.getContext(), 2),
-                                   getElementType(op, op.getNumOperands() - 2),
-                                   accCacheSmemBases.back(), i32_val(elems));
-      offsets.push_back((getElementType(op, 0).getIntOrFloatBitWidth()) / 8);
-      for (unsigned i = 1; i < (op.getNumOperands() - 1); ++i) {
-        indexToBaseForCarry[i] =
-            gep(ptr_ty(rewriter.getContext(), 2), getElementType(op, i),
-                indexToBaseForCarry[i - 1], i32_val(1));
-        offsets.push_back((getElementType(op, i).getIntOrFloatBitWidth()) / 8);
+    Type strideType = types[order.front()];
+    int64_t stride = scanId ? helper.getSMOffsets(scanId - 1)->endOffset : 0;
+    SmallVector<int64_t> offsets;
+    auto placeRegion = [&](unsigned slots) {
+      SmallVector<Value> bases(fields);
+      for (unsigned i : order) {
+        base = gep(ptr_ty(rewriter.getContext(), 2), strideType, base,
+                   i32_val(stride));
+        bases[i] = base; // Consumers use the original operand order.
+        strideType = types[i];
+        stride = slots;
+        unsigned bytes = (strideType.getIntOrFloatBitWidth() + 7) / 8;
+        offsets.push_back(stride * bytes);
       }
-      for (unsigned i = 0; i < (op.getNumOperands() - 1); ++i)
-        (*carryBases)[i] = indexToBaseForCarry[i];
-    }
+      return bases;
+    };
 
-    helper.setSMOffsets(helper.getScanId(), offsets);
-    return {smemBases, accCacheSmemBases};
+    auto smemBases = placeRegion(elems);
+    auto accCacheSmemBases = placeRegion(elems);
+    if (carryBases)
+      *carryBases = placeRegion(1);
+    helper.setSMOffsets(scanId, offsets);
+    return {std::move(smemBases), std::move(accCacheSmemBases)};
   }
 
   // For each set of contiguous elements within a thread we store the partial

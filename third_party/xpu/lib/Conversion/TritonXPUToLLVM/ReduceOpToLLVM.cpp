@@ -5,6 +5,7 @@
 #include "triton/Tools/Sys/GetEnv.hpp"
 #include "llvm/ADT/TypeSwitch.h"
 #include <cfloat>
+#include <limits>
 namespace {
 
 using ::mlir::triton::gpu::getTotalElemsPerThread;
@@ -95,6 +96,11 @@ struct XPUReduceOpConversion
                  .getIntOrFloatBitWidth();
     });
 
+    auto slotBytes = [&](unsigned operand) -> int64_t {
+      // A typed GEP advances by a full byte even for i1.
+      return (getElementType(op, operand).getIntOrFloatBitWidth() + 7) / 8;
+    };
+
     // Assign base index to each operand in their order in indices
     std::map<unsigned, Value> indexToBase;
     indexToBase[indices[0]] =
@@ -104,15 +110,12 @@ struct XPUReduceOpConversion
         gep(ptr_ty(rewriter.getContext(), 2), getElementType(op, indices[0]),
             indexToBase[indices[0]], i32_val(prevSMOffset));
 
-    offsets.push_back(
-        (getElementType(op, indices[0]).getIntOrFloatBitWidth() * elems) / 8);
+    offsets.push_back(slotBytes(indices[0]) * elems);
     for (unsigned i = 1; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
       indexToBase[indices[i]] = gep(
           ptr_ty(rewriter.getContext(), 2), getElementType(op, indices[i - 1]),
           indexToBase[indices[i - 1]], i32_val(elems));
-      offsets.push_back(
-          (getElementType(op, indices[i - 1]).getIntOrFloatBitWidth() * elems) /
-          8);
+      offsets.push_back(slotBytes(indices[i]) * elems);
     }
 
     // smemBases[k] is the base pointer for the k-th operand
@@ -126,17 +129,16 @@ struct XPUReduceOpConversion
     SmallVector<Value> loopResCacheSmemBases(op.getNumOperands() -
                                              1); // skip loopIndex
     std::map<unsigned, Value> indexToBaseForLoopCache;
+    // The last field in storage order may not be the last operand.
     indexToBaseForLoopCache[indices[0]] = gep(
         ptr_ty(rewriter.getContext(), 2), getElementType(op, indices.back()),
-        smemBases.back(), i32_val(elems));
-    offsets.push_back(
-        (getElementType(op, indices[0]).getIntOrFloatBitWidth() * 1) / 8);
+        indexToBase[indices.back()], i32_val(elems));
+    offsets.push_back(slotBytes(indices[0]));
     for (unsigned i = 1; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
       indexToBaseForLoopCache[indices[i]] = gep(
           ptr_ty(rewriter.getContext(), 2), getElementType(op, indices[i - 1]),
           indexToBaseForLoopCache[indices[i - 1]], i32_val(1));
-      offsets.push_back(
-          (getElementType(op, indices[0]).getIntOrFloatBitWidth() * 1) / 8);
+      offsets.push_back(slotBytes(indices[i]));
     }
 
     for (unsigned i = 0; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
@@ -229,6 +231,8 @@ private:
         val = int_val(64, value);
       } else if (elemTy.isF16()) {
         val = f16_val(value);
+      } else if (elemTy.isBF16()) {
+        val = LLVM::createConstantBF16(loc, rewriter, value);
       } else if (elemTy.isF32()) {
         val = f32_val(value);
       } else if (elemTy.isF64()) {
@@ -254,6 +258,9 @@ private:
         val = int_val(64, INT64_MAX);
       } else if (elemTy.isF16()) {
         val = f16_val(65504);
+      } else if (elemTy.isBF16()) {
+        val = LLVM::createConstantBF16(
+            loc, rewriter, std::numeric_limits<float>::infinity());
       } else if (elemTy.isF32()) {
         val = f32_val(FLT_MAX);
       } else if (elemTy.isF64()) {
@@ -279,6 +286,9 @@ private:
         val = int_val(64, -INT64_MAX);
       } else if (elemTy.isF16()) {
         val = f16_val(-65504);
+      } else if (elemTy.isBF16()) {
+        val = LLVM::createConstantBF16(
+            loc, rewriter, -std::numeric_limits<float>::infinity());
       } else if (elemTy.isF32()) {
         val = f32_val(-FLT_MAX);
       } else if (elemTy.isF64()) {

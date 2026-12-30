@@ -9,7 +9,7 @@ import logging
 import os
 import sys
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import functools
 from typing import Tuple, Optional
 import hashlib
@@ -90,6 +90,10 @@ def file_hash(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def _close_optimize():
+    return bool(int(os.environ.get("TRITONXPU_CLOSE_OPTIMIZE", 0)))
+
+
 # @dataclass   create __dataclass_fields__ specical attribute
 # frozen=True can't modift entry's attribute once it have been created
 # [raise FrozenInstanceError]
@@ -142,6 +146,12 @@ class XPUOptions:
     # the closure path (5639 passed / 3 pre-existing failed on both, findings
     # 1.72). Set TRITONXPU_PER_OP_DECISION=0 to fall back to the closure walk.
     per_op_decision: bool = bool(int(os.environ.get("TRITONXPU_PER_OP_DECISION", 1)))
+    # Process default. Pass enable_lm_reuse explicitly to switch within one
+    # process and keep the choice in both the JIT and on-disk cache keys.
+    enable_lm_reuse: bool = bool(int(os.environ.get("TRITONXPU_LM_REUSE", 1)))
+    # Snapshot the global pipeline choice before disk lookup, including when
+    # the JIT queues compilation for later execution.
+    close_optimize: bool = field(default_factory=_close_optimize)
     is_use_mask_zero: bool = int(os.environ.get("TRITONXPU_IS_USE_MASK_ZERO", 0))
     extern_libs: dict = None
     is_sdnn: bool = False
@@ -181,6 +191,9 @@ class XPUOptions:
     load_tile_size: int = 131072
 
     def __post_init__(self):
+        # A string such as "False" hashes like False but is truthy in Python.
+        if not isinstance(self.enable_lm_reuse, bool):
+            raise TypeError("enable_lm_reuse must be a bool")
         default_libdir = Path(__file__).parent / f"xpu{self.arch}"
         extern_libs = {} if self.extern_libs is None else dict(self.extern_libs)
         if not extern_libs.get("libdevice", None):
@@ -300,7 +313,7 @@ class XPUBackend(BaseBackend):
             os.environ.get("TRITONXPU_DTYPE_CONVERT", 1))
         TTXPU_O_ATOMIC_SIM = 0 if metadata["isCLOSE_TTXPU_O_ATOMIC_SIM"] else int(
             os.environ.get("TRITONXPU_ATOMIC_SIM", 1))
-        TTXPU_O_CLOSE_OPT = int(os.environ.get("TRITONXPU_CLOSE_OPTIMIZE", 0))
+        TTXPU_O_CLOSE_OPT = opt.close_optimize
         TTSDNN_F_MATMUL_FAST_MODE = int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0))
         TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
         TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
@@ -470,8 +483,8 @@ class XPUBackend(BaseBackend):
             xpu.passes.ttxpuir.add_tritonxpu_store_control_pass(pm) if not TTXPU_O_CLOSE_OPT else None
             if not TTXPU_F_OHTER_VALUE_SIM:
                 xpu.passes.ttxpuir.add_tritonxpu_other_sim_pass(pm, XPUBackend.buffer_len, core_num)
-            xpu.passes.ttxpuir.add_tritonxpu_memory_inplace_pass(pm, XPUBackend.buffer_len,
-                                                                 core_num) if not TTXPU_O_CLOSE_OPT else None
+            if opt.enable_lm_reuse and not TTXPU_O_CLOSE_OPT:
+                xpu.passes.ttxpuir.add_tritonxpu_memory_inplace_pass(pm, XPUBackend.buffer_len, core_num)
             if not metadata["isCloseClusterLoopGrid"]:
                 xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
                 xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
@@ -666,6 +679,8 @@ class XPUBackend(BaseBackend):
         llvm_mod.set_target_triple(f"xpu{opt.arch}-baidu-none-gnu")
         llvm.attach_datalayout(llvm_mod, f"xpu{opt.arch}-baidu-none-gnu", f"xpu{opt.arch}", "")
         llvm.optimize_module(llvm_mod, llvm.OPTIMIZE_O3, f"xpu{opt.arch}")
+        if opt.arch == 3 and not metadata["is_sdnn"] and not metadata.get("is_tle", False):
+            xpu.llvm.legalize_vector_select(llvm_mod)
         xpu.llvm.amend_func(llvm_mod, mod, context, opt.arch, metadata["is_sdnn"])
 
         del context
@@ -724,6 +739,14 @@ class XPUBackend(BaseBackend):
         """Returns a unique identifier for this backend"""
         # TODO:
         return "1"
+
+    @staticmethod
+    def set_pipeline_options(options):
+        # JIT keys use the insertion order of the option dictionary.
+        enabled = options.pop("enable_lm_reuse", XPUOptions.enable_lm_reuse)
+        options.pop("close_optimize", None)
+        options["close_optimize"] = _close_optimize()
+        options["enable_lm_reuse"] = enabled
 
     def parse_options(self, options: dict) -> object:
         args = {"arch": self.target.arch}

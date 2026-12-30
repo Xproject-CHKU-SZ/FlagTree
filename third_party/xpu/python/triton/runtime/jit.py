@@ -731,6 +731,11 @@ class JITFunction(JITCallable, KernelInterface[T]):
         # specialization is list[tuple[str, Any]], where first element of tuple is
         # the type and the second parameter is the 'specialization' value.
         bound_args, specialization, options = binder(*args, **kwargs)
+        if backend.binary_ext == 'xpubin':
+            # Bind kernel arguments first. Cache the effective pipeline options
+            # even when the caller used the process default.
+            backend.set_pipeline_options(options)
+            kwargs.update(options)
 
         key = compute_cache_key(kernel_key_cache, specialization, options)
         kernel = kernel_cache.get(key, None)
@@ -852,6 +857,9 @@ class JITFunction(JITCallable, KernelInterface[T]):
         if self._call_hook(knobs.runtime.jit_cache_hook, key, signature, device, constexprs, options, [attrs], warmup):
             return None
         src = self.ASTSource(self, signature, constexprs, attrs)
+        compile_args = dict(target=target, options=options.__dict__)
+        if backend.binary_ext == 'xpubin':
+            compile_args["_xpu_close_optimize"] = options.close_optimize
 
         async_mode = _async_compile.active_mode.get()
         if async_mode is not None:
@@ -860,7 +868,7 @@ class JITFunction(JITCallable, KernelInterface[T]):
             cache_key = get_cache_key(src, backend, options, env_vars)
 
             def async_compile():
-                return self.compile(src, target=target, options=options.__dict__, _env_vars=env_vars)
+                return self.compile(src, _env_vars=env_vars, **compile_args)
 
             def finalize_compile(kernel):
                 kernel_cache[key] = kernel
@@ -869,7 +877,7 @@ class JITFunction(JITCallable, KernelInterface[T]):
 
             kernel = async_mode.submit(cache_key, async_compile, finalize_compile)
         else:
-            kernel = self.compile(src, target=target, options=options.__dict__)
+            kernel = self.compile(src, **compile_args)
             kernel_cache[key] = kernel
             self._call_hook(knobs.runtime.jit_post_compile_hook, key, signature, device, constexprs, options, [attrs],
                             warmup)

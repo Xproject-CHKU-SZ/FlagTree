@@ -502,12 +502,6 @@ struct TritonXPULegalizePass
     assert(allTensorTypes.size() == sortedOpTrees.size() &&
            "iteration count != the number of opTrees");
 
-    // 0. Get reduceId/reduceNum for shared memory init
-    unsigned reduceId = 0;
-    unsigned reduceNum = 0;
-    unsigned scanId = 0;
-    unsigned scanNum = 0;
-
     for (auto sortedOpTree : sortedOpTrees) {
       size_t ngroup = 1;
       size_t groupsize = 64;
@@ -523,14 +517,6 @@ struct TritonXPULegalizePass
       reduceNGroups.emplace_back(ngroup);
       reduceGroupSizes.emplace_back(groupsize);
       reduceRowsPerCores.emplace_back(rowspercore);
-      for (auto op : sortedOpTree) {
-        if (auto reduceOp = dyn_cast<triton::ReduceOp>(op)) {
-          reduceNum++;
-        }
-        if (auto scanOp = dyn_cast<triton::ScanOp>(op)) {
-          scanNum++;
-        }
-      }
     }
 
     for (int i = 0; i < allTensorTypes.size(); ++i) {
@@ -1297,22 +1283,6 @@ struct TritonXPULegalizePass
         }
       }
     }
-
-    // Set ReduceOpHelper
-    m.walk([&](triton::xpu::ReduceOp redOp) {
-      ReduceOpHelper helper(redOp);
-      helper.setReduceId(reduceId);
-      helper.setReduceNum(reduceNum);
-      reduceId++;
-    });
-
-    // Set ScanLoweringHelper
-    m.walk([&](triton::xpu::ScanOp scanOp) {
-      ScanLoweringHelper helper(scanOp);
-      helper.setScanId(scanId);
-      helper.setScanNum(scanNum);
-      scanId++;
-    });
 
     // MakeRange Replace Protection
     SetVector<Operation *> outMakeRanges;

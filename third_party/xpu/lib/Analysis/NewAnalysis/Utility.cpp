@@ -1,17 +1,48 @@
 #include "triton/Analysis/NewAnalysis/Utility.h"
+#include "mlir/IR/Iterators.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/IR/RegionGraphTraits.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
+#include "triton/Analysis/Allocation.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace mlir {
 
-std::map<Operation *, unsigned> ReduceOpHelper::reduceIdMap;
-unsigned ReduceOpHelper::reduceNum = 0;
-std::map<unsigned, std::unique_ptr<redSMOffsetInfo>>
+thread_local std::map<unsigned, std::unique_ptr<redSMOffsetInfo>>
     ReduceOpHelper::reduceSMOffsetMap;
 
-std::map<Operation *, unsigned> ScanLoweringHelper::scanIdMap;
-unsigned ScanLoweringHelper::scanNum = 0;
-std::map<unsigned, std::unique_ptr<redSMOffsetInfo>>
-    ScanLoweringHelper::scanSMOffsetMap;
+thread_local std::map<unsigned, std::unique_ptr<redSMOffsetInfo>>
+    XPUScanLoweringHelper::scanSMOffsetMap;
+
+// Only cross-core operations publish a shared-memory footprint. Derive each
+// kind's order from the current function: a clone, reparse or erased operation
+// must not leave a stale predecessor. Follow CFG successors in the same order
+// as dialect conversion, even when blocks are stored out of order.
+template <typename Helper, typename Op>
+static unsigned getScratchOrdinal(Op current) {
+  FunctionOpInterface func =
+      current->template getParentOfType<FunctionOpInterface>();
+  unsigned ordinal = 0;
+  auto visit = [&](Op other) {
+    if (other == current)
+      return WalkResult::interrupt();
+    if (!Helper(other).isCoreSynchronous())
+      ++ordinal;
+    return WalkResult::advance();
+  };
+  func.walk<WalkOrder::PreOrder, ForwardDominanceIterator<>>(visit);
+  return ordinal;
+}
+
+unsigned ReduceOpHelper::getReduceId() {
+  return getScratchOrdinal<ReduceOpHelper>(xpu_op);
+}
+
+unsigned XPUScanLoweringHelper::getScanId() {
+  return getScratchOrdinal<XPUScanLoweringHelper>(xpu_op);
+}
 
 bool ReduceOpHelper::isCoreSynchronous() {
   auto srcLayout = getSrcLayout();
@@ -48,9 +79,9 @@ unsigned ReduceOpHelper::getXPUScratchSizeInBytes() {
   return bytesPerElem * elems;
 }
 
-bool ScanLoweringHelper::isCoreSynchronous() { return false; }
+bool XPUScanLoweringHelper::isCoreSynchronous() { return false; }
 
-unsigned ScanLoweringHelper::getIntraGroupSizeWithUniqueData() {
+unsigned XPUScanLoweringHelper::getIntraGroupSizeWithUniqueData() {
   auto srcReduceDimSize = static_cast<unsigned>(srcShape[getXPUAxis()]);
   unsigned elementPerThreads = triton::xpu::getUniqueContigPerCore(
       getSrcLayout(), getShape())[getXPUAxis()];
@@ -59,15 +90,162 @@ unsigned ScanLoweringHelper::getIntraGroupSizeWithUniqueData() {
                       getSrcLayout(), getShape())[getXPUAxis()]);
 }
 
-triton::xpu::ClusterLayoutAttr ScanLoweringHelper::getXPUEncoding() {
+triton::xpu::ClusterLayoutAttr XPUScanLoweringHelper::getXPUEncoding() {
   return cast<triton::xpu::ClusterLayoutAttr>(srcEncoding);
 }
 
-unsigned ScanLoweringHelper::getAxisNumElementsPerThreadXPU() {
+unsigned XPUScanLoweringHelper::getAxisNumElementsPerThreadXPU() {
   return getXPUEncoding().getSizePerCore()[getAxis()];
 }
 
-unsigned ScanLoweringHelper::getScratchSizeInElemsXPU() { return 64; }
+unsigned XPUScanLoweringHelper::getScratchSizeInElemsXPU() { return 64; }
+
+FailureOr<triton::xpu::ScratchPlan> triton::xpu::planScratch(ModuleOp module) {
+  ScratchPlan plan;
+  auto checkTypes = [](auto op) -> LogicalResult {
+    for (auto [i, type] : llvm::enumerate(op.getElementTypes())) {
+      Type scalar = getElementTypeOrSelf(type);
+      if (!scalar.isIntOrFloat())
+        return op.emitOpError("cannot allocate shared scratch for operand ")
+               << i << " with element type " << scalar
+               << "; expected an integer or floating-point scalar";
+    }
+    return success();
+  };
+  auto result = module.walk([&](FunctionOpInterface func) -> WalkResult {
+    if (func.getFunctionBody().empty())
+      return WalkResult::advance();
+    // The standalone pass can see a CFG inside an unflattened region.
+    // A carry is live across a backedge in any enclosing region.
+    DenseSet<Block *> cyclic;
+    func.walk([&](Block *block) {
+      if (!block->isEntryBlock())
+        return;
+      for (auto it = llvm::scc_begin(block); !it.isAtEnd(); ++it)
+        if (it.hasCycle())
+          cyclic.insert(it->begin(), it->end());
+    });
+    auto inLoop = [&](Operation *op) {
+      for (; op != func.getOperation(); op = op->getParentOp())
+        if (cyclic.contains(op->getBlock()) || isa<LoopLikeOpInterface>(op))
+          return true;
+      return false;
+    };
+
+    struct Footprint {
+      unsigned bytes = 0;
+      bool exact = true;
+    } prevReduce, prevScan;
+    auto reserve = [&](auto op, unsigned slots, bool carry,
+                       Footprint &previous) {
+      // Both consumers use the preceding local byte count as a *typed GEP
+      // index*. Cover the actual displacement without changing their ABI.
+      // The widest scalar bounds all slots for mixed-width tuples.
+      auto types = op.getElementTypes();
+      unsigned width = 0;
+      for (Type type : types) {
+        unsigned bits = getElementTypeOrSelf(type).getIntOrFloatBitWidth();
+        width = std::max(width, ceil<unsigned>(bits, 8));
+      }
+      unsigned local = slots * width * types.size();
+      unsigned prefix = previous.bytes * width;
+      plan.sizes[op.getOperation()] = prefix + local;
+      bool exact = types.size() == 1 &&
+                   getElementTypeOrSelf(types.front()).getIntOrFloatBitWidth() ==
+                       8 * width;
+      if (carry && !matchPattern(op.getLoopIndex(), m_Zero()) &&
+          inLoop(op.getOperation())) {
+        // A conservative tuple bound is not an exact GEP displacement.
+        plan.loopStarts[op.getOperation()] =
+            previous.exact && exact ? prefix : 0;
+      }
+      previous = {local, exact};
+    };
+    return func.walk<WalkOrder::PreOrder, ForwardDominanceIterator<>>(
+        [&](Operation *op) -> WalkResult {
+          if (auto reduce = dyn_cast<triton::xpu::ReduceOp>(op)) {
+            if (failed(checkTypes(reduce)))
+              return WalkResult::interrupt();
+            ReduceOpHelper helper(reduce);
+            // The standalone allocation pass also accepts unencoded inputs.
+            // Only a cluster encoding provides the XPU core-count query.
+            if (!isa_and_nonnull<triton::xpu::ClusterLayoutAttr>(
+                    helper.getSrcLayout()) ||
+                helper.isCoreSynchronous()) {
+              // Keep the pre-layout reservation. Neither case publishes a
+              // cluster scratch offset to the next cross-core reduction.
+              plan.sizes[op] = helper.getXPUScratchSizeInBytes();
+              return WalkResult::advance();
+            }
+            // Partial results and one slot for a cached loop result.
+            auto result = dyn_cast<RankedTensorType>(op->getResult(0).getType());
+            bool carry = reduce.getAxis() != 1 &&
+                         (!result || result.getRank() == 1);
+            reserve(reduce, product<unsigned>(helper.getXPUScratchConfig()) + 1,
+                    carry, prevReduce);
+          } else if (auto scan = dyn_cast<triton::xpu::ScanOp>(op)) {
+            XPUScanLoweringHelper helper(scan);
+            if (!isa_and_nonnull<triton::xpu::ClusterLayoutAttr>(
+                    helper.getSrcLayout())) {
+              plan.sizes[op] = 128 * 4;
+              return WalkResult::advance();
+            }
+            if (failed(checkTypes(scan)))
+              return WalkResult::interrupt();
+            // Input, prefix cache, and the carry for a tiled one-dimensional
+            // scan. Independent row scans do not have a carry.
+            bool carry = scan.getLoopIndex() && scan.getAxis() != 1 &&
+                         helper.getShape().size() == 1;
+            reserve(scan, 2 * helper.getScratchSizeInElemsXPU() + carry,
+                    carry, prevScan);
+          }
+          return WalkResult::advance();
+        });
+  });
+  if (result.wasInterrupted())
+    return failure();
+  return plan;
+}
+
+void triton::xpu::ScratchPlan::placeLoopScratch(
+    ModuleAllocation &allocation) const {
+  if (loopStarts.empty())
+    return;
+  // Generic scratch is live for one operation. Keep loop-carried values
+  // outside that reusable area for the entire function. Place callees first
+  // so their callers also reserve the enlarged frame.
+  DenseMap<FunctionOpInterface, size_t> ends;
+  DenseSet<Operation *> placed;
+  Builder builder(allocation.getModuleOp().getContext());
+  auto place = [&](Operation *op, size_t bytes, size_t prefix) {
+    if (!placed.insert(op).second)
+      return;
+    auto func = op->getParentOfType<FunctionOpInterface>();
+    auto &end = ends.try_emplace(func, allocation.getSharedMemorySize(func))
+                    .first->second;
+    // Only the bytes after the typed GEP are touched. Match the generic
+    // scratch alignment without adding the same prefix twice.
+    size_t base = llvm::alignTo(end > prefix ? end - prefix : 0, 128);
+    op->setAttr("allocation.offset", builder.getI32IntegerAttr(base));
+    end = base + bytes;
+  };
+  allocation.walk<WalkOrder::PostOrder, WalkOrder::PostOrder>(
+      [&](CallOpInterface call, FunctionOpInterface callee) {
+        if (auto it = ends.find(callee); it != ends.end())
+          place(call.getOperation(), it->second, 0);
+      },
+      [&](FunctionOpInterface func) {
+        func.walk([&](Operation *op) {
+          if (auto it = loopStarts.find(op); it != loopStarts.end())
+            place(op, sizes.lookup(op), it->second);
+        });
+      });
+  size_t shared = allocation.getSharedMemorySize();
+  for (auto root : allocation.getRoots())
+    shared = std::max(shared, ends.lookup(root));
+  allocation.getModuleOp()->setAttr("ttg.shared",
+                                    builder.getI32IntegerAttr(shared));
+}
 
 std::map<Operation *, int64_t> SMHelper::smOffsetMap;
 

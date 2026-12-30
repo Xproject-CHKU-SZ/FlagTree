@@ -237,7 +237,7 @@ class CompileTimer:
         )
 
 
-def compile(src, target=None, options=None, _env_vars=None):
+def compile(src, target=None, options=None, _env_vars=None, _xpu_close_optimize=None):
     compilation_listener = knobs.compilation.listener
     if compilation_listener:
         timer = CompileTimer()
@@ -258,6 +258,12 @@ def compile(src, target=None, options=None, _env_vars=None):
     # below) can rebuild the options through the same entry point instead of
     # patching the frozen dataclass in place.
     raw_options = dict(options or dict(), **extra_options)
+    if target.backend == "xpu":
+        # A queued JIT job already carries the launch-time environment.
+        # Direct compile requests cannot override the global disable flag.
+        raw_options.pop("close_optimize", None)
+        if _xpu_close_optimize is not None:
+            raw_options["close_optimize"] = _xpu_close_optimize
     options = backend.parse_options(raw_options)
     # create cache manager
     env_vars = get_cache_invalidating_env_vars() if _env_vars is None else _env_vars

@@ -17,6 +17,9 @@
 #include "llvm/ADT/SmallVector.h" // llvm::SmallVector
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/Constants.h"    // llvm::ConstantInt
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicsXPU.h"
 #include "llvm/IR/LLVMContext.h"  // llvm::LLVMContext
 
 #include "passes.h"
@@ -371,6 +374,39 @@ static void amendLLVMFunc(llvm::Function *func, const XPUMetadata &metadata,
 using ret = py::return_value_policy;
 
 void init_triton_xpu_llvm(py::module &&m) {
+
+  // O3 can merge stores from two branches into a scalar select of whole
+  // vectors. XPU3 has no selection pattern for this form. Use the same
+  // masked OR as the FP32 VSelect lowering, broadcasting the condition
+  // to all 16 lanes, without moving either memory access.
+  m.def("legalize_vector_select", [](llvm::Module &mod) {
+    llvm::SmallVector<llvm::SelectInst *> selects;
+    auto *ty = llvm::FixedVectorType::get(
+        llvm::Type::getFloatTy(mod.getContext()), 16);
+    for (auto &fn : mod)
+      for (auto &bb : fn)
+        for (auto &inst : bb)
+          if (auto *sel = llvm::dyn_cast<llvm::SelectInst>(&inst))
+            if (sel->getType() == ty &&
+                sel->getCondition()->getType()->isIntegerTy(1))
+              selects.push_back(sel);
+    for (auto *sel : selects) {
+      llvm::IRBuilder<> b(sel);
+      auto *bits = b.CreateSelect(sel->getCondition(), b.getInt32(0xffff),
+                                  b.getInt32(0));
+      auto *mask =
+          b.CreateBitCast(bits, llvm::FixedVectorType::get(b.getInt1Ty(), 32));
+      // Poison in an unselected arm must not propagate through the call.
+      auto *lhs = b.CreateFreeze(sel->getTrueValue());
+      auto *rhs = b.CreateFreeze(sel->getFalseValue());
+      auto *value =
+          b.CreateIntrinsic(llvm::Intrinsic::xpu2_vvor_f_mh_rn, {},
+                            {mask, llvm::Constant::getNullValue(ty), lhs, rhs});
+      sel->replaceAllUsesWith(value);
+      sel->eraseFromParent();
+    }
+    return selects.size();
+  });
 
   m.def("get_kernel_name", [](llvm::Module &mod) {
     for (auto &F : mod) {

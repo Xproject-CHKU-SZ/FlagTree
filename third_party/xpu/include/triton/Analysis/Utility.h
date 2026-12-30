@@ -129,17 +129,13 @@ public:
 
   unsigned getXPUScratchSizeInBytes();
 
-  void setReduceId(unsigned _reduceId) { reduceIdMap[xpu_op] = _reduceId; }
-
-  unsigned getReduceId() { return reduceIdMap[xpu_op]; }
-
-  void setReduceNum(unsigned _reduceNum) { reduceNum = _reduceNum; }
-
-  unsigned getReduceNum() { return reduceNum; }
+  unsigned getReduceId();
 
   void setSMOffsets(unsigned _reduceId, SmallVector<int64_t> &_offsets) {
     // Store the local footprint. The lowering uses the previous reduction's
     // endOffset as the base, matching internal Triton's scratch reuse policy.
+    if (_reduceId == 0)
+      reduceSMOffsetMap.clear();
     reduceSMOffsetMap[_reduceId] =
         std::make_unique<redSMOffsetInfo>(0, _offsets);
   }
@@ -154,10 +150,7 @@ public:
 
   void dumpSMOffsets() {
     LLVM_DEBUG({
-      for (auto i = 0; i < reduceNum; ++i) {
-        auto info = getSMOffsets(i);
-        if (info == nullptr)
-          continue;
+      for (auto &[i, info] : reduceSMOffsetMap) {
         llvm::dbgs() << "\nreduceOp" << i << " [start, end] = ["
                      << info->startOffset << ", " << info->endOffset << "]\n";
         llvm::dbgs() << "detail offsets: [";
@@ -201,15 +194,16 @@ private:
 
   //===-------------------- For Triton XPU -----------------------===//
   triton::xpu::ReduceOp xpu_op;
-  static std::map<Operation *, unsigned> reduceIdMap;
-  static unsigned reduceNum;
-  static std::map<unsigned, std::unique_ptr<redSMOffsetInfo>> reduceSMOffsetMap;
+  static thread_local std::map<unsigned, std::unique_ptr<redSMOffsetInfo>>
+      reduceSMOffsetMap;
   //===-----------------------------------------------------------===//
 };
 
-class ScanLoweringHelper {
+// The common ScanLoweringHelper stores a different encoding and order.
+// Give XPU its own type so the linker cannot coalesce their inline members.
+class XPUScanLoweringHelper {
 public:
-  explicit ScanLoweringHelper(triton::ScanOp op) : scanOp(op) {
+  explicit XPUScanLoweringHelper(triton::ScanOp op) : scanOp(op) {
     auto firstTy = cast<RankedTensorType>(op.getOperands()[0].getType());
     srcShape = firstTy.getShape();
     srcEncoding = firstTy.getEncoding();
@@ -270,7 +264,7 @@ public:
   Region &getCombineOp();
 
   //===-------------------- For Triton XPU -----------------------===//
-  explicit ScanLoweringHelper(triton::xpu::ScanOp op) : xpu_op(op) {
+  explicit XPUScanLoweringHelper(triton::xpu::ScanOp op) : xpu_op(op) {
     auto firstTy = cast<RankedTensorType>(op.getOperands()[0].getType());
     srcShape = firstTy.getShape();
     srcEncoding = firstTy.getEncoding();
@@ -294,13 +288,7 @@ public:
   // lowering.
   unsigned getScratchSizeInElemsXPU();
 
-  void setScanId(unsigned _scanId) { scanIdMap[xpu_op] = _scanId; }
-
-  unsigned getScanId() { return scanIdMap[xpu_op]; }
-
-  void setScanNum(unsigned _scanNum) { scanNum = _scanNum; }
-
-  unsigned getScanNum() { return scanNum; }
+  unsigned getScanId();
 
   Location getXPULoc() { return xpu_op.getLoc(); }
 
@@ -313,11 +301,13 @@ public:
   void setSMOffsets(unsigned _scanId, SmallVector<int64_t> &_offsets) {
     // Store the local footprint. The lowering uses the previous scan's
     // endOffset as the base, matching internal Triton's scratch reuse policy.
+    if (_scanId == 0)
+      scanSMOffsetMap.clear();
     scanSMOffsetMap[_scanId] = std::make_unique<redSMOffsetInfo>(0, _offsets);
   }
 
-  redSMOffsetInfo *getSMOffsets(unsigned _reduceId) {
-    auto it = scanSMOffsetMap.find(_reduceId);
+  redSMOffsetInfo *getSMOffsets(unsigned _scanId) {
+    auto it = scanSMOffsetMap.find(_scanId);
     if (it != scanSMOffsetMap.end()) {
       return it->second.get();
     }
@@ -326,11 +316,8 @@ public:
 
   void dumpSMOffsets() {
     LLVM_DEBUG({
-      for (auto i = 0; i < scanNum; ++i) {
-        auto info = getSMOffsets(i);
-        if (info == nullptr)
-          continue;
-        llvm::dbgs() << "\nreduceOp" << i << " [start, end] = ["
+      for (auto &[i, info] : scanSMOffsetMap) {
+        llvm::dbgs() << "\nscanOp" << i << " [start, end] = ["
                      << info->startOffset << ", " << info->endOffset << "]\n";
         llvm::dbgs() << "detail offsets: [";
         for (auto offset : info->offsets) {
@@ -354,11 +341,25 @@ private:
 
   //===-------------------- For Triton XPU -----------------------===//
   triton::xpu::ScanOp xpu_op;
-  static std::map<Operation *, unsigned> scanIdMap;
-  static unsigned scanNum;
-  static std::map<unsigned, std::unique_ptr<redSMOffsetInfo>> scanSMOffsetMap;
+  static thread_local std::map<unsigned, std::unique_ptr<redSMOffsetInfo>>
+      scanSMOffsetMap;
   //===-----------------------------------------------------------===//
 };
+
+using ScanLoweringHelper = XPUScanLoweringHelper;
+
+class ModuleAllocation;
+namespace triton::xpu {
+// Owned by one allocation pass. No IR pointers survive a clone or reparse.
+struct ScratchPlan {
+  DenseMap<Operation *, unsigned> sizes;
+  // Lower bound on the displacement of the first accessed byte, for scratch
+  // whose last use is in a later iteration.
+  DenseMap<Operation *, unsigned> loopStarts;
+  void placeLoopScratch(ModuleAllocation &allocation) const;
+};
+FailureOr<ScratchPlan> planScratch(ModuleOp module);
+} // namespace triton::xpu
 
 // Decomposes a reshape into simpler pieces.
 //

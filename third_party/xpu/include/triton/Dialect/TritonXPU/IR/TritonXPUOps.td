@@ -40,8 +40,11 @@ def TTX_GM2LMOp : TTX_Op<"gm2lm", [AttrSizedOperandSegments,
   // tensor<vector<T>>. Internal widened shared TT_Type, but FlagTree keeps
   // main-tree TableGen definitions pristine. TTX_Type is the XPU-local
   // equivalent and already admits vectors/tensors of vectors.
+  // After allocation the destination can be read directly, even when the
+  // returned pointer is unused. Before allocation there is no local write.
   let arguments = (ins TT_PtrLike:$ptr, Optional<TT_IntLike>:$len,
-      Optional<TTX_Type>:$other, Optional<TT_PtrLike>:$bufPtr,
+      Optional<TTX_Type>:$other,
+      Arg<Optional<TT_PtrLike>, "Local destination", [MemWrite]>:$bufPtr,
       SI32Attr:$offsetState, SI32Attr:$fixedStride, SI64Attr:$rowLen,
       SI64Attr:$rowStride, SI32Attr:$lrie, SI32Attr:$tensorColSize,
       BoolAttr:$SVOpt, TT_SyncAttr:$syncMode, BoolAttr:$atomicSim,
@@ -73,7 +76,8 @@ def TTX_GM2LMMaskOp
   let arguments = (ins TT_PtrLike:$ptr, Optional<TT_BoolLike>:$mask,
       // Keep the masked form consistent with gm2lm above.
       Optional<TTX_Type>:$other, Optional<TT_IntLike>:$len,
-      Optional<TT_PtrLike>:$bufPtr, SI32Attr:$offsetState,
+      Arg<Optional<TT_PtrLike>, "Local destination", [MemWrite]>:$bufPtr,
+      SI32Attr:$offsetState,
       SI32Attr:$fixedStride, SI64Attr:$rowLen, SI64Attr:$rowStride,
       SI32Attr:$lrie, SI32Attr:$tensorColSize, BoolAttr:$SVOpt,
       TT_SyncAttr:$syncMode, BoolAttr:$atomicSim, BoolAttr:$cache,
