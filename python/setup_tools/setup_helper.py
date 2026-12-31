@@ -265,6 +265,8 @@ def finalize_backend_build_tree(build_lib):
 
 
 def enable_flagtree_third_party(name):
+    if name == "flagcx" and flagtree_backend == "xpu":
+        return configs.activated_module.flagcx_enabled()
     return os.environ.get(f"USE_{name.upper()}", 'ON') == 'ON'
 
 
@@ -963,13 +965,19 @@ if flagtree_backend not in ("", "nvidia") or not _generic_tle_explicitly_disable
     if relocate_flagcx:
         relocate_flagcx()
 
-    flagcx_wheel = PathFinder.find_spec("flagcx", sys.path)
-    download_flagtree_third_party("flagcx", condition=not flagcx_wheel
-                                  and (flagtree_backend or "nvidia") in FLAGCX_SUPPORT_BACKENDS, hook="handle_flagcx",
-                                  required=True)
+    if flagtree_backend == "xpu":
+        # The XPU registrar needs the SDK cache and its pinned FlagCX sources.
+        register_backend_cache()
+        download_flagtree_third_party("flagcx", condition=True, hook="handle_flagcx", required=True)
+    else:
+        flagcx_wheel = PathFinder.find_spec("flagcx", sys.path)
+        download_flagtree_third_party("flagcx", condition=not flagcx_wheel
+                                      and (flagtree_backend or "nvidia") in FLAGCX_SUPPORT_BACKENDS,
+                                      hook="handle_flagcx", required=True)
 
 download_flagtree_third_party("cuda-tile", condition=(flagtree_backend == "tileir"), required=True)
 
 handle_flagtree_backend()
 
-register_backend_cache()
+if flagtree_backend != "xpu":
+    register_backend_cache()

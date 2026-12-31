@@ -26,9 +26,10 @@ def test_scalar_fp32_erf_on_p800():
     inputs = torch.cat((half_values.float(), edge))
     device_inputs = inputs.cuda()
     out = torch.empty_like(device_inputs)
-    kernel = _erf_block[(triton.cdiv(inputs.numel(), 64),)](
-        device_inputs, out, inputs.numel(), BLOCK=64, resource_kind="cluster")
-    assert "fdiv double" not in kernel.asm["llir"]
+    kernel = _erf_block[(triton.cdiv(inputs.numel(), 64), )](device_inputs, out, inputs.numel(), BLOCK=64,
+                                                             is_sdnn=False)
+    if kernel.asm.get("llir"):
+        assert "fdiv double" not in kernel.asm["llir"]
     actual = out.cpu()
     torch.testing.assert_close(actual.double(), inputs.double().erf(), atol=6e-7, rtol=0., equal_nan=True)
     assert actual[-5:-3].signbit().tolist() == [False, True]

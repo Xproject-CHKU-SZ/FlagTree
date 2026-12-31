@@ -41,6 +41,17 @@ def TritonXPUTLELegalize : Pass<"tritonxpu-tle-legalize", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::triton::xpu::TritonXPUDialect"];
 }
 
+def TritonXPUAddDistributedParams
+    : Pass<"tritonxpu-add-distributed-params", "mlir::ModuleOp"> {
+  let summary = "Add FlagCX communicator and memory parameters to TLE kernels.";
+}
+
+def TritonXPUInsertDeviceInit
+    : Pass<"tritonxpu-insert-device-init", "mlir::ModuleOp"> {
+  let summary = "Bind FlagCX device state once at the XPU kernel entry.";
+  let dependentDialects = ["mlir::triton::xpu::TritonXPUDialect"];
+}
+
 def TritonXPULegalize : Pass<"tritonxpu-legalize", "mlir::ModuleOp"> {
   let summary = "Legalize for XPU.";
 
@@ -58,6 +69,12 @@ def TritonXPULegalize : Pass<"tritonxpu-legalize", "mlir::ModuleOp"> {
                         /*default*/ "1", "groups per cluster">,
                  Option<"isUseMaskZero", "is-use-mask-zero", "bool",
                         /*default*/ "0", "Whether Use Mask Zero Method">,
+                 Option<"allowRank3", "allow-rank3", "bool",
+                        /*default*/ "0",
+                        "Accept rank-3 tensors. Off by default: CoreTiling, "
+                        "Vectorize and TritonXPUToLLVM still assume rank <= 2, "
+                        "so enabling this only makes Legalize produce rank-3 IR "
+                        "for its own tests.">,
   ];
 }
 
@@ -246,21 +263,6 @@ def TritonXPULoopInvariantStaging
 
   let description = [{
     Hoists a loop-invariant, read-only `gm2lm` out of the grid `scf.for`.
-  }];
-
-  let dependentDialects = ["mlir::triton::xpu::TritonXPUDialect"];
-}
-
-def TritonXPUReconcileLayouts : Pass<"tritonxpu-reconcile-layouts", "mlir::ModuleOp"> {
-  let summary = "Reconcile cluster encodings for loop-carried values and elementwise ops.";
-
-  let description = [{
-    The plain (non-TLE) path has no CoreTiling equivalent, so a loop-carried
-    accumulator can keep the converter's default encoding while the reduction
-    result that updates it comes back with a slice encoding. The arith verifier
-    then rejects the pair ("requires the same encoding for all operands and
-    results"). This pass inserts triton_xpu.convert_layout where a value must
-    match an operand/result or an scf.for iter_arg.
   }];
 
   let dependentDialects = ["mlir::triton::xpu::TritonXPUDialect"];

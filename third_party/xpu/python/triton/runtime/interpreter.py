@@ -340,12 +340,8 @@ def _encode_float_values(values, output_dtype, rounding_mode):
     limits = _FLOAT_FORMATS[output_dtype.name]
     finite = np.where(np.isfinite(values), values, 0.0)
     multiple, ulp_exponent = _quantize_to_grid(np.abs(finite), output_dtype, rounding_mode)
-    magnitude_bits = _encode_grid_multiple(multiple, ulp_exponent, output_dtype)
-    # A finite magnitude outside the range rounds to max finite under RTZ.
-    # Keep infinities and NaNs for the format-specific special-value rules.
-    if rounding_mode == _ir.ROUNDING_MODE.RTZ:
-        magnitude_bits = np.minimum(magnitude_bits, limits["max_finite_bits"])
-    magnitude_bits = _encode_float_specials(magnitude_bits, values, output_dtype)
+    magnitude_bits = _encode_float_specials(_encode_grid_multiple(multiple, ulp_exponent, output_dtype), values,
+                                            output_dtype)
     has_sign = np.signbit(values) & (limits["signed_zero"] | (magnitude_bits != 0))
     has_sign = has_sign & (limits["signed_special"] | (magnitude_bits <= limits["max_finite_bits"]))
     bits = (has_sign.astype(np.int64) << (output_dtype.primitive_bitwidth - 1)) | magnitude_bits
@@ -416,14 +412,11 @@ def _convert_float(input, input_dtype, output_dtype, rounding_mode):
     values = _decode_float_bits(input, input_dtype)
     native = _NUMPY_FLOATS.get(output_dtype.name)
     if native is not None:
-        # NumPy narrows to nearest even. For truncation, move one representable
-        # step toward zero only when the rounded magnitude exceeded the input.
-        # This also handles finite overflow and keeps the sign of zero.
-        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        # numpy rounds to nearest even on narrowing, which is the same default.
+        # An out-of-range value becomes an infinity, which is the point, so the
+        # cast's overflow warning is not news.
+        with np.errstate(over="ignore"):
             narrowed = values.astype(native)
-            if rounding_mode == _ir.ROUNDING_MODE.RTZ:
-                overshoot = np.abs(narrowed.astype(np.float64)) > np.abs(values)
-                np.nextafter(narrowed, np.zeros_like(narrowed), out=narrowed, where=overshoot)
         bits = np.ascontiguousarray(narrowed).view(getattr(np, f"uint{output_dtype.primitive_bitwidth}"))
     else:
         bits = _encode_float_values(values, output_dtype, rounding_mode)
@@ -719,10 +712,6 @@ class InterpreterBuilder:
             data = _widen_float(src.data, src_element_type).astype(_get_np_dtype(dst_type))
             return TensorHandle(data, dst_type.scalar)
         if _is_bit_stored_float(dst_element_type):
-            if src_element_type == tl.float64:
-                # An intermediate fp32 may land exactly on a destination tie.
-                bits = _convert_float(src.data, src_element_type, dst_element_type, _ir.ROUNDING_MODE.RTNE)
-                return TensorHandle(bits.view(_get_np_dtype(dst_type)), dst_type.scalar)
             return TensorHandle(_narrow_float(src.data, dst_element_type), dst_type.scalar)
         return TensorHandle(src.data.astype(_get_np_dtype(dst_type)), dst_type.scalar)
 

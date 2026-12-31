@@ -1210,6 +1210,7 @@ __device__ inline float coshf(float input) {
 
 __device__ inline float tanhf(float input) {
   float magnitude = __builtin_fabsf(input);
+  // For tiny x, tanh(x) rounds to x, including signed zeros and subnormals.
   if (magnitude <= 0x1p-12f)
     return input;
   if (magnitude >= 16.0f)
@@ -1264,7 +1265,8 @@ __device__ inline float32x16_t vtanhf(float32x16_t input) {
   mfence_lm();
   float32x16_t _div = vload_lm_float32x16(div_lm);
   float32x16_t res = svadd_float32x16(1.0, _div);
-  // Avoid cancellation in 1 - 2/(1+exp(2*x)) near zero.
+  // The exponential quotient loses significant bits near zero. The first
+  // omitted Taylor term is smaller than 2.1e-10 at |x| = 1/16.
   float32x16_t square = input * input;
   float32x16_t small = input * (1.0f + square * (-1.0f / 3.0f + square * (2.0f / 15.0f)));
   float32x16_t magnitude = vabs_float32x16(input);
@@ -1543,6 +1545,29 @@ __device__ inline float eval_as_float(float x) {
 }
 
 __device__ inline float exp2f(float x) {
+#ifdef __arch_xpu3__
+  if (x >= 128.0f)
+    return __builtin_inff();
+  if (x >= -126.0f && x < 127.0f) {
+    // Reduce to |r| <= 0.5. The scale 2^k is exactly representable here.
+    int k = static_cast<int>(x);
+    float r = x - static_cast<float>(k);
+    int adjust = static_cast<int>(r > 0.5f) - static_cast<int>(r < -0.5f);
+    k += adjust;
+    r -= static_cast<float>(adjust);
+    float scale = __builtin_bit_cast(float, static_cast<uint32_t>(k + 127) << 23);
+    // Degree-eight Taylor expansion of 2^r, evaluated with FP32 FMAs.
+    float p = 1.32154868e-6f;
+    p = __builtin_fmaf(p, r, 1.52527338e-5f);
+    p = __builtin_fmaf(p, r, 1.54035304e-4f);
+    p = __builtin_fmaf(p, r, 1.33335581e-3f);
+    p = __builtin_fmaf(p, r, 9.61812911e-3f);
+    p = __builtin_fmaf(p, r, 5.55041087e-2f);
+    p = __builtin_fmaf(p, r, 2.40226507e-1f);
+    p = __builtin_fmaf(p, r, 6.93147181e-1f);
+    return scale * __builtin_fmaf(p, r, 1.0f);
+  }
+#endif
   int N = 32;
   uint32_t abstop;
   uint64_t ki, t;
@@ -2453,6 +2478,47 @@ __device__ float16 atomicMul(__global_ptr__ float16 *address, float16 val) {
   }
 }
 
+__device__ int atomicCAS(__global_ptr__ int *address, int compare, int val) {
+  int old;
+  if ((long)address >= GM_BASE_ADDR) {
+    xtransLock();
+    old = *address;
+    if (old == compare) {
+      *address = val;
+    }
+    xtransUnlock();
+  } else {
+    ticket_lock_mix();
+    old = *address;
+    if (old == compare) {
+      *address = val;
+    }
+    ticket_unlock_mix();
+  }
+  return old;
+}
+
+__device__ long long atomicCAS(__global_ptr__ long long *address,
+                               long long compare, long long val) {
+  long long old;
+  if ((long)address >= GM_BASE_ADDR) {
+    xtransLock();
+    old = *address;
+    if (old == compare) {
+      *address = val;
+    }
+    xtransUnlock();
+  } else {
+    ticket_lock_mix();
+    old = *address;
+    if (old == compare) {
+      *address = val;
+    }
+    ticket_unlock_mix();
+  }
+  return old;
+}
+
 __device__ uint8_t fp32_to_fp8_e4m3_fnuz_rne(float f) {
   // 通过 union 重解释浮点数，避免 memcpy
   union {
@@ -2664,3 +2730,34 @@ __device__ void printTensorI8(_shared_ptr_ int8_t *tensor, int32_t m, int32_t n,
 #endif
 
 } // namespace xpu
+
+// Device-side assert for Triton kernels.
+//
+// Why: TargetInfo::assertFail() lowers tl.device_assert to a call to
+// __assert_fail, and inductor emits one per indirect index. XTDK's own
+// xtdk_assert.h carries a header-only `inline weak` definition, so a kernel
+// compiled from C++ picks it up -- but a Triton kernel goes straight from LLVM
+// IR to xpu3-elfconv-triton and never includes a header, so the call reaches
+// the linker as `ld.lld: error: undefined symbol: __assert_fail`. Defining it
+// here puts it in libdevice-xpu3.bc, which every Triton kernel links against.
+//
+// How:
+//   - print file:line, the function and the failed expression, matching the
+//     wording xtdk_assert.h uses so logs read the same on both paths;
+//   - then __builtin_trap(), which lowers to llvm.trap + unreachable.
+//
+// WARNING: xtdk_assert.h stops the core with builtins that do not exist in the
+// clang that builds this file (xtdk-llvm19-printf; they are other-target
+// builtins), so the core is stopped with llvm.trap instead. How the runtime
+// surfaces a trapped core has NOT been measured -- expect a device fault
+// rather than xtdk's message, and check before relying on the exit path.
+//
+// NOTE: weak, like the XTDK header's definition, so a translation unit that
+// does include xtdk_assert.h still wins and there is no duplicate symbol.
+extern "C" __device__ __attribute__((weak)) void
+__assert_fail(const char *assertion, const char *file, unsigned int line,
+              const char *function) {
+  printf("%s:%u: %s: Device-side assertion `%s' failed.\n", file, line,
+         function, assertion);
+  __builtin_trap();
+}

@@ -1,5 +1,4 @@
 from __future__ import annotations  # remove after python 3.11
-import math
 import os
 import warnings
 
@@ -341,10 +340,7 @@ class TritonSemantic(Generic[TensorTy]):
         if not input_scalar_ty.is_floating() or not other_scalar_ty.is_floating():
             raise TypeError("both operands of fdiv must have floating scalar type")
         input, other = self.binary_op_type_checking_impl(input, other, False, False, False, True)
-        if ieee_rounding and input.type.scalar.is_fp32():
-            ret = self.builder.create_precise_divf(input.handle, other.handle)
-        else:
-            ret = self.builder.create_fdiv(input.handle, other.handle)
+        ret = self.builder.create_fdiv(input.handle, other.handle)
         return self.tensor(ret, input.type)
 
     def mod(self, input: TensorTy | numbers.Number, other: TensorTy | numbers.Number) -> TensorTy:
@@ -488,20 +484,12 @@ class TritonSemantic(Generic[TensorTy]):
         input_sca_ty = input.type.scalar
         if input_sca_ty.is_ptr():
             raise ValueError("wrong type argument to unary minus (" + input_sca_ty.__repr__() + ")")
-        if getattr(self.builder.options, "arch", None) == 3 and input_sca_ty.name in ("fp16", "bf16", "fp32"):
-            # Cluster subtraction from -0 preserves both signs of zero. The
-            # SDNN subtract unit normalizes zero, so use a signed multiply.
-            opts = self.builder.options
-            if opts.is_sdnn or getattr(opts, "resource_kind", None) == "sdnn":
-                work_ty = tl.float32 if input_sca_ty == tl.bfloat16 else input_sca_ty
-                negated = self.mul(self.cast(input, work_ty), self.scalar_constant(-1., work_ty), True)
-                result = self.cast(negated, input_sca_ty)
-            else:
-                result = self.sub(self.scalar_constant(-0., input_sca_ty), input, True)
-            # A visible negation is a bit operation. Keep the distinction
-            # from user-authored multiply and subtraction through TTIR.
-            result.handle.set_attr("flagtree.unary_minus", self.builder.get_unit_attr())
-            return result
+        # Only the KL3 SDNN FP32 activation path needs a signed multiply.
+        # Keep the sign of a shared -x even when exp(-x) is folded into SiLU.
+        opts = self.builder.options
+        if (getattr(opts, "arch", None) == 3 and input_sca_ty == tl.float32
+                and (getattr(opts, "is_sdnn", False) or getattr(opts, "resource_kind", None) == "sdnn")):
+            return self.mul(input, self.scalar_constant(-1., input_sca_ty), True)
         _0 = self.tensor(self.builder.get_null_value(input_sca_ty.to_ir(self.builder)), input_sca_ty)
         return self.sub(_0, input, True)
 
@@ -628,11 +616,7 @@ class TritonSemantic(Generic[TensorTy]):
         # scalar
         if dtype is None:
             raise ValueError("dtype must be specified when value is not a tensor")
-        # The generic null builder emits +0. Preserve the sign of an explicit
-        # floating-point -0 where a typed constant builder exists.
-        negative_zero = (isinstance(value, float) and value == 0 and math.copysign(1., value) < 0
-                         and dtype.name in ("fp16", "bf16", "fp32", "fp64"))
-        if value == 0 and not negative_zero:
+        if value == 0:
             value = self.builder.get_null_value(dtype.to_ir(self.builder))
         else:
             get_value_fn = getattr(self.builder, f"get_{dtype.name}")
@@ -1091,9 +1075,6 @@ class TritonSemantic(Generic[TensorTy]):
         # Treat `pointer_type<tl.int1>` as `pointer_type<tl.int8>`
         is_bool = elt_ty == tl.int1
         if is_bool:
-            # Defaults follow the logical pointee type, not its byte storage.
-            if other is not None:
-                other = self.cast(other, tl.int1)
             elt_ty = tl.int8
             ptr_ty = tl.pointer_type(elt_ty, ptr_ty.address_space)
             ptr = self.cast(ptr, ptr_ty)
@@ -1342,10 +1323,8 @@ class TritonSemantic(Generic[TensorTy]):
         ptr_ty = ptr.type.scalar
         elt_ty = ptr_ty.element_ty
 
-        # Convert to logical bool before choosing its byte storage type.
-        # Direct i8 conversion can turn nonzero multiples of 256 into false.
+        # Treat `pointer_type<tl.int1>` as `pointer_type<tl.int8>`
         if elt_ty == tl.int1:
-            val = self.cast(val, tl.int1)
             elt_ty = tl.int8
             ptr_ty = tl.pointer_type(elt_ty, ptr_ty.address_space)
             ptr = self.cast(ptr, ptr_ty)

@@ -4,6 +4,7 @@ from triton._C.libtriton import ir, passes, xpu, llvm
 from triton.runtime.cache import get_cache_manager
 import subprocess
 import tempfile
+import threading
 import re
 import warnings
 import logging
@@ -16,22 +17,28 @@ from typing import Tuple, Optional
 import hashlib
 from pathlib import Path
 
-# The ELF converter derives temporary basenames from the entry symbol and
-# llvm-objcopy appends its own suffix. Bound the symbol before either that step
-# or the backend's assembly cache write, retaining the full name in metadata.
-_KERNEL_NAME_MAX_BYTES = 128
+# The prebuilt SDNN conversion uses process-wide offsets for L1D, L1W and
+# unified SRAM. PassManager.run releases the GIL. Keep one allocator lifetime
+# inside the lock, leaving the cluster path and LLVM code generation parallel.
+_sdnn_conversion_lock = threading.Lock()
 
 
-def _compact_kernel_name(name):
-    encoded = name.encode("utf-8")
-    if len(encoded) <= _KERNEL_NAME_MAX_BYTES:
-        return name
-    digest = hashlib.sha256(encoded).hexdigest()
-    prefix = re.sub(r"[^a-zA-Z0-9_]", "_", name)[:_KERNEL_NAME_MAX_BYTES - len(digest) - 1]
-    return f"{prefix}_{digest}"
+def _reset_sdnn_lock():
+    global _sdnn_conversion_lock
+    _sdnn_conversion_lock = threading.Lock()
 
-from .launch_config import DEFAULT_LAUNCH, resolve_launch_config
-from . import dma_pipeline
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_sdnn_lock)
+
+
+def _run_llvm_conversion(pm, mod, is_sdnn):
+    if is_sdnn:
+        with _sdnn_conversion_lock:
+            pm.run(mod, 'make_llir')
+    else:
+        pm.run(mod, 'make_llir')
+
 
 # The desensitized LLVM 19 package ships no `opt`; the read-in step is
 # `opt`-only, so disable it when the staged toolchain lacks it.  An explicit
@@ -154,25 +161,6 @@ def _xtdk_lld_version(tool_dir: str) -> str:
 # [raise FrozenInstanceError]
 @dataclass(frozen=True)
 class XPUOptions:
-    xpu_dma_pipeline: int = 2
-    # Conservative storage spans, in signature order, for runtime alias guards.
-    # Empty unless a caller can prove static, nonnegative tensor layouts.
-    xpu_sdnn_tensor_bytes: tuple = ()
-    kl3_softmax_shift: bool = False
-    # Dense, out-of-place add-softmax. The second GM pointer is read-only
-    # throughout the launch and does not alias an output.
-    kl3_row_softmax: bool = False
-    # Independent schedules: reuse preserves the arithmetic; tree changes the
-    # reduction order and therefore requires the caller's numerical admission.
-    xpu_reduction_reuse: bool = False
-    xpu_reduction_half_cache: bool = False
-    xpu_reduction_tree: bool = False
-    # Requires read-only column arguments and no alias with any write operand.
-    xpu_row_shared: bool = False
-    # Only for the ordered two-pass row template: readonly inputs, freshly
-    # allocated disjoint output, and one complete row per physical core.
-    xpu_ordered_row_reuse: bool = False
-    resource_kind: str = "auto"
     arch: int = 3
     assert arch in [2, 3, 4, 5], "Invalid XPU ARCH"
     grid: tuple = (1, 1, 1)  # grid launch params
@@ -182,14 +170,6 @@ class XPUOptions:
 
     cluster_num: int = 12 if arch == 3 else 8
     core_num: int = 64
-    # Physical launch topology, distinct from the compile-time tiling knobs
-    # above (cluster_num/core_num feed the XPU passes and must not be reused
-    # here).  -1 keeps the historical per-arch/per-mode default:
-    #   cluster (num_clusters, num_cores); SDNN (num_sdnns, num_cores).
-    # An explicit value is passed as the launch-time ncluster/ncores pair and
-    # is validated/resolved by launch_config.resolve_launch_config().
-    launch_clusters: int = DEFAULT_LAUNCH
-    launch_cores: int = DEFAULT_LAUNCH
     buffer_size_limit: int = int(os.environ.get("TRITONXPU_BUFFER_SIZE", 512))
     groups_per_cluster: int = int(os.environ.get("TRITONXPU_GROUPS_PER_CLUSTER", 1))
     unroll_num: int = int(os.environ.get("TRITONXPU_UNROLL_NUM", 2))
@@ -272,27 +252,22 @@ class XPUOptions:
     use_int4_w4a8: bool = False
     load_tile_size: int = 131072
 
+    # Materialize a `tt.equal_to_1` argument as a constant of its own integer
+    # type (CodeGenerator._materialize_equal_to_one_args). Always on, not a
+    # tuning knob: the layout inference behind mma operand staging only
+    # recognises a unit stride when it is a literal
+    # (ResolveLayoutConflict::detectGMOrderFromMemref uses hasConstOne), so a
+    # `stride: tl.int32` argument carrying the value 1 makes a column-major
+    # tile look row-major and the DMA copies it wrongly. The
+    # specialised-but-annotated form (`: tl.int32` receiving 1) is common in
+    # hand-written kernels (wph_dense fused_moe_router / sparse_moe_permute)
+    # and silently miscompiles without the fold.
+    # Kept as an option (another backend declares the same field) rather than a bare env
+    # read so that it stays in the compile cache key: folded and unfolded
+    # binaries must never alias.
+    fold_equal_to_one: bool = True
+
     def __post_init__(self):
-        from .resource_context import validate_resource
-        validate_resource(self.resource_kind)
-        if self.resource_kind == "cluster" and self.is_sdnn:
-            raise ValueError("Cluster resource conflicts with is_sdnn=True")
-        # Fail before cache lookup/compilation.  Keep the -1 sentinel in the
-        # options object: a later parse may discover is_sdnn=True from the AST
-        # and must then validate against the SDNN cap, not a frozen cluster
-        # default.  Launcher generation resolves and embeds the effective pair.
-        resolve_launch_config(self.arch, self.is_sdnn or self.resource_kind == "sdnn", self.launch_clusters,
-                              self.launch_cores)
-        # The cluster lowering still tiles work for core_num cores (64 by
-        # default); changing only the physical ncores can therefore create a
-        # compile-time/runtime participant mismatch.  Do not silently imply
-        # that a downscaled launch is equivalent: record it loudly, and let
-        # the benchmark pair core_num with launch_cores for cluster kernels.
-        if (not self.is_sdnn and self.launch_cores != DEFAULT_LAUNCH and self.launch_cores != self.core_num):
-            warnings.warn(
-                f"launch_cores={self.launch_cores} differs from compile-time "
-                f"core_num={self.core_num}; generate/benchmark a paired core_num "
-                f"and verify device correctness", UserWarning, stacklevel=2)
         default_libdir = Path(__file__).parent / f"xpu{self.arch}"
         extern_libs = {} if self.extern_libs is None else dict(self.extern_libs)
         if not extern_libs.get("libdevice", None):
@@ -313,6 +288,12 @@ class XPUOptions:
                 warnings.warn(f'libdevice not found: {extern_libs["libdevice-sdnn"]}', UserWarning)
                 del extern_libs["libdevice-sdnn"]
 
+        try:
+            from .distributed import Distributed
+            extern_libs.update(Distributed().get_extern_libs())
+        except Exception:
+            pass
+
         object.__setattr__(self, "extern_libs", tuple(extern_libs.items()))
 
         invalid_params = []
@@ -332,21 +313,6 @@ class XPUOptions:
         return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def _record_effective_launch(metadata, opt):
-    """Store the validated launch pair after ``is_sdnn`` is final.
-
-    The options keep -1 until here so a TTIR pass can reclassify a kernel as
-    SDNN without carrying a cluster-sized default into the SDNN validation
-    cap.  The compiled metadata (and JSON cache record) then shows the actual
-    ncluster/ncores pair used by the generated launcher.
-    """
-    if "is_sdnn" not in metadata:
-        return
-    clusters, cores = resolve_launch_config(opt.arch, bool(metadata["is_sdnn"]), opt.launch_clusters, opt.launch_cores)
-    metadata["launch_clusters"] = clusters
-    metadata["launch_cores"] = cores
-
-
 class XPUBackend(BaseBackend):
 
     def __init__(self, target: GPUTarget) -> None:
@@ -354,8 +320,8 @@ class XPUBackend(BaseBackend):
         # Resolve that facade only when compiling with the active P800 driver.
         if target == GPUTarget("cuda", 86, 32):
             from triton.runtime import driver
-            from .driver import XPUDriver
-            if isinstance(driver.active, XPUDriver):
+            from .driver import XPUDriver, _torch
+            if _torch is not None and _torch.cuda.is_available() and isinstance(driver.active, XPUDriver):
                 actual = driver.active.get_current_target()
                 if actual.arch == 3 and actual.warp_size == 1:
                     target = actual
@@ -407,17 +373,11 @@ class XPUBackend(BaseBackend):
 
     @staticmethod
     def make_ttxir(mod, metadata, opt):
-        # Contraction can happen before LLVM: carry the option into the XPU
-        # vectorizer as well as the final target-machine configuration.
-        mod.set_attr("triton_xpu.enable_fp_fusion", ir.builder(mod.context).get_bool_attr(opt.enable_fp_fusion))
         metadata["xpu_arch"] = opt.arch
         metadata["is_tle"] = XPUBackend.is_tle_kernel(mod)
-        from .resource_context import effective_sdnn
-        metadata["is_sdnn"] = effective_sdnn(opt.resource_kind, opt.is_sdnn, xpu.is_sdnn_kernel(mod),
-                                             metadata["is_tle"])
-        metadata["resource_kind"] = opt.resource_kind
-        metadata["effective_resource_kind"] = "sdnn" if metadata["is_sdnn"] else "cluster"
-        _record_effective_launch(metadata, opt)
+        from triton.runtime._distributed import DistributedRtContext
+        metadata["flagcx_implicit_args"] = bool(DistributedRtContext().is_lite_mode and metadata["is_tle"])
+        metadata["is_sdnn"] = opt.is_sdnn or xpu.is_sdnn_kernel(mod)
         # tensor_args drives the launch-time scaled-buffer quantization (findmax +
         # cast_te) in device/xpu3/launch.cpp, which replaces the input pointer with
         # a fresh quantized buffer and APPENDS a scale param. That is only correct
@@ -434,12 +394,6 @@ class XPUBackend(BaseBackend):
                                                                    and _needs_scale_args) else []
         metadata["shared"] = (-1)  # TODO: invalid value, just to keep CompiledKernel _init_handles() success
 
-        if opt.arch == 3 and opt.xpu_reduction_reuse:
-            mod.set_attr("flagtree.reduction_reuse", ir.builder(mod.context).get_unit_attr())
-        if opt.arch == 3 and opt.xpu_reduction_reuse and opt.xpu_reduction_half_cache:
-            mod.set_attr("flagtree.reduction_half_cache", ir.builder(mod.context).get_unit_attr())
-        if opt.arch == 3 and opt.xpu_row_shared:
-            mod.set_attr("flagtree.row_shared", ir.builder(mod.context).get_unit_attr())
         max_buffer_size = metadata["buffer_size_limit"]
         tle_smem_vec = not metadata["isCloseTLESmemVec"]
         tle_vec = not metadata["isCloseTLEVec"]
@@ -466,29 +420,23 @@ class XPUBackend(BaseBackend):
         # A retune must not reuse the previous attempt's plan. The ordinary
         # grid remains the fallback for aliases, small grids and masked tails.
         metadata["dense_block"] = 0
-        if (opt.dense_activation and opt.xpu_dma_pipeline == 2 and opt.arch == 3 and not TTXPU_O_CLOSE_OPT
-                and not metadata["is_sdnn"] and not opt.xpu_ordered_row_reuse and not opt.kl3_row_softmax
+        if (opt.dense_activation and opt.arch == 3 and not TTXPU_O_CLOSE_OPT and not metadata["is_sdnn"]
                 and not metadata["is_tle"] and not opt.isCloseCoreTiling and not opt.isCloseClusterLoopGrid
                 and not opt.isCloseVectorization and not opt.isCloseMemoryAsync and not opt.isClusterOneCoreActOnly
                 and core_num == 64 and groups_per_cluster == 1 and max_buffer_size == 512 and not elem_bytes
-                and not opt.enable_fp_fusion and not opt.instrumentation_mode
-                and dict(opt.extern_libs).get("libdevice") == str(Path(__file__).parent / "xpu3/lib/libdevice-xpu3.bc")):
+                and not opt.enable_fp_fusion and not opt.instrumentation_mode and dict(
+                    opt.extern_libs).get("libdevice") == str(Path(__file__).parent / "xpu3/lib/libdevice-xpu3.bc")):
             block, reversed_io, silu = xpu.llvm.plan_dense_activation(mod)
             if block:
                 metadata.update(dense_block=block, dense_reversed=reversed_io, dense_silu=silu)
 
+        TTXPU_D_OFFSET_STATE = int(os.environ.get("TRITONXPU_DUMP_OFFSET_STATE", 0))
         TTSDNN_F_MATMUL_FAST_MODE = int(os.environ.get("XMLIR_MATMUL_FAST_MODE", 0))
         TTSDNN_F_DMA_MODE = int(os.environ.get("XMLIR_DMA_FAST_MODE", 0))
         TTSDNN_F_KILL_EW_FILL_MODE = int(os.environ.get("XMLIR_KILL_EW_FILL_MODE", 0))
 
-        exp_window = opt.exp_range
-        if opt.arch == 3 and not metadata["is_tle"]:
-            xpu.preserve_kl3_words(mod)
-            if metadata["is_sdnn"]:
-                lo, hi = parse_floating_range_string(exp_window) or (None, None)
-                broad = lo is None or hi is None or hi - lo > 31 or not lo <= 0 <= hi
-                if xpu.normalize_kl3_exponentials(mod, broad):
-                    exp_window = "-1.75:1.5"
+        if opt.arch == 3 and metadata["is_sdnn"] and not metadata["is_tle"]:
+            xpu.round_kl3_sdnn_to_bf16(mod)
 
         if opt.isClusterOneCoreActOnly and TTXPU_F_OHTER_VALUE_SIM:
             assert 0, "isClusterOneCoreActOnly and TRITONXPU_OTHER_SIM can't act simultaneously"
@@ -496,8 +444,7 @@ class XPUBackend(BaseBackend):
         pm = ir.pass_manager(mod.context)
         pm.enable_debug()
         passes.ttir.add_loop_aware_cse(pm)
-        if opt.arch == 3 and not metadata["is_tle"] and (metadata["is_sdnn"] or metadata.get("expanded_descriptors")):
-            # Run after resource selection, before the vendor type converter.
+        if metadata.get("expanded_descriptors"):
             if xpu.prepare_kl3_storage(mod, metadata["is_sdnn"]):
                 metadata["kl3_storage"] = True
                 passes.common.add_canonicalizer(pm)
@@ -506,6 +453,8 @@ class XPUBackend(BaseBackend):
                 passes.common.add_canonicalizer(pm)
                 passes.common.add_cse(pm)
         if metadata["is_tle"]:
+            if metadata["flagcx_implicit_args"]:
+                xpu.passes.ttxpuir.add_params_for_distribution(pm)
             # TLE path: independent IR pipeline, skip all normcopy optimization passes.
             # TritonToTritonXPU adds ClusterLayout encoding needed for type conversion.
             # TLE-specific ops (tle_copy_g2l/l2g, tle_local_ptr) + triton.load/store
@@ -565,34 +514,26 @@ class XPUBackend(BaseBackend):
                 # arguments that xpuLaunchKernel passes at the end of kernel_params.
                 xpu.passes.ttxpuir.add_tritonxpu_cf_to_scf_pass(pm)
                 xpu.passes.ttxpuir.add_tritonxpu_loop_grid_pass(pm)
-            xpu.passes.ttxpuir.add_tritonxpu_reconcile_layouts_pass(pm)
+            xpu.passes.ttxpuir.add_tritonxpu_insert_device_init_pass(pm)
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)
             passes.common.add_symbol_dce(pm)
         elif metadata["is_sdnn"]:
-            if opt.arch == 3:
-                xpu.round_kl3_sdnn_to_bf16(mod)
             # The legacy pass erases every function whose name contains
             # "conv", including ordinary KL3 kernels such as convert_dtype.
             if opt.arch != 3:
                 xpu.passes.ttsdnnir.add_tritonsdnn_strip_all_ops_pass(pm, opt.arch)
-            if opt.arch < 4:
-                if metadata["use_int4_w4a8"]:
-                    xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
-                else:
-                    xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, TTSDNN_F_MATMUL_FAST_MODE)
+            if metadata["use_int4_w4a8"] == True:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, 2)
+            else:
+                xpu.passes.ttsdnnir.add_triton_convert_type_pass(pm, opt.arch, TTSDNN_F_MATMUL_FAST_MODE)
             if opt.arch == 3:
                 # The prebuilt rank-1 split-pointer lowering drops modulo.
                 # Capture its address contract before that information is lost.
                 xpu.passes.ttsdnnir.add_capture_rank1_wrap_pass(pm)
-            # Keep original dot K before masked loads become prefix views.
-            xpu.passes.ttsdnnir.add_capture_sdnn_k_extent_pass(pm)
             xpu.passes.ttsdnnir.add_convert_triton_to_tritonsdnn_pass(pm, opt.arch, opt.load_tile_size)
             passes.ttir.add_loop_aware_cse(pm)
             xpu.passes.ttsdnnir.add_linalg_to_tritonsdnn_pass(pm, opt.arch)
-            # Load masks do not shrink dot's logical K dimension. Keep both
-            # DS packings and MMA consistent, including padded other values.
-            xpu.passes.ttsdnnir.add_preserve_sdnn_k_extent_pass(pm)
             passes.ttir.add_loop_aware_cse(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_legalize_pass(pm, opt.arch)
             xpu.passes.ttsdnnir.add_tritonsdnn_merge_extern_ew_pass(pm)
@@ -601,6 +542,10 @@ class XPUBackend(BaseBackend):
             xpu.passes.ttsdnnir.add_tritonsdnn_hoist_ds_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_transpose_mma_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_transpose_ew_pass(pm)
+            # Last combine-before, so it also materializes the sdnn.broadcast
+            # ops the fold patterns left behind into ds{batch} (+ rs{format});
+            # the earlier run must leave them alone for
+            # resolve-layout-conflict.
             xpu.passes.ttsdnnir.add_tritonsdnn_combine_before_pass(pm, opt.arch, lower_broadcast=True)
             # Wrap orphan linalg.generic into sdnn.core_specialize AFTER the
             # combine-before fusion, so elementwise generics are first fused into a
@@ -612,21 +557,17 @@ class XPUBackend(BaseBackend):
             if hasattr(xpu.passes.ttsdnnir, "add_tritonsdnn_wrap_fallback_pass"):
                 xpu.passes.ttsdnnir.add_tritonsdnn_wrap_fallback_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_eliminate_mma_acc_zero_pass(pm, opt.arch)
-            if opt.arch == 4:
-                xpu.passes.ttsdnnir.add_tritonsdnn_fuse_mma_vector_bias_pass(pm, opt.arch)
             xpu.passes.ttsdnnir.add_tritonsdnn_optimize_rc_layout_pass(pm, opt.arch)
-            if opt.arch == 4:
-                xpu.passes.ttsdnnir.add_tritonsdnn_ewlite_scheduling_pass(pm, opt.arch)
-                if TTSDNN_F_DMA_MODE:
-                    xpu.passes.ttsdnnir.add_tritonsdnn_remove_ds_op_pass(pm, opt.arch)
+            # tle.dsa.copy retargets the load's DMA at the user's buffer,
+            # dropping the staging copy the load would otherwise leave behind.
+            # The buffer itself is already a memref.alloc from tracing.
+            # Kept immediately before Bufferize, as it was on the 3.6 line.
             xpu.passes.ttsdnnir.add_tritonsdnn_dsa_copy_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_bufferize_pass(pm, opt.arch)
-            if opt.arch == 3:
-                xpu.passes.ttsdnnir.add_sdnn_row_contracts_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_mx_scale_layout_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_fuse_relu_activation_pass(pm, opt.arch)
-            if exp_window != ":0":
-                res = parse_floating_range_string(exp_window)
+            if opt.exp_range != ":0":
+                res = parse_floating_range_string(opt.exp_range)
                 xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, res)
             else:
                 xpu.passes.ttsdnnir.add_tritonsdnn_ew_act_table_pass(pm, None)
@@ -636,20 +577,9 @@ class XPUBackend(BaseBackend):
                 xpu.passes.ttsdnnir.add_repair_rank1_wrap_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_loop_grid_pass(pm)
             xpu.passes.ttsdnnir.add_tritonsdnn_hoist_loop_invariant_dma_pass(pm, opt.arch)
-            # FlagTree: defer_event_coloring (arch5-only wiring) needs the
-            # v0.3.6.8.x SDNN objects; the 7.1 binding has no such kwarg.
-            if opt.arch == 5:
-                xpu.passes.ttsdnnir.add_tritonsdnn_pipeline_pass(pm, opt.arch, defer_event_coloring=True)
-            else:
-                xpu.passes.ttsdnnir.add_tritonsdnn_pipeline_pass(pm, opt.arch)
-            if opt.arch == 4 and TTSDNN_F_KILL_EW_FILL_MODE:
-                xpu.passes.ttsdnnir.add_tritonsdnn_kloop_acc_elimination_pass(pm)
+            xpu.passes.ttsdnnir.add_tritonsdnn_pipeline_pass(pm, opt.arch)
             xpu.passes.ttsdnnir.add_tritonsdnn_multi_buffer_pass(pm, opt.arch, opt.num_stages)
-            if opt.arch == 5 and not TTSDNN_F_SINGLE_CODE_MODE:
-                xpu.passes.ttsdnnir.add_tritonsdnn_event_coloring_pass(pm, 0)
             xpu.passes.ttsdnnir.add_tritonsdnn_lower_rc_subview_pass(pm, opt.arch)
-            if opt.arch == 3:
-                xpu.passes.ttsdnnir.add_sdnn_event_order_pass(pm)
             passes.common.add_symbol_dce(pm)
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)
@@ -682,14 +612,14 @@ class XPUBackend(BaseBackend):
             if not metadata["isCloseOffsetAnalysis"]:
                 xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(pm, False) if not TTXPU_O_CLOSE_OPT else None
                 xpu.passes.ttxpuir.add_tritonxpu_offset_state_pass(
-                    pm, 0, XPUBackend.buffer_len, is_use_mask_zero) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=0
-                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(pm, True) if not TTXPU_O_CLOSE_OPT else None
+                    pm, TTXPU_D_OFFSET_STATE, XPUBackend.buffer_len,
+                    is_use_mask_zero) if not TTXPU_O_CLOSE_OPT else None  # dumpFlag=TRITONXPU_DUMP_OFFSET_STATE
+                xpu.passes.ttxpuir.add_tritonxpu_scalar_analysis_pass(
+                    pm, True) if not TTXPU_O_CLOSE_OPT else None  # aggressive: fix offsetState=-1 using scalar analysis
             passes.common.add_canonicalizer(pm)
             xpu.passes.ttxpuir.add_tritonxpu_legalize_pass(pm, XPUBackend.buffer_len, core_num, groups_per_cluster,
                                                            is_use_mask_zero)
             passes.common.add_canonicalizer(pm)
-            # The core-wide tail guard assumes a false read mask also
-            # suppresses every later store. Descriptor bounds are independent.
             if not TTXPU_F_OHTER_VALUE_SIM and not metadata.get("expanded_descriptors"):
                 xpu.passes.ttxpuir.add_tritonxpu_mask_pass(pm, opt.isClusterOneCoreActOnly, is_use_mask_zero)
             passes.common.add_canonicalizer(pm)
@@ -735,19 +665,29 @@ class XPUBackend(BaseBackend):
         try:
             pm.run(mod, 'make_ttxir')
         except Exception as e:
+            # Unsupported lowerings are not resource limits. Keep the original
+            # message and exception type. The marker is kUnsupportedOnXPU in
+            # TritonToTritonXPUPass.cpp.
+            if "[unsupported-on-xpu]" in str(e):
+                raise RuntimeError(str(e)) from e
             from triton import OutOfResources
-            # Only a genuine source-buffer overflow is an OutOfResources. Wrapping
-            # every pipeline failure as "uni_sram" hid verifier/type errors behind
-            # a memory-limit message for months (e.g. the loop-carried encoding
-            # mismatch surfacing as 'arith.subf requires the same encoding').
-            # Keep OutOfResources for real allocation failures, and let anything
-            # else keep its own type/message so the pass name and location survive.
+            # Only a real on-chip buffer budget overflow should become
+            # OutOfResources, and the multi-buffer pass names the pool, the
+            # minimum footprint and the capacity:
+            #   "Buffer alloc failed in <sram>: min required = <N> bytes (...);
+            #    hardware limit = <M> bytes; ..."
+            # Every other failure (verifier error, unsupported op, a pass crash
+            # caught by MLIR crash recovery) must keep its own message. Turning
+            # those into OutOfResources actively hides bugs: the autotuner
+            # silently prunes OutOfResources configs, and the reported
+            # "uni_sram, Required: 0, Hardware limit: 0" points triage at a
+            # memory budget that was never the problem.
             msg = str(e)
-            resource_markers = ('Buffer alloc failed', 'out of resource',
-                                'uni_sram', 'SRAM', 'local-memory budget')
-            if isinstance(e, OutOfResources) or any(m in msg for m in resource_markers):
-                raise OutOfResources(0, 0, f"uni_sram {e}") from e
-            raise
+            budget = re.search(r"Buffer alloc failed in (\w+): min required = (\d+) bytes"
+                               r".*?hardware limit = (\d+)", msg, re.DOTALL)
+            if budget is None:
+                raise
+            raise OutOfResources(int(budget.group(2)), int(budget.group(3)), f"{budget.group(1)} ({msg})") from e
 
         return mod
 
@@ -765,12 +705,12 @@ class XPUBackend(BaseBackend):
                 "math.exp": np.exp,
                 "math.exp2": np.exp2,
                 "math.log2": np.log2,
+                "math.log": np.log,
+                "math.rsqrt": lambda x: 1.0 / np.sqrt(x),
                 "tt.gelu": np_gelu,
-                # Native SDNN LUT functions recognised by the prebuilt
-                # ttronsdnn-ew-act-table pass. Native sigmoid is
-                # 0.5*tanh(x/2)+0.5, so its table is the tanh one.
-                "tt.tanh": np.tanh,
+                # The KL3 sigmoid evaluates (1 + tanh(x/2)) / 2.
                 "tt.sigmoid": np.tanh,
+                "tt.tanh": np.tanh,
                 "tt.silu": lambda x: x / (1.0 + np.exp(-x)),
             }[fn]
             dtype = {0: np.float32, 1: np.float16}[dtype]
@@ -819,7 +759,8 @@ class XPUBackend(BaseBackend):
         if cache_path is None:
             k, b = b'', b''
             for fn, info in lut_info.items():
-                # A function can own multiple numbered lookup windows.
+                # `fn` is `<function>@<slot>`: one slot per window, so a
+                # kernel can hold two `exp` tables over different ranges.
                 table = get_range_table(fn.split("@")[0], info.dtype, info.mode, info.size, info.min, info.interval)
                 mid = len(table) // 2
                 k += table[:mid]
@@ -831,16 +772,7 @@ class XPUBackend(BaseBackend):
 
     @staticmethod
     def make_llir(mod, metadata, opt):
-        if opt.xpu_reduction_tree and opt.arch == 3:
-            mod.set_attr("flagtree.reduction_tree", ir.builder(mod.context).get_unit_attr())
-        if opt.kl3_softmax_shift and opt.arch == 3:
-            mod.set_attr("flagtree.kl3_softmax_shift", ir.builder(mod.context).get_unit_attr())
-        if opt.kl3_row_softmax and opt.arch == 3:
-            mod.set_attr("flagtree.kl3_row_softmax", ir.builder(mod.context).get_unit_attr())
         XPUBackend.make_ewtable(mod, metadata, opt)
-        # Also covers IR-entry pipelines that skip make_ttxir; idempotent when
-        # make_ttxir already recorded the pair.
-        _record_effective_launch(metadata, opt)
         # The emitters below (createIntrinsicCallByName / createCallIntrinsic)
         # need this process's table before they run, or the fact is not born on
         # the instruction -- landing B and B' can only patch up.  See
@@ -894,7 +826,7 @@ class XPUBackend(BaseBackend):
 
         xpu.passes.llvmxpuir.insert_mfence_check(pm)
 
-        pm.run(mod, 'make_llir')
+        _run_llvm_conversion(pm, mod, metadata["is_sdnn"])
 
         # LLVM-IR (MLIR) -> LLVM-IR (LLVM)
         llvm.init_targets()
@@ -910,7 +842,7 @@ class XPUBackend(BaseBackend):
             # pass libraries for this kernel's target to the late linker.
             target_libs = [
                 path for name, path in opt.extern_libs
-                if ("sdnn" in name) == bool(metadata["is_sdnn"])
+                if name != "libflagcx" and ("sdnn" in name) == bool(metadata["is_sdnn"])
             ]
             paths = target_libs if target_libs and xpu.llvm.need_extern_lib(mod) else []
             assert (len(paths) <= 1), f"Expected 0/1 extern_lib path, but found {len(paths)}"
@@ -978,11 +910,15 @@ class XPUBackend(BaseBackend):
         # We get the name at the last possible step to accomodate `triton.compile`
         # on user-provided LLVM
         metadata["name"] = xpu.llvm.get_kernel_name(mod)
-        compact_name = _compact_kernel_name(metadata["name"])
-        if compact_name != metadata["name"]:
-            metadata["original_name"] = metadata["name"]
-            xpu.llvm.rename_defined_function(mod, metadata["name"], compact_name)
-            metadata["name"] = compact_name
+        name = metadata["name"]
+        encoded = name.encode("utf-8")
+        if len(encoded) > 128:
+            # Leave room for ELF tool suffixes and keep equal prefixes distinct.
+            digest = hashlib.sha256(encoded).hexdigest()
+            prefix = re.sub(r"[^a-zA-Z0-9_]", "_", name[:128 - len(digest) - 1])
+            compact_name = f"{prefix}_{digest}"
+            xpu.llvm.rename_defined_function(mod, name, compact_name)
+            metadata.update(name=compact_name, original_name=name)
         # print(f'metadata[name] = {metadata["name"]}')
 
         # Must go through the LLVM 22 -> 19 text-downgrade path; do NOT use the
@@ -992,10 +928,15 @@ class XPUBackend(BaseBackend):
         # the LLVM 22 verifier or backend.
         triple = f"xpu{opt.arch}-baidu-none-gnu"
         proc = f"xpu{opt.arch}"
-        # Never pipeline the already pipelined grid a second time.
-        mode = 0 if metadata.get("dense_block", 0) else opt.xpu_dma_pipeline
-        scheduled_ir = dma_pipeline.optimize_ir(mod._ir_for_lowering(), metadata, mode)
-        ir_text = llvm19_toolchain.downgrade_ir(scheduled_ir, "xpu")
+        ir_text = llvm19_toolchain.downgrade_ir(mod._ir_for_lowering(), "xpu")
+        from .distributed import has_flagcx_extern_deps, link_flagcx_device_ir
+        metadata["xpu_uses_flagcx"] = has_flagcx_extern_deps(ir_text)
+        if metadata["xpu_uses_flagcx"]:
+            flagcx_bitcode = next((path for name, path in opt.extern_libs if name == "libflagcx"), None)
+            if not flagcx_bitcode:
+                raise RuntimeError("XPU distributed operations require XPU FlagCX device bitcode; "
+                                   "set FLAGCX_BITCODE_PATH to libflagcx_device.bc")
+            ir_text = link_flagcx_device_ir(ir_text, flagcx_bitcode)
         # Merge the payloads in after the downgrade (they are LLVM 19 text).
         try:
             ir_text = merge_raw_payloads(ir_text, metadata, "xpu", opt.arch)
@@ -1048,6 +989,20 @@ class XPUBackend(BaseBackend):
             binfile = os.path.join(tmpdir, "kernel.bin")
             with open(objfile, "wb") as f:
                 f.write(mod)
+
+            # FlagCX distributed kernels on KunlunXin reference XSHMEM device
+            # runtime symbols (get_xshmemi_device_state /
+            # xshmemi_threadfence_system).  The consumer must provide those at
+            # final device link; do a relocatable pre-link before elfconv.
+            if metadata.get("xpu_uses_flagcx"):
+                from .distributed import find_xshmem_device_lib
+
+                xshmem_lib = find_xshmem_device_lib()
+                ld = os.path.join(clang_path, "ld.lld")
+                combined = os.path.join(tmpdir, "kernel.combined.o")
+                run_cmd([ld, "-r", objfile, xshmem_lib, "-o", combined], env=llvm19_toolchain.llvm19_env("xpu"))
+                objfile = combined
+
             cmd = [elfconv, objfile, binfile, clang_path]
             # The elfconv script drives the per-arch LLVM 19 tools (clang,
             # ld.lld, llvm-readelf, llvm-objcopy, llvm-objdump, xpu-xxd) and the
@@ -1082,16 +1037,30 @@ class XPUBackend(BaseBackend):
         # `codegen_key()` also carries the stamp's table tag, the table digests
         # and the LLVM 19 bin dir the tools come from.
         tool_dir = XPUBackend.path_to_xpu_compile_tool(self.target)
-        flags = " ".join(_LLC_EXTRA) + " " + llvm19_toolchain.codegen_key("xpu") + " " + dma_pipeline.codegen_key()
-        return f"{_xtdk_lld_version(tool_dir)}-{self.target}-{flags}-kernel-name-v1-{_KERNEL_NAME_MAX_BYTES}"
+        flags = " ".join(_LLC_EXTRA) + " " + llvm19_toolchain.codegen_key("xpu")
+        return f"{_xtdk_lld_version(tool_dir)}-{self.target}-{flags}"
+
+    @staticmethod
+    def parse_attr(desc):
+        # "E" is emitted by create_function_from_signature for a specialized
+        # integer argument whose value is 1 but whose type is pinned by an
+        # annotation (`stride: tl.int32`), so it cannot become a constexpr.
+        # CodeGenerator turns this attribute into a constant of the argument's
+        # own integer type, which is what lets the stride analyses see the 1.
+        ret = BaseBackend.parse_attr(desc)
+        if desc == "N":
+            ret += [["tt.xpu_padding_nan", 1]]
+        if "E" in desc:
+            ret += [["tt.equal_to_1", 1]]
+        return ret
 
     def parse_options(self, options: dict) -> object:
-        from .resource_context import current_resource
-        args = {"arch": self.target.arch, "resource_kind": current_resource()}
+        args = {"arch": self.target.arch}
         args.update({k: options[k] for k in XPUOptions.__dataclass_fields__.keys() if k in options})
         # Respect an explicit per-core buffer override, including the
         # default numeric value. The second parse sees a normalized options dict.
-        if "dense_activation" not in options and ("buffer_size_limit" in options or "TRITONXPU_BUFFER_SIZE" in os.environ):
+        if "dense_activation" not in options and ("buffer_size_limit" in options
+                                                  or "TRITONXPU_BUFFER_SIZE" in os.environ):
             args["dense_activation"] = False
         return XPUOptions(**args)
 

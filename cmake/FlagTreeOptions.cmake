@@ -48,7 +48,7 @@ macro(flagtree_configure_options)
   endif()
 
   set(FLAGCX_ENABLED OFF)
-  set(FLAGCX_SUPPORT_BACKENDS nvidia iluvatar)
+  set(FLAGCX_SUPPORT_BACKENDS nvidia iluvatar xpu)
   if(NOT FLAGTREE_BACKEND OR
      "${FLAGTREE_BACKEND}" IN_LIST FLAGCX_SUPPORT_BACKENDS)
     add_compile_definitions(FLAGCX_ENABLED)
@@ -271,7 +271,10 @@ endmacro()
 
 
 macro(flagtree_configure_backend_cxx_flags)
-  if(FLAGTREE_BACKEND MATCHES "^(enflame|hcu|rpu|thrive|metax|xpu|tileir|ppu|spacemit|evas)$")
+  if(FLAGTREE_BACKEND STREQUAL "xpu")
+    set(CMAKE_CXX_FLAGS
+      "${CMAKE_CXX_FLAGS} -Werror -Wno-attributes -Wno-comment -Wno-error=odr")
+  elseif(FLAGTREE_BACKEND MATCHES "^(enflame|hcu|rpu|thrive|metax|tileir|ppu|spacemit|evas)$")
     # Suppress visibility warnings in gluon_ir.cc (GCC 13+ -Wattributes on
     # pybind11 hidden types), and -Wcomment for generated
     # TritonGPUAttrDefs.h.inc (ASCII diagrams in TableGen output).
@@ -965,7 +968,7 @@ endmacro()
 # linked against TRITON_LIBRARIES: the conceal-IR definition, the GCC 11 static
 # libstdc++ archive, and the repeated public-LLVM archives.
 macro(flagtree_configure_backend_triton_target target)
-  if(FLAGTREE_BACKEND STREQUAL "xpu" AND NOT TRITON_XPU_CONCEAL_IR_OFF)
+  if(FLAGTREE_BACKEND STREQUAL "xpu" AND TRITON_XPU_CONCEAL_IR)
     target_compile_definitions(${target} PRIVATE TRITON_CONCEAL_IR=1)
   endif()
   # Link the GCC 11 static libstdc++ archive after all LLVM archives.

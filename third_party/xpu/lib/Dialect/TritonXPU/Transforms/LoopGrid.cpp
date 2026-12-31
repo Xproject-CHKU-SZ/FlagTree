@@ -8,9 +8,9 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/SetVector.h"
 
-#include <functional>
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
+#include <functional>
 
 namespace mlir {
 namespace triton {
@@ -79,14 +79,15 @@ bool emitDenseActivation(llvm::Module &m, int block, bool reversed,
   // two waves and keep incomplete tiles on the original masked path.
   constexpr int cores = 64, wide = 512, narrow = 256;
   auto *wideTiles = b.CreateUDiv(n, c(cores * wide));
-  valid = b.CreateAnd(valid, b.CreateICmpUGE(wideTiles, b.CreateMul(step, c(2))));
+  valid =
+      b.CreateAnd(valid, b.CreateICmpUGE(wideTiles, b.CreateMul(step, c(2))));
   auto *whole = b.CreateICmpEQ(b.CreateAnd(n, c(cores * narrow - 1)), c(0));
   valid = b.CreateAnd(valid, whole);
   auto *px = b.CreatePtrToInt(x, b.getInt64Ty());
   auto *py = b.CreatePtrToInt(y, b.getInt64Ty());
   auto *size = b.CreateShl(b.CreateZExt(n, b.getInt64Ty()), 2);
   auto *separate = b.CreateAnd(b.CreateICmpUGE(b.CreateSub(px, py), size),
-                                b.CreateICmpUGE(b.CreateSub(py, px), size));
+                               b.CreateICmpUGE(b.CreateSub(py, px), size));
   b.CreateCondBr(b.CreateAnd(valid, separate), init, fallback);
   b.SetInsertPoint(init);
   // Two half-width transfers cost slightly more than one wide one. Prefer
@@ -99,8 +100,8 @@ bool emitDenseActivation(llvm::Module &m, int block, bool reversed,
   auto *small = b.CreateOr(odd, b.CreateAnd(shortGrid, half));
   auto *width = b.CreateSelect(small, c(narrow), c(wide));
   auto *bytes = b.CreateMul(width, c(4));
-  auto *limit = b.CreateSelect(small, b.CreateUDiv(n, c(cores * narrow)),
-                               wideTiles);
+  auto *limit =
+      b.CreateSelect(small, b.CreateUDiv(n, c(cores * narrow)), wideTiles);
   auto *off = b.CreateMul(b.CreateCall(core), width);
   auto *chunk = b.CreateMul(width, c(cores));
   auto *slots = b.CreateAlloca(b.getFloatTy(), c(2 * wide), "dense.slots");
@@ -132,8 +133,9 @@ bool emitDenseActivation(llvm::Module &m, int block, bool reversed,
   issue(next, other);
   b.CreateBr(ready);
   b.SetInsertPoint(ready);
-  auto compute = m.getOrInsertFunction("__xpu_vsigmoidf_lm", b.getVoidTy(),
-                                        b.getPtrTy(), b.getInt32Ty(), b.getInt32Ty());
+  auto compute =
+      m.getOrInsertFunction("__xpu_vsigmoidf_lm", b.getVoidTy(), b.getPtrTy(),
+                            b.getInt32Ty(), b.getInt32Ty());
   b.CreateCall(compute, {cur, width, c(multiplyInput)});
   wait();
   b.CreateCall(write, {gm(y, id), cur, c(0), bytes});
@@ -224,10 +226,8 @@ struct TritonXPULoopGrid
       // => behaviour is byte-identical to before.
       llvm::SetVector<Operation *> hoistSet;
       // Collect the defining cone of `v` inside the loop body into `cone`.
-      // Returns false if any op of that cone cannot be hoisted (it has memory
-      // effects), in which case the CALLER MUST ABANDON the whole hoist: moving
-      // a copy out while one of its operands stays inside the loop would break
-      // dominance and fail the verifier.
+      // Reject memory effects and values that depend on the loop's program ID.
+      // Moving an op out while leaving an operand inside would break dominance.
       std::function<bool(Value, llvm::SetVector<Operation *> &)> collectCone =
           [&](Value v, llvm::SetVector<Operation *> &cone) -> bool {
         Operation *def = v.getDefiningOp();
@@ -236,8 +236,8 @@ struct TritonXPULoopGrid
                        // dominates.
         if (hoistSet.contains(def) || cone.contains(def))
           return true;
-        if (!isMemoryEffectFree(def))
-          return false; // only pure ops are safe to pull out via the cone.
+        if (!isMemoryEffectFree(def) || isa<triton::GetProgramIdOp>(def))
+          return false;
         cone.insert(def);
         for (Value operand : def->getOperands())
           if (!collectCone(operand, cone))
@@ -245,19 +245,6 @@ struct TritonXPULoopGrid
         return true;
       };
       for (Operation *op : operations) {
-        if (auto stage = dyn_cast<triton::xpu::StageSMOp>(op)) {
-          if (!stage->hasAttr("xpu.readonly_column"))
-            continue;
-          llvm::SetVector<Operation *> cone;
-          bool hoistable = true;
-          for (Value operand : stage->getOperands())
-            hoistable &= collectCone(operand, cone);
-          if (hoistable) {
-            hoistSet.insert(cone.begin(), cone.end());
-            hoistSet.insert(stage);
-          }
-          continue;
-        }
         auto copy = dyn_cast<triton::xpu::TLECopyGlobalToLocalOp>(op);
         if (!copy)
           continue;

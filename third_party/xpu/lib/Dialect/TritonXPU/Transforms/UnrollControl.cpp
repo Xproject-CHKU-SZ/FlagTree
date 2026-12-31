@@ -1,5 +1,4 @@
 #include "mlir/IR/IRMapping.h"
-#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "triton/Analysis/TileAnalysis.h"
 #include "triton/Analysis/TileDecision.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -49,6 +48,21 @@ COMOP(arith::DivSIOp, triton::xpu::VvdivSIOp);
 COMOP(arith::DivUIOp, triton::xpu::VvdivUIOp);
 COMOP(arith::MaximumFOp, triton::xpu::VvmaxFOp);
 COMOP(arith::MinimumFOp, triton::xpu::VvminFOp);
+
+/// Whether the reduce collapses the dimension the unroll control slices.
+///
+/// Why: the unroll always retiles the LAST dimension, so the question is
+/// never "is the axis 1" but "is the axis the last one" -- a rank-3 reduce
+/// along axis 1 keeps the sliced dimension and needs the opposite answer
+/// from a rank-2 one.
+static bool isReduceOnLastAxis(triton::xpu::ReduceOp reduceOp) {
+  if (reduceOp.getNumOperands() == 0)
+    return false;
+  auto srcTy = dyn_cast<RankedTensorType>(reduceOp.getOperandTypes().front());
+  if (!srcTy)
+    return false;
+  return reduceOp.getAxis() == srcTy.getRank() - 1;
+}
 
 struct TritonXPUUnrollControl
     : public impl::TritonXPUUnrollControlBase<TritonXPUUnrollControl> {
@@ -191,6 +205,9 @@ public:
   }
 
   bool isAncestorOf(Operation *op1, Operation *op2, bool needBefore = false) {
+    // op2 is null for block arguments (no defining op); nothing nested here.
+    if (!op2)
+      return false;
     Block *block1 = op1->getBlock();
     for (Block *block2 = op2->getBlock(); block2 != nullptr;) {
       if (block1 == block2) {
@@ -218,6 +235,12 @@ public:
       }
     }
     return false;
+  }
+
+  // `isAncestorOf` also holds for same-block ops, so the hoisted producers were
+  // skipped.
+  static bool isDefinedOutsideFor(Operation *defOp, scf::ForOp forOp) {
+    return !defOp || !forOp->isProperAncestor(defOp);
   }
 
   void getUnrollTree(Operation *op, SetVector<Operation *> &opTree,
@@ -267,28 +290,30 @@ public:
 
     // from bottom to top
     if (auto forOp = dyn_cast<scf::ForOp>(op)) {
-      Block *body = forOp.getBody();
-      for (auto &op : body->getOperations()) {
+      // The operand walk cannot see through a region boundary: pull in every
+      // outside value the loop reads, over the whole region -- a nested loop's
+      // hoisted value sits two boundaries away and a one-level scan misses it.
+      forOp.walk([&](Operation *inLoopOp) {
         if (isa<triton::xpu::LoadOp, arith::ConstantOp, triton::xpu::VConstOp>(
-                &op)) {
-        } else if (auto storeOp = dyn_cast<triton::xpu::StoreOp>(&op)) {
+                inLoopOp)) {
+        } else if (auto storeOp = dyn_cast<triton::xpu::StoreOp>(inLoopOp)) {
           auto defOp = storeOp.getValue().getDefiningOp();
-          if (!isAncestorOf(forOp.getOperation(), defOp)) {
+          if (isDefinedOutsideFor(defOp, forOp)) {
             getUnrollTree(defOp, opTree, visitedOps, excludeChainOps, rootOp,
                           isTop2Bottom, needBefore);
           }
         } else {
-          for (auto operand : op.getOperands()) {
+          for (auto operand : inLoopOp->getOperands()) {
             if (isForBlockSizeArgument(forOp.getOperation(), operand))
               continue;
             auto defOp = operand.getDefiningOp();
-            if (!isAncestorOf(forOp.getOperation(), defOp)) {
+            if (isDefinedOutsideFor(defOp, forOp)) {
               getUnrollTree(defOp, opTree, visitedOps, excludeChainOps, rootOp,
                             isTop2Bottom, needBefore);
             }
           }
         }
-      }
+      });
     } else if (isa<triton::xpu::LoadOp, arith::ConstantOp,
                    triton::xpu::VConstOp>(op)) {
     } else if (auto storeOp = dyn_cast<triton::xpu::StoreOp>(op)) {
@@ -563,6 +588,42 @@ public:
   // `fusedI8Store` the compare-fusion store constraint (`isFusedI8StoreLegal`).
   // Both default to the inert value, so callers without the segment's value
   // type or op tree at hand keep the old behaviour.
+  // bf16 pointer rows pack 32 lanes per 512-bit slot in the load/store
+  // lowering (`VecBF16ToFP32*` / `VecFP32ToBF16*`), while an f32 value row
+  // holds 16. `createEncoding`'s clamp (`max(1, sizePerCore / iterNum)`)
+  // applies to each row separately, so a trip count that divides the value row
+  // but not the pointer row leaves the pointer at one 32-lane slot per
+  // iteration against 16 value lanes: the lowering then reads or writes only
+  // half the slot and the other half keeps whatever was there. Bound the trip
+  // count by the bf16 pointer row's slot count as well.
+  //
+  // f16 is exempt: its store path reuses the f32 pointer type and its load path
+  // pads the high half, both by construction, so the two rows already scale
+  // together.
+  static int64_t bf16PointerRowSlots(const SetVector<Operation *> &tree) {
+    int64_t row = 0;
+    auto note = [&](Value ptr) {
+      auto tensorTy = dyn_cast<RankedTensorType>(ptr.getType());
+      if (!tensorTy)
+        return;
+      auto layout = getClusterLayout(tensorTy);
+      if (!layout)
+        return;
+      auto ptrTy = dyn_cast<triton::PointerType>(tensorTy.getElementType());
+      if (!ptrTy || !ptrTy.getPointeeType().isBF16())
+        return;
+      int64_t slots = std::max<int64_t>(layout.getSizePerCore().back() / 32, 1);
+      row = row ? std::min(row, slots) : slots;
+    };
+    for (Operation *op : tree) {
+      if (auto loadOp = dyn_cast<triton::xpu::LoadOp>(op))
+        note(loadOp.getPtr());
+      else if (auto storeOp = dyn_cast<triton::xpu::StoreOp>(op))
+        note(storeOp.getPtr());
+    }
+    return row;
+  }
+
   bool isLegalIterNum(int64_t iterNum, int64_t numCol, int64_t widthPerCore,
                       int64_t minVecWidth = 0, int64_t rowsPerCore = 1,
                       bool fusedI8Store = false) {
@@ -1126,6 +1187,13 @@ public:
     // tree `minVecWidth` is the store row, so `widthPerCore % iterNum == 0`
     // already implies this and nothing moves.
     run.ctx.vecRow = run.treeP.minVecWidth;
+    // A bf16 load/store pointer row is 32 lanes per slot while the f32 value
+    // row is 16: the trip count must divide that row too, or the clamp in
+    // `createEncoding` saturates it at one slot and the lowering covers only
+    // half its lanes (see `bf16PointerRowSlots`).
+    if (int64_t ptrRow = bf16PointerRowSlots(unrollOpTree))
+      run.ctx.vecRow =
+          run.ctx.vecRow > 0 ? std::min(run.ctx.vecRow, ptrRow) : ptrRow;
     run.ctx.vrfBudget = this->vrfBudget;
     run.ctx.loopResults = loopResults;
     run.ctx.boundaryCrossings = countBoundaryCrossings(unrollOpTree);
@@ -1559,6 +1627,8 @@ public:
         getRegPressure(getOperation(), unrollOpTree, p);
         vecRow = p.minVecWidth;
       }
+      if (int64_t ptrRow = bf16PointerRowSlots(unrollOpTree))
+        vecRow = vecRow > 0 ? std::min(vecRow, ptrRow) : ptrRow;
       if (vecRow &&
           !isLegalIterNum(legacyIterNum, numCol, widthPerCore, vecRow)) {
         int64_t clamped = 1;
@@ -1816,7 +1886,7 @@ public:
               shape, tensorTy.getElementType(), newClusterEncoding);
         }
         op->getResult(i).setType(controledTensorTy);
-        // M103: nested region operations use this same type rewrite. A
+        // nested region operations use this same type rewrite. A
         // dense splat carries its own tensor type in the value attribute.
         // Rebuild it here, not only in the top-level createLoopBody switch.
         if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
@@ -1877,41 +1947,62 @@ public:
     return true;
   }
 
+  // Ops whose value operands must track the result type but that the trait gate
+  // below cannot see: they carry a custom verifier instead of SameTypeOperands
+  // / SameOperandsAndResultType, so that gate never fires for them.
+  //
+  // Registration criterion (keep the list and this sentence together -- one
+  // definition, no second copy): an op belongs here iff it would carry one of
+  // those traits AND has a number of operands other than 2. arith.select is the
+  // first such op (cond is i1 while the values are the element type, hence no
+  // same-type trait; 3 operands, hence the NOperands<2> gate below misses it).
+  static bool isRegisteredHoistedOperandOp(Operation *op,
+                                           SmallVectorImpl<unsigned> &values) {
+    if (isa<arith::SelectOp>(op)) {
+      values.push_back(1); // true value
+      values.push_back(2); // false value
+      return true;
+    }
+    return false;
+  }
+
   void setHoistedOperand(MLIRContext *context, OpBuilder &builder,
-                         Location &loc, mlir::Block &block, scf::IfOp &ifOp,
+                         Location &loc, mlir::Block &block, Operation *owner,
                          int64_t iterNum) {
     for (auto &inBlockOp : block) {
+      // Filled by the registered-op test in the gate below; the branch it
+      // selects reads it back. Declared here so the gate can fill it.
+      SmallVector<unsigned, 2> valueOperands;
       if (auto yieldOp = llvm::dyn_cast<scf::YieldOp>(&inBlockOp)) {
-        unsigned numifOpResults = ifOp.getNumResults();
+        unsigned numOwnerResults = owner->getNumResults();
         unsigned numyieldOpOperands = yieldOp.getNumOperands();
-        // isOperandValidInSameForBlock denotes two points:
-        // 1. Extraction is required if the operand of YieldOp
-        //    does not match the type expected by the result of IfOp
-        // 2. whether the operand of YieldOp is in the same ForBlock as IfOp.
+        // isOperandValidInSameForBlock: 1) type match vs the owner's result; 2)
+        // same ForBlock.
         SmallVector<bool, 4> isOperandValidInSameForBlock(numyieldOpOperands);
-        assert((numifOpResults == numyieldOpOperands) &&
-               "The number of IfOp results and YieldOp operands must match.");
+        assert((numOwnerResults == numyieldOpOperands) &&
+               "The number of owner results and YieldOp operands must match.");
         for (unsigned i = 0; i < numyieldOpOperands; ++i) {
-          Type ifOpResTy = ifOp.getResult(i).getType();
+          Type ownerResTy = owner->getResult(i).getType();
           isOperandValidInSameForBlock[i] =
               isOperandOperationInSameForBlock(&inBlockOp, i) ||
-              (inBlockOp.getOperand(i).getType() == ifOpResTy);
+              (inBlockOp.getOperand(i).getType() == ownerResTy);
           if (!isOperandValidInSameForBlock[i]) {
             // triton_xpu.vconst is what TritonXPUVectorize turns a top-level
             // arith.constant into, and it is just as pure and loop-invariant,
             // so the hoisted extract_slice below is equally safe for it -- but
             // only for a splat, because that lowering always reads slice 0.
-            if (reportUnsliceableOperand(&inBlockOp, i, ifOpResTy))
+            if (reportUnsliceableOperand(&inBlockOp, i, ownerResTy))
               continue;
             auto extractSliceOp =
                 getExtractedOperand(context, builder, loc, yieldOp, i, iterNum);
-            extractSliceOp->moveBefore(ifOp);
+            extractSliceOp->moveBefore(owner);
             inBlockOp.setOperand(i, extractSliceOp->getResult(0));
           }
         }
       } else if (((&inBlockOp)->hasTrait<OpTrait::SameTypeOperands>() ||
                   (&inBlockOp)
-                      ->hasTrait<OpTrait::SameOperandsAndResultType>())) {
+                      ->hasTrait<OpTrait::SameOperandsAndResultType>()) ||
+                 isRegisteredHoistedOperandOp(&inBlockOp, valueOperands)) {
         // 1. setOperandTensorType
         if ((&inBlockOp)->hasTrait<OpTrait::NOperands<2>::Impl>()) {
           unsigned numOperands = inBlockOp.getNumOperands();
@@ -1927,13 +2018,72 @@ public:
                 continue;
               auto extractSliceOp = getExtractedOperand(context, builder, loc,
                                                         &inBlockOp, i, iterNum);
-              extractSliceOp->moveBefore(ifOp);
+              extractSliceOp->moveBefore(owner);
               inBlockOp.setOperand(i, extractSliceOp->getResult(0));
             }
+          }
+        } else if (!valueOperands.empty()) {
+          // A registered op (it entered through the gate above, so the list is
+          // filled). Its value operands must follow the result type that
+          // setTensorType already narrowed; a hoisted one left wide is what the
+          // verifier rejects. Only slice-invariant operands may be narrowed.
+          Type wantedTy = inBlockOp.getResult(0).getType();
+          for (unsigned i : valueOperands) {
+            if (inBlockOp.getOperand(i).getType() == wantedTy)
+              continue;
+            if (reportUnsliceableOperand(&inBlockOp, i, wantedTy))
+              continue;
+            auto extractSliceOp = getExtractedOperand(context, builder, loc,
+                                                      &inBlockOp, i, iterNum);
+            extractSliceOp->moveBefore(owner);
+            inBlockOp.setOperand(i, extractSliceOp->getResult(0));
           }
         }
       }
     }
+  }
+
+  // Align a loop body's iter-arg types with the loop's already-sliced result
+  // types.
+  void setIterArgTypes(scf::ForOp forOp) {
+    unsigned numInitArgs = forOp.getNumOperands() - 3; // minus lb, ub, step
+    Block &entryBlock = forOp.getBodyRegion().front();
+    if (numInitArgs == 0 || entryBlock.getNumArguments() <= 1)
+      return;
+    for (unsigned i = 0; i < numInitArgs; ++i) {
+      Type initIterArgType = forOp.getOperand(3 + i).getType();
+      if (entryBlock.getArgument(i + 1).getType() != initIterArgType)
+        entryBlock.getArgument(i + 1).setType(initIterArgType);
+    }
+  }
+
+  // Slice types over a region's ops (recursing into nested region-bearing ops),
+  // then reconcile the block's hoisted operands against `owner`'s results --
+  // the region structure, not the op kind, is what covers every nesting edge.
+  void setRegionTypes(MLIRContext *context, OpBuilder &builder, Location &loc,
+                      Block &block, Operation *owner, int64_t iterNum,
+                      bool isOuter) {
+    for (auto &op : block) {
+      if (auto nestedFor = dyn_cast<scf::ForOp>(op)) {
+        setTensorType(context, &op, iterNum, isOuter);
+        setIterArgTypes(nestedFor);
+        setRegionTypes(context, builder, loc, *nestedFor.getBody(),
+                       nestedFor.getOperation(), iterNum, isOuter);
+      } else if (auto nestedIf = dyn_cast<scf::IfOp>(op)) {
+        setTensorType(context, &op, iterNum, isOuter);
+        if (!nestedIf.getThenRegion().empty())
+          setRegionTypes(context, builder, loc,
+                         nestedIf.getThenRegion().front(),
+                         nestedIf.getOperation(), iterNum, isOuter);
+        if (!nestedIf.getElseRegion().empty())
+          setRegionTypes(context, builder, loc,
+                         nestedIf.getElseRegion().front(),
+                         nestedIf.getOperation(), iterNum, isOuter);
+      } else {
+        setTensorType(context, &op, iterNum, isOuter);
+      }
+    }
+    setHoistedOperand(context, builder, loc, block, owner, iterNum);
   }
 
   triton::xpu::ExtractSliceOp
@@ -1969,33 +2119,38 @@ public:
   // exact for a splat) so the op verifies. Only splat constants carrying a
   // ClusterLayout are touched; any other mismatch is left exactly as before,
   // so kernels that already compile are unaffected.
-  void sliceSplatConstOperands(MLIRContext *context, OpBuilder &builder,
-                               Location &loc, Operation *op, int64_t iterNum) {
-    // vvsubf/vvaddf/... carry SameOperandsAndResultType; vcmpf requires
-    // lhs==rhs only via its lowering assertion (no MLIR trait), so name it
-    // explicitly.
-    bool sameOperandTy = op->hasTrait<OpTrait::SameTypeOperands>() ||
-                         op->hasTrait<OpTrait::SameOperandsAndResultType>() ||
-                         isa<triton::xpu::VCmpFOp>(op);
-    if (!sameOperandTy)
-      return;
-    if (op->getNumOperands() != 2)
-      return;
-    for (unsigned i = 0; i < 2; ++i) {
-      if (op->getOperand(i).getType() == op->getOperand(i ^ 1).getType())
-        continue;
-      if (!isSliceInvariant(op->getOperand(i)))
-        continue; // only a splat constant may be narrowed via extract_slice
-      auto tensorTy = dyn_cast<RankedTensorType>(op->getOperand(i).getType());
-      if (!tensorTy ||
-          !isa<triton::xpu::ClusterLayoutAttr>(tensorTy.getEncoding()))
-        continue; // getExtractedOperand needs a ClusterLayout; else leave as-is
-      auto extractSliceOp =
-          getExtractedOperand(context, builder, loc, op, i, iterNum);
-      extractSliceOp->moveBefore(op);
-      op->setOperand(i, extractSliceOp->getResult(0));
-    }
-  }
+  // Superseded by reconcileConstOperands(), which triton_3.6 @ 031faee1
+  // introduced for the same fix (splat-constant operand slicing, the log-family
+  // compile crash).  The first generation of that fix landed here under this
+  // name in #1488 and now has no caller; kept commented out for one round so
+  // the two generations can be compared, and because -Werror rejects an unused
+  // one. void sliceSplatConstOperands(MLIRContext *context, OpBuilder &builder,
+  // Location &loc, Operation *op, int64_t iterNum) {
+  // // vvsubf/vvaddf/... carry SameOperandsAndResultType; vcmpf requires
+  // // lhs==rhs only via its lowering assertion (no MLIR trait), so name it
+  // // explicitly.
+  // bool sameOperandTy = op->hasTrait<OpTrait::SameTypeOperands>() ||
+  // op->hasTrait<OpTrait::SameOperandsAndResultType>() ||
+  // isa<triton::xpu::VCmpFOp>(op);
+  // if (!sameOperandTy)
+  // return;
+  // if (op->getNumOperands() != 2)
+  // return;
+  // for (unsigned i = 0; i < 2; ++i) {
+  // if (op->getOperand(i).getType() == op->getOperand(i ^ 1).getType())
+  // continue;
+  // if (!isSliceInvariant(op->getOperand(i)))
+  // continue; // only a splat constant may be narrowed via extract_slice
+  // auto tensorTy = dyn_cast<RankedTensorType>(op->getOperand(i).getType());
+  // if (!tensorTy ||
+  // !isa<triton::xpu::ClusterLayoutAttr>(tensorTy.getEncoding()))
+  // continue; // getExtractedOperand needs a ClusterLayout; else leave as-is
+  // auto extractSliceOp =
+  // getExtractedOperand(context, builder, loc, op, i, iterNum);
+  // extractSliceOp->moveBefore(op);
+  // op->setOperand(i, extractSliceOp->getResult(0));
+  // }
+  // }
 
   // Determine whether the operand has been hoisted
   bool isOperandOperationInSameForBlock(mlir::Operation *op,
@@ -2253,6 +2408,95 @@ public:
                                                 forOp.getInductionVar());
   }
 
+  // Give a cloned op's constant operands the width its result now has.
+  //
+  // setTensorType() slices the op's results, but a constant operand that the
+  // unroll tree does not contain is left at its pre-unroll width -- the clone
+  // simply references the original. The result then disagrees with its operand
+  // and the op fails to verify:
+  //   histogramdd_col_range: `arith.cmpi sgt, <reduce result>, dense<0>` came
+  //   out as (tensor<2xi32>, tensor<32xi32>) -> tensor<2xi1>.
+  //
+  // How: for each constant operand outside the tree whose shape differs from
+  // the result, materialise a new constant with the RESULT's shape and encoding
+  // and the operand's own element type (the same shape-only rule Legalize's
+  // reconciliation uses -- an extui's operand is i1 while its result is i32).
+  void reconcileConstOperands(Operation *op,
+                              const SetVector<Operation *> &unrollOpTree) {
+    if (op->getNumResults() != 1)
+      return;
+    auto resTy = dyn_cast<RankedTensorType>(op->getResult(0).getType());
+    if (!resTy)
+      return;
+    for (OpOperand &operand : op->getOpOperands()) {
+      // triton_xpu.vconst: Legalize rewrites tensor constants into this form
+      // before unroll control runs, so the arith.constant lookup below never
+      // sees them. A splat vconst that keeps the un-unrolled width then no
+      // longer matches the narrowed sibling, and VCmpFOpConversion asserts
+      // lhsTy == rhsTy on binary_cross_entropy_with_logits (its `x > 0`
+      // against the zero splat). Narrow a splat vconst to the result shape the
+      // same way the arith.constant branch does; the value is uniform, so
+      // rebuilding it at the new type is exact.
+      if (auto vconstOp =
+              operand.get().getDefiningOp<triton::xpu::VConstOp>()) {
+        if (unrollOpTree.contains(vconstOp))
+          continue;
+        auto constTy = dyn_cast<RankedTensorType>(operand.get().getType());
+        if (!constTy || constTy.getShape() == resTy.getShape())
+          continue;
+        auto attr = dyn_cast<DenseElementsAttr>(vconstOp.getValue());
+        if (!attr || !attr.isSplat())
+          continue;
+        auto targetTy = RankedTensorType::get(
+            resTy.getShape(), constTy.getElementType(), resTy.getEncoding());
+        // Narrow with extract_slice rather than rebuilding the constant: the
+        // value attribute of a vconst is flat (tensor<2048xf32> for a
+        // tensor<128xvector<16xf32>>), so rebuilding it at the vector element
+        // type trips DenseElementsAttr::get's element-type assertion. The
+        // slice lowering reads slot 0 of the source, which is exact for a
+        // splat.
+        OpBuilder constBuilder(op);
+        auto sliceOp = constBuilder.create<triton::xpu::ExtractSliceOp>(
+            vconstOp.getLoc(), targetTy, vconstOp.getResult());
+        operand.set(sliceOp.getResult());
+        continue;
+      }
+      auto constOp = operand.get().getDefiningOp<arith::ConstantOp>();
+      if (!constOp || unrollOpTree.contains(constOp))
+        continue;
+      auto constTy = dyn_cast<RankedTensorType>(operand.get().getType());
+      if (!constTy || constTy.getShape() == resTy.getShape())
+        continue;
+      auto attr = dyn_cast<DenseElementsAttr>(constOp.getValue());
+      if (!attr)
+        continue;
+      auto targetTy = RankedTensorType::get(
+          resTy.getShape(), constTy.getElementType(), resTy.getEncoding());
+      if (!attr.isSplat() && targetTy.getNumElements() > attr.getNumElements())
+        continue;
+      // A shrinking non-splat constant keeps its leading elements, but
+      // getFromRawBuffer() needs a buffer sized exactly for the target type:
+      // handing it the longer original buffer only trips an assert, which a
+      // release build drops, and the attribute then carries the wrong length.
+      // Copy the prefix element-wise instead, so a sub-byte element type (i1
+      // is bit-packed in the raw buffer) is handled too.
+      DenseElementsAttr newValue;
+      if (attr.isSplat()) {
+        newValue =
+            DenseElementsAttr::get(targetTy, attr.getSplatValue<Attribute>());
+      } else {
+        auto values = attr.getValues<Attribute>();
+        llvm::SmallVector<Attribute> prefix(
+            values.begin(), values.begin() + targetTy.getNumElements());
+        newValue = DenseElementsAttr::get(targetTy, prefix);
+      }
+      OpBuilder constBuilder(op);
+      auto newConstOp = constBuilder.create<arith::ConstantOp>(
+          constOp.getLoc(), targetTy, newValue);
+      operand.set(newConstOp);
+    }
+  }
+
   void createLoopBody(MLIRContext *context, OpBuilder &builder, Location &loc,
                       int64_t iterNum, SetVector<Operation *> &unrollOpTree,
                       SetVector<Operation *> &outerChain,
@@ -2293,18 +2537,15 @@ public:
         newOp = builder.clone(*op, mapping);
       }
       setTensorType(context, newOp, iterNum, isOuter);
-      sliceSplatConstOperands(context, builder, loc, newOp, iterNum);
+      reconcileConstOperands(newOp, unrollOpTree);
       TypeSwitch<Operation *>(newOp)
           .Case<triton::xpu::LoadOp>([&](auto loadOp) {
             if (auto tensorTy =
                     dyn_cast<RankedTensorType>(loadOp.getPtr().getType())) {
               auto shape = tensorTy.getShape();
-              bool singleColumn = (shape.size() == 2 && shape.back() == 1);
-              if (!singleColumn && !loadOp.getSVOpt()) {
+              bool isOuter = (shape.size() == 2 && shape.back() == 1);
+              if (!isOuter && !loadOp.getSVOpt()) {
                 insertIndex(newOp, idxVar);
-                if (!isOuter && loadOp.getTensorColSize() > 0 && !loadOp.getIsDiscrete() &&
-                    !isa<VectorType>(getElementTypeOrSelf(loadOp.getType())))
-                  stampSliceGeometry(newOp, iterNum);
               }
             }
           })
@@ -2395,62 +2636,30 @@ public:
             constantOp.setValueAttr(value);
           })
           .Case<scf::IfOp>([&](auto ifOp) {
-            // process ifOp recursively to handle nested ifOp
-            auto processIfOp = [&](auto &self, scf::IfOp ifOp) -> void {
-              auto &thenRegion = ifOp.getThenRegion();
-              if (!thenRegion.empty()) {
-
-                auto &thenBlock = thenRegion.front();
-                for (auto &op : thenBlock) {
-                  if (auto nestedIfOp = dyn_cast<scf::IfOp>(op)) {
-                    self(self, nestedIfOp);
-                  } else {
-                    setTensorType(context, &op, iterNum, isOuter);
-                  }
-                }
-                setHoistedOperand(context, builder, loc, thenBlock, ifOp,
-                                  iterNum);
-              }
-              auto &elseRegion = ifOp.getElseRegion();
-              if (!elseRegion.empty()) {
-                auto &elseBlock = elseRegion.front();
-
-                for (auto &op : elseBlock) {
-                  if (auto nestedIfOp = dyn_cast<scf::IfOp>(op)) {
-                    self(self, nestedIfOp);
-                  } else {
-                    setTensorType(context, &op, iterNum, isOuter);
-                  }
-                }
-                setHoistedOperand(context, builder, loc, elseBlock, ifOp,
-                                  iterNum);
-              }
-            };
-            processIfOp(processIfOp, ifOp);
+            // The if's own results were sliced above; its regions descend here.
+            if (!ifOp.getThenRegion().empty())
+              setRegionTypes(context, builder, loc,
+                             ifOp.getThenRegion().front(), ifOp.getOperation(),
+                             iterNum, isOuter);
+            if (!ifOp.getElseRegion().empty())
+              setRegionTypes(context, builder, loc,
+                             ifOp.getElseRegion().front(), ifOp.getOperation(),
+                             iterNum, isOuter);
           })
           .Case<scf::ForOp>([&](auto forOp) {
-            // step 1 : set iter arg type.
-            unsigned numInitArgs =
-                forOp.getNumOperands() - 3; // minus init, upper bound and step
-            Block &entryBlock = forOp.getBodyRegion().front();
-            if (numInitArgs > 0 && entryBlock.getNumArguments() > 1) {
-              for (unsigned i = 0; i < numInitArgs; ++i) {
-                Type initIterArgType = forOp.getOperand(3 + i).getType();
-                Type regionIterArgType =
-                    entryBlock.getArgument(i + 1).getType();
-                if (initIterArgType != regionIterArgType) {
-                  entryBlock.getArgument(i + 1).setType(initIterArgType);
-                }
-              }
-            }
-
-            // step 2 : set ops' type in loop body.
-            Block *body = forOp.getBody();
-            for (auto &op : body->getOperations()) {
-              setTensorType(context, &op, iterNum, isOuter);
-            }
+            // The for's results were sliced above; align its iter args, then
+            // descend.
+            setIterArgTypes(forOp);
+            setRegionTypes(context, builder, loc, *forOp.getBody(),
+                           forOp.getOperation(), iterNum, isOuter);
           });
     }
+
+    // Not in unrollOpTree, so nothing reconciles it: a cross-boundary operand
+    // here keeps full width.
+    if (auto ownerFor = dyn_cast<scf::ForOp>(idxVar->getParentOp()))
+      setHoistedOperand(context, builder, loc, *idxVar->getBlock(),
+                        ownerFor.getOperation(), iterNum);
   }
 
   void eraseDAG(SetVector<Operation *> &unrollOpTree) {
@@ -2581,77 +2790,6 @@ public:
 
   // `iterNum` is decided by the caller: it has to be known before
   // findDiscretePtrChain() rewrites the pointer chain.
-  // Compute only the first register tile used to initialize a reduction.
-  // Extracting a prefix after computing the whole row can keep every vector
-  // live, because target select intrinsics are not all eliminated by LLVM DCE.
-  static bool isRowValueOperation(Operation *op) {
-    // These value-only XPU operations do not all carry MLIR's Pure trait.
-    // Keep the explicit list narrow; never erase DMA, stores, calls or syncs.
-    return isa<triton::xpu::VSelectOp, triton::xpu::VExtFOp,
-               triton::xpu::VTruncFOp, triton::xpu::VConstOp,
-               triton::xpu::VSplatOp, triton::xpu::VvaddFOp,
-               triton::xpu::VvsubFOp, triton::xpu::VvmulFOp,
-               triton::xpu::VvdivFOp, triton::xpu::OutRangeOp,
-               triton::xpu::ExtractOp, triton::xpu::ExtractSliceOp,
-               triton::xpu::SvaddFOp, triton::xpu::SvsubFOp,
-               triton::xpu::SvmulFOp>(op);
-  }
-
-  Value tileReductionInitializer(MLIRContext *context,
-                                 triton::xpu::ExtractSliceOp slice,
-                                 int64_t iterNum) {
-    auto module = slice->getParentOfType<ModuleOp>();
-    if (!module->hasAttr("flagtree.row_shared"))
-      return slice;
-    auto ty = dyn_cast<RankedTensorType>(slice.getTensor().getType());
-    if (!ty || ty.getRank() != 2 || !isa<VectorType>(ty.getElementType()))
-      return slice;
-    auto layout = dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(ty.getEncoding());
-    if (!layout || layout.getSizePerCore()[0] != 1)
-      return slice;
-    auto root = slice.getTensor().getDefiningOp();
-    if (!root)
-      return slice;
-    SetVector<Operation *> excluded, visited, tree, outer;
-    getExcludeChainOps(module, excluded);
-    SmallVector<SetVector<Operation *>> trees;
-    getDAG(root, visited, trees, excluded, false);
-    for (auto &part : trees)
-      for (auto *op : part)
-        tree.insert(op);
-    if (!tree.count(root) || llvm::any_of(tree, [&](Operation *op) {
-          return op->getNumRegions() || op->getBlock() != slice->getBlock() ||
-                 (!isMemoryEffectFree(op) && !isRowValueOperation(op) &&
-                  !isa<triton::xpu::LoadOp>(op));
-        }))
-      return slice;
-    tree = sortOpTree(tree);
-    getOuterChain(tree, outer);
-    OpBuilder builder(slice);
-    auto loc = slice.getLoc();
-    auto zero = builder.create<arith::ConstantIndexOp>(loc, 0);
-    auto index = builder.create<arith::IndexCastOp>(loc, builder.getI32Type(), zero);
-    IRMapping mapping;
-    createLoopBody(context, builder, loc, iterNum, tree, outer, index, mapping);
-    auto result = mapping.lookup(slice.getTensor());
-    assert(result.getType() == slice.getType() && "reduction initial tile type mismatch");
-    module->setAttr("xpu.tiled_reduction_initializer", builder.getUnitAttr());
-    return result;
-  }
-
-  void eraseUnusedRowValues(ModuleOp m) {
-    if (!m->hasAttr("xpu.tiled_reduction_initializer"))
-      return;
-    SmallVector<Operation *> values;
-    m.walk([&](Operation *op) {
-      if (isRowValueOperation(op))
-        values.push_back(op);
-    });
-    for (Operation *op : llvm::reverse(values))
-      if (op->use_empty())
-        op->erase();
-  }
-
   void unrollControlReduce(MLIRContext *context,
                            SetVector<Operation *> &unrollOpTree,
                            Operation *insertPt, ValueRange &iterArgs,
@@ -2667,23 +2805,19 @@ public:
       // Insert ExtractSliceOp for TensorType
       SmallVector<Value> newIterArgs(iterArgs.size());
       for (int i = 0; i < iterArgs.size(); ++i) {
-        // M140: every carried accumulator belongs to the reduction tile.
+        // every carried accumulator belongs to the reduction tile.
         // Its producer may also feed another reduction or a broadcast, but
         // that does not make this consumer's count/variance state unsliced.
         // Keep the shared producer intact; slice only this loop's initial use.
-        bool isOuter = false;
         auto extractSliceOp = builder.create<triton::xpu::ExtractSliceOp>(
             loc, iterArgs[i].getType(), iterArgs[i]);
-        setTensorType(context, extractSliceOp, iterNum, isOuter);
-        Value initial = tileReductionInitializer(context, extractSliceOp, iterNum);
+        setTensorType(context, extractSliceOp, iterNum, /*isOuter=*/false);
         auto inUnrollOpTree = [&](OpOperand &operand) {
           return unrollOpTree.count(operand.getOwner());
         };
-        iterArgs[i].replaceUsesWithIf(initial,
+        iterArgs[i].replaceUsesWithIf(extractSliceOp.getResult(),
                                       inUnrollOpTree);
-        newIterArgs[i] = initial;
-        if (initial != extractSliceOp.getResult())
-          extractSliceOp.erase();
+        newIterArgs[i] = extractSliceOp.getResult();
       }
       // 2. Unroll control
       // 2.1 Create forOp
@@ -2696,7 +2830,16 @@ public:
       createLoopBody(context, builder, loc, iterNum, unrollOpTree, outerChain,
                      idxVar, mapping);
       bool isOuterReduce = inOpChain(outerChain, reduceOp);
-      setTensorType(context, reduceOp, iterNum, isOuterReduce, false);
+      // sliceShape: the unroll slices the LAST dimension of every tensor it
+      // retiles. A reduce on that dimension removes it, so slicing the
+      // result's last dim would corrupt a surviving one -- hence `false`.
+      // A reduce on any other axis keeps the sliced dimension, so the result
+      // has to follow: with `false` the result would keep its pre-unroll
+      // length while its operand is sliced, and ReduceOp::inferReturnTypes()
+      // then rejects the op
+      // (inferred tensor<128xf32> vs declared tensor<1024xf32>).
+      setTensorType(context, reduceOp, iterNum, isOuterReduce,
+                    /*sliceShape=*/!isReduceOnLastAxis(reduceOp));
       // 2.3 Modify users and defs
       // replace initArgs with iterArgs
       auto inForOp = [&](OpOperand &operand) {
@@ -2843,26 +2986,17 @@ public:
           if (willTile) {
             auto lmPtr = loadOp.getPtr();
             if (auto gm2lmOp = findDefOpBwd<triton::xpu::GM2LMOp>(lmPtr)) {
-              // An exact predicate gathers into one LM slot per logical lane,
-              // including rows materialized by local reuse. GM address deltas
-              // index a contiguous GM window, not this lane-ordered buffer.
-              if (lmPtr == gm2lmOp.getResult() && gm2lmOp.getLen() &&
-                  getElementTypeOrSelf(gm2lmOp.getLen()).isInteger(1)) {
-                loadOp.setIsDiscrete(false);
-                loadOp.setStride(1);
+              // LocallyScalar: the GM address is *constant* within each rowLen
+              // run (per-row scalar broadcast, e.g. view_54's scale gather).
+              // markLocallyScalar deliberately set loadOp.isDiscrete=true to
+              // force the per-lane LM read, but folding the offset into the LM
+              // pointer and re-marking the gm2lm Continuous would read rowLen
+              // *distinct* consecutive elements instead of one repeated value
+              // -> wrong data. This tiling is only valid for genuine stride-1
+              // discrete gathers, so skip LocallyScalar here.
+              if (static_cast<OffsetState>(gm2lmOp.getOffsetState()) ==
+                  OffsetState::LocallyScalar)
                 continue;
-              }
-              // The exact unmasked transfer writes one LM slot per logical
-              // lane. Adding the GM gather offset here would index those
-              // compact slots for a second time.
-              if (lmPtr == gm2lmOp.getResult() && !gm2lmOp.getLen() &&
-                  gm2lmOp.getHandwrittenOffsetState() && gm2lmOp.getRowLen() > 0) {
-                gm2lmOp->setAttr("offsetState", builder.getSI32IntegerAttr(
-                    static_cast<int32_t>(OffsetState::Continuous)));
-                loadOp.setIsDiscrete(false);
-                loadOp.setStride(1);
-                continue;
-              }
               auto gmPtrOp = findDefOpBwd<triton::AddPtrOp>(gm2lmOp.getPtr());
               auto offset = gmPtrOp.getOffset();
               auto newLmPtr = builder.create<triton::AddPtrOp>(
@@ -2881,6 +3015,10 @@ public:
 
             } else if (auto gm2lmOp =
                            findDefOpBwd<triton::xpu::GM2LMMaskOp>(lmPtr)) {
+              // Same LocallyScalar guard as the plain GM2LMOp branch above.
+              if (static_cast<OffsetState>(gm2lmOp.getOffsetState()) ==
+                  OffsetState::LocallyScalar)
+                continue;
               auto gmPtrOp = findDefOpBwd<triton::AddPtrOp>(gm2lmOp.getPtr());
               auto offset = gmPtrOp.getOffset();
               auto newLmPtr = builder.create<triton::AddPtrOp>(
@@ -3000,20 +3138,11 @@ public:
       if (canTile(op, valType, numCol, numUnroll)) {
         getDAG(op, visitedOps, unrollOpTrees, excludeChainOps);
       }
-      // An address/mask-chain value can also feed multiple independent
-      // compute trees. Each tiled tree needs its own slice of such pure values.
-      // Keeping the global visited mark leaves later trees using the unsliced
-      // original with sliced arithmetic operands.
-      SmallVector<Operation *> reusable;
       for (auto visitedOp : visitedOps) {
-        if (isa<arith::ConstantOp>(visitedOp) ||
-            (excludeChainOps.count(visitedOp) &&
-             visitedOp->getNumRegions() == 0 &&
-             isMemoryEffectFree(visitedOp)))
-          reusable.push_back(visitedOp);
+        if (isa<arith::ConstantOp>(visitedOp)) {
+          visitedOps.remove(visitedOp);
+        }
       }
-      for (auto reusableOp : reusable)
-        visitedOps.remove(reusableOp);
     });
     if (unrollOpTrees.size() == 0)
       return;
@@ -3047,7 +3176,8 @@ public:
       if (v.getDefiningOp() != cond.getOperation() || !v.hasOneUse())
         return exit;
     for (auto skip : {cond.thenYield(), cond.elseYield()}) {
-      auto update = skip == cond.thenYield() ? cond.elseYield() : cond.thenYield();
+      auto update =
+          skip == cond.thenYield() ? cond.elseYield() : cond.thenYield();
       auto forwards = [&](unsigned i) {
         auto arg = loop.getRegionIterArgs()[i];
         auto index = cast<OpResult>(exit.getOperand(i)).getResultNumber();
@@ -3065,13 +3195,13 @@ public:
     return exit;
   }
 
-  void createLoadStore(scf::ForOp &forOp, scf::YieldOp yieldOp, unsigned resultNo,
-                       int i,
+  void createLoadStore(scf::ForOp &forOp, scf::YieldOp yieldOp,
+                       unsigned resultNo, int i,
                        SmallVector<Operation *> &storeOps) {
     OpBuilder builder(yieldOp);
-    Value yield = yieldOp.getOperand(resultNo);
+
     auto loc = yieldOp->getLoc();
-    Type yieldType = yield.getType();
+    Type yieldType = yieldOp.getOperand(resultNo).getType();
     Type yieldElemType = getElementTypeOrSelf(yieldType);
     int64_t vecSize = getNumInVector(yieldElemType);
     Type ptrTy = createPointerType(yieldType, vecSize);
@@ -3110,12 +3240,14 @@ public:
       // The load must dominate all consumers in the updating region.
       // The unchanged sibling, if any, still forwards its own iter_args.
       Block *block = yieldOp->getBlock();
-      inputLoadOp->moveBefore(&block->front());
+      if (&block->front() != inputLoadOp.getOperation())
+        inputLoadOp->moveBefore(&block->front());
       auto forArg = forOp.getRegionIterArgs()[i];
       forArg.replaceUsesWithIf(inputLoadOp, [&](OpOperand &operand) {
-        return block->getParent()->isAncestor(operand.getOwner()->getParentRegion());
+        return block->getParent()->isAncestor(
+            operand.getOwner()->getParentRegion());
       });
-      yield = yieldOp.getOperand(resultNo);
+      Value yield = yieldOp.getOperand(resultNo);
       // Create Store for Output
       auto outputStoreOp = builder.create<triton::xpu::StoreOp>(
           loc, newAllocaOp, yield, Value(), Value(), tensorColSize, false,
@@ -3199,7 +3331,9 @@ public:
                 auto exit = cast<scf::YieldOp>(forBlock.getTerminator());
                 auto update = getStateUpdate(forOp, exit);
                 for (auto [i, value] : llvm::enumerate(exit.getOperands())) {
-                  unsigned index = update == exit ? i : cast<OpResult>(value).getResultNumber();
+                  unsigned index =
+                      update == exit ? i
+                                     : cast<OpResult>(value).getResultNumber();
                   createLoadStore(forOp, update, index, i, storeOps);
                 }
                 // Unroll control
@@ -3239,6 +3373,11 @@ public:
     SetVector<Operation *> excludeChainOps;
     getExcludeChainOps(m, excludeChainOps);
     m.walk([&](triton::xpu::ReduceOp reduceOp) {
+      // This rewrite folds corresponding lanes from successive last-dimension
+      // slices. On any other reduction axis those lanes belong to different
+      // output elements and must remain independent.
+      if (!isReduceOnLastAxis(reduceOp))
+        return;
       ReduceOpHelper helper(reduceOp);
       OpBuilder builder(reduceOp);
       auto loc = reduceOp->getLoc();
@@ -3273,10 +3412,6 @@ public:
                           reduceOp.getInputTypes()[0], numCol, numUnroll,
                           /*loopResults=*/reduceOperandNum)
                 .iterNum;
-        // Reusing the producer must not change the grouping of floating-point
-        // additions merely because the consumer DAG is now cheaper.
-        if (auto saved = reduceOp->getAttrOfType<IntegerAttr>("xpu.pre_cache_iter_num"))
-          iterNum = saved.getInt();
         if (iterNum <= 1)
           return;
         // 1. Copy Defined Op Chain of Reduce Operand for InitArgs
@@ -3530,108 +3665,13 @@ public:
     unrollControl(context, unrollOpTrees, plan, /*postReduce=*/true);
   }
 
-  // Reuse a rounded elementwise producer shared by several reductions and the
-  // epilogue. Materialize it in a fresh LM buffer before splitting consumer
-  // DAGs; otherwise each consumer clones the same arithmetic and cast chain.
-  // This schedule is independently selectable and keeps the rounded value.
-  void cacheReductionProducer(ModuleOp &m, MLIRContext *context) {
-    if (!m->hasAttr("flagtree.reduction_reuse"))
-      return;
-    // Freeze each original within-core reduction plan before changing any
-    // producer. Resource validation still applies to the resulting kernel;
-    // this does not promise equivalence across separately chosen layouts.
-    SetVector<Operation *> originalExcluded;
-    getExcludeChainOps(m, originalExcluded);
-    m.walk([&](triton::xpu::ReduceOp reduce) {
-      int64_t columns = 1, unroll = 1;
-      getUnrollInfoReduce(reduce, columns, unroll);
-      if (!canTile(reduce, reduce.getInputTypes()[0], columns, unroll))
-        return;
-      SetVector<Operation *> visited, probe;
-      SmallVector<SetVector<Operation *>> trees;
-      for (unsigned i = 0; i + 1 < reduce.getNumOperands(); ++i)
-        if (auto *def = reduce.getOperands()[i].getDefiningOp())
-          getDAG(def, visited, trees, originalExcluded, false);
-      for (auto &tree : trees)
-        for (auto *op : tree)
-          probe.insert(op);
-      int64_t iterations = decideIterNum("reduce", reduce, probe,
-          reduce.getInputTypes()[0], columns, unroll,
-          reduce.getNumOperands() - 1).iterNum;
-      reduce->setAttr("xpu.pre_cache_iter_num", OpBuilder(context).getI64IntegerAttr(iterations));
-    });
-    SmallVector<triton::xpu::VExtFOp> candidates;
-    m.walk([&](triton::xpu::VExtFOp ext) {
-      auto narrow = ext.getOperand().getDefiningOp<triton::xpu::VTruncFOp>();
-      if (!narrow || !narrow.getOperand().getDefiningOp<triton::xpu::VvaddFOp>() ||
-          ext.getResult().hasOneUse())
-        return;
-      auto ty = dyn_cast<RankedTensorType>(ext.getType());
-      if (!ty || ty.getRank() != 2 || !isa<VectorType>(ty.getElementType()) ||
-          !getElementTypeOrSelf(ty.getElementType()).isF32())
-        return;
-      auto layout = dyn_cast_or_null<triton::xpu::ClusterLayoutAttr>(ty.getEncoding());
-      // One row per core avoids a second row-stride contract in the cache.
-      // Bound the additional LM allocation independently of the register tile.
-      if (!layout || layout.getSizePerCore()[0] != 1 ||
-          getTotalElemsPerThread(ty) * getNumInVector(ty.getElementType()) > 1024)
-        return;
-      candidates.push_back(ext);
-    });
-    for (auto ext : candidates) {
-      auto ty = cast<RankedTensorType>(ext.getType());
-      auto narrowTy = cast<RankedTensorType>(ext.getOperand().getType());
-      // The value has already crossed the model's FP16 rounding boundary.
-      // Storing that exact rounded representation halves the extra LM budget;
-      // storing FP32 can otherwise force a multi-core row despite eliminating
-      // arithmetic. Widen after loading, preserving every numerical boundary.
-      // BF16 has separate placement rules: retain its existing FP32 cache.
-      bool packedHalf = m->hasAttr("flagtree.reduction_half_cache") &&
-                        getElementTypeOrSelf(narrowTy.getElementType()).isF16();
-      auto cacheTy = packedHalf ? narrowTy : ty;
-      Value stored = packedHalf ? ext.getOperand() : ext.getResult();
-      int64_t lanes = getNumInVector(cacheTy.getElementType());
-      OpBuilder builder(ext);
-      builder.setInsertionPointAfter(ext);
-      auto buffer = builder.create<triton::xpu::AllocaOp>(
-          ext.getLoc(), createPointerType(cacheTy, lanes), getTensorSize(cacheTy) * lanes);
-      auto store = builder.create<triton::xpu::StoreOp>(
-          ext.getLoc(), buffer, stored, Value(), Value(), -1, false,
-          Dtype::UNKNOWN, MemorySyncMode::SYNC);
-      auto load = builder.create<triton::xpu::LoadOp>(
-          ext.getLoc(), cacheTy, buffer, Value(), Value(), Value(), 1,
-          -1, false, false, false, MemorySyncMode::SYNC);
-      Value reused = load;
-      if (packedHalf)
-        reused = builder.create<triton::xpu::VExtFOp>(ext.getLoc(), ty, load);
-      ext.getResult().replaceUsesWithIf(reused, [&](OpOperand &use) {
-        return use.getOwner() != store.getOperation();
-      });
-      if (packedHalf) {
-        ext.erase();
-        m->setAttr("xpu.rounded_half_cache", builder.getUnitAttr());
-      }
-      SetVector<Operation *> excluded, visited;
-      getExcludeChainOps(m, excluded);
-      SmallVector<SetVector<Operation *>> trees;
-      getDAG(store, visited, trees, excluded);
-      if (!trees.empty()) {
-        auto plan = planIterNums(trees, "reduction-producer-cache");
-        unrollControl(context, trees, plan);
-      }
-      m->setAttr("xpu.fast_producer_reuse", builder.getUnitAttr());
-    }
-  }
-
   void reductionUnrollControl(ModuleOp &m, MLIRContext *context) {
-    cacheReductionProducer(m, context);
     // 1. Unroll Control for Reduce For
     forUnrollControl(m, context);
     // 2. Create For for ReduceWithinCore
     createReduceWithinCore(m, context);
     // 3. Deal with BroadCastOp/ReduceOp to StoreOp
     postReduceUnrollControl(m, context);
-    eraseUnusedRowValues(m);
     // 4. Calculate discrete offset in the runtime
     createDiscreteOffset(m);
     // 5. Check Def-Use Shape Match

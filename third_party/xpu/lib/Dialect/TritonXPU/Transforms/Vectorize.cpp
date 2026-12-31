@@ -11,7 +11,6 @@
 #include "triton/Analysis/VectorizabilityAnalysis.h"
 #include "triton/Dialect/TritonXPU/IR/Dialect.h"
 #include "triton/Dialect/TritonXPU/Transforms/Passes.h"
-#include "triton/Dialect/TritonXPU/Transforms/ReconcileLayoutUtils.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -477,14 +476,6 @@ struct TritonXPUVectorizePass
             auto newBinOp = createBinVectorizedOp(binOp, newVectorizedTensorTy);
             binOp.replaceAllUsesWith(newBinOp.getResult());
             binOp.erase();
-          })
-          .Case<math::FmaOp>([&](auto fmaOp) {
-            OpBuilder builder(fmaOp);
-            auto vector = builder.create<triton::xpu::VMacFOp>(
-                fmaOp.getLoc(), getVectorType(fmaOp.getType()),
-                fmaOp.getA(), fmaOp.getB(), fmaOp.getC());
-            fmaOp.replaceAllUsesWith(vector.getResult());
-            fmaOp.erase();
           })
           .Case<MATH_UNARY_OP>([&](auto unaryOp) {
             auto newVectorizedTensorTy =
@@ -1799,16 +1790,17 @@ struct TritonXPUVectorizePass
               canSVOpt = false;
               return;
             }
-            Operation *lhs = layoutSource(vBinOp.getLhs());
-            Operation *rhs = layoutSource(vBinOp.getRhs());
-            bool scalarLhs = SVOptimization_Cond(lhs);
-            bool scalarRhs = SVOptimization_Cond(rhs);
+            auto lDefineOp =
+                vBinOp.getLhs().getDefiningOp(); // getLhs define op
+            auto rDefineOp = vBinOp.getRhs().getDefiningOp();
 
-            // getUsers traverses layout conversions. Match the same producer
-            // here before removing its broadcast or changing the operand kind.
-            if (scalarLhs != scalarRhs &&
-                ((scalarLhs && lhs == op) || (scalarRhs && rhs == op))) {
-              vBinOps[vBinOp] = scalarLhs ? ElemState::SV : ElemState::VS;
+            bool lCond = SVOptimization_Cond(lDefineOp);
+            bool rCond = SVOptimization_Cond(rDefineOp);
+
+            bool opIsLhs = lDefineOp == op;
+
+            if ((opIsLhs ? lCond : rCond) && (lCond != rCond)) {
+              vBinOps[vBinOp] = opIsLhs ? ElemState::SV : ElemState::VS;
             } else {
               canSVOpt = false;
             }
@@ -1869,18 +1861,27 @@ struct TritonXPUVectorizePass
         // translation on the residual unrealized_conversion_cast.
         if (isa_and_nonnull<triton::xpu::ConvertLayoutOp,
                             triton::xpu::BroadcastOp>(defOp) &&
-            operand != src && layoutSource(operand) == vBCOp.getOperation()) {
+            operand != src && tracesToBroadcast(operand, vBCOp)) {
           operand.replaceAllUsesWith(src);
         }
       }
     }
   }
 
-  Operation *layoutSource(Value operand) {
+  // Returns true if `operand` is produced by `vBCOp`, either directly or
+  // through a chain of convert_layout ops.
+  bool tracesToBroadcast(Value operand, triton::xpu::BroadcastOp vBCOp) {
     Operation *defOp = operand.getDefiningOp();
-    while (auto cvt = dyn_cast_if_present<triton::xpu::ConvertLayoutOp>(defOp))
-      defOp = cvt.getSrc().getDefiningOp();
-    return defOp;
+    while (defOp) {
+      if (defOp == vBCOp.getOperation())
+        return true;
+      if (auto cvtOp = dyn_cast<triton::xpu::ConvertLayoutOp>(defOp)) {
+        defOp = cvtOp.getSrc().getDefiningOp();
+        continue;
+      }
+      break;
+    }
+    return false;
   }
 
   // To check if the SVOptimization(Own) was successful.
@@ -2440,6 +2441,13 @@ struct TritonXPUVectorizePass
         unordered = false;
         return;
       }
+      // A lane mask can select BF16 loads before a reduction whose
+      // result goes straight to GM, without any BF16 LM store.
+      if (isa<arith::SelectOp, triton::xpu::VSelectOp>(op)) {
+        DenseSet<Operation *> visited;
+        if (tleDependsOnLaneIndex(op->getOperand(0), visited))
+          unordered = false;
+      }
       if (!op->hasAttr("xpu.lm_bf16"))
         return;
       ++bf16Ops;
@@ -2458,152 +2466,6 @@ struct TritonXPUVectorizePass
     });
     LLVM_DEBUG(llvm::dbgs() << "[Vectorization]: Apply TLE BF16<->FP32 "
                                "unordered placement.\n");
-  }
-
-  // A contiguous column buffer is already in LM. Keep it in vector registers
-  // when broadcasting over rows, instead of loading every lane into a scalar
-  // register and packing it back. The scalar path remains necessary for masks,
-  // discrete pointers and lane-permuted BF16 boundaries.
-  void vectorizeLMBroadcastSource(ModuleOp &mod) {
-    // The caller guarantees read-only, non-aliasing column arguments. Reserve
-    // the same upper SM window as TLE staging, never the reduction scratch.
-    // Refuse kernels already using either staging allocator.
-    bool shared = mod->hasAttr("flagtree.row_shared");
-    mod.walk([&](Operation *op) {
-      if (isa<triton::xpu::StageSMOp>(op) || op->hasAttr("xpu.mem_scope"))
-        shared = false;
-    });
-    int64_t smTop = 256 * 1024;
-    SmallVector<triton::xpu::BroadcastOp> broadcasts;
-    mod.walk([&](triton::xpu::BroadcastOp op) { broadcasts.push_back(op); });
-    for (auto bc : broadcasts) {
-      auto resultTy = dyn_cast<RankedTensorType>(bc.getType());
-      auto srcTy = dyn_cast<RankedTensorType>(bc.getSrc().getType());
-      if (!resultTy || !srcTy || srcTy.getRank() != 2 ||
-          srcTy.getShape()[0] != 1 || srcTy.getShape()[1] <= 1 ||
-          !isa<VectorType>(resultTy.getElementType()) ||
-          isa<VectorType>(srcTy.getElementType()))
-        continue;
-      SmallVector<Operation *> chain;
-      Value source = bc.getSrc();
-      while (auto cvt = source.getDefiningOp<triton::xpu::ConvertLayoutOp>()) {
-        auto inTy = dyn_cast<RankedTensorType>(cvt.getOperand().getType());
-        auto outTy = cast<RankedTensorType>(source.getType());
-        if (!inTy || inTy != outTy)
-          break;
-        chain.push_back(cvt);
-        source = cvt.getOperand();
-      }
-      auto ext = source.getDefiningOp<arith::ExtFOp>();
-      if (ext) {
-        chain.push_back(ext);
-        source = ext.getIn();
-      }
-      auto load = source.getDefiningOp<triton::xpu::LoadOp>();
-      auto loadTy = dyn_cast<RankedTensorType>(source.getType());
-      if (!load || !loadTy || loadTy.getRank() != 2 ||
-          loadTy.getShape() != srcTy.getShape() ||
-          loadTy.getEncoding() != srcTy.getEncoding() ||
-          load.getIsDiscrete() || load.getMask() ||
-          load.getOther() || load.getIndex() || load.getBf16Tofp32Unordered())
-        continue;
-      // GM continuity and LM continuity are different properties. Unknown
-      // GM offsets can still be staged into a dense, fresh local allocation.
-      // Recognize only that direct unmasked staging chain; views, indexed
-      // loads, padded rows and strided staging keep their existing path.
-      auto staged = load.getPtr().getDefiningOp<triton::xpu::GM2LMOp>();
-      auto allocation = staged && staged.getBufPtr()
-                            ? staged.getBufPtr().getDefiningOp<triton::xpu::AllocaOp>()
-                            : triton::xpu::AllocaOp();
-      // In the normal pipeline Alloca runs after Vectorize. An unallocated
-      // ordinary GM2LM receives the same dense alloca there; never apply this
-      // to a user-provided view or a special/discrete staging mode.
-      bool denseAllocation = staged && (!staged.getBufPtr() ||
-                             (allocation && allocation.getType() == load.getPtr().getType() &&
-                              allocation.getSize() == getTotalElemsPerThread(loadTy)));
-      bool denseStaging = load.getStride() == INT32_MIN && staged && denseAllocation &&
-                          !staged.getLen() && !staged.getOther() &&
-                          !staged.getSVOpt() && !staged.getAtomicSim() &&
-                          staged.getOffsetState() == static_cast<int32_t>(OffsetState::Unknown) &&
-                          staged.getFixedStride() == INT32_MIN &&
-                          staged.getTensorColSize() == -1;
-      if (load.getStride() != 1 && !denseStaging)
-        continue;
-      Type elem = loadTy.getElementType();
-      if (!(elem.isF16() || elem.isF32()) ||
-          (ext && !(elem.isF16() && srcTy.getElementType().isF32())) ||
-          (!ext && elem != srcTy.getElementType()))
-        continue;
-      auto ptrTy = dyn_cast<RankedTensorType>(load.getPtr().getType());
-      if (!ptrTy || ptrTy.getShape() != loadTy.getShape())
-        continue;
-      auto ptrElem = dyn_cast<PointerType>(ptrTy.getElementType());
-      if (!ptrElem || ptrElem.getAddressSpace() != 0 ||
-          ptrElem.getPointeeType() != elem)
-        continue;
-      unsigned width = 512 / elem.getIntOrFloatBitWidth();
-      if (getTotalElemsPerThread(loadTy) == 0 ||
-          getTotalElemsPerThread(loadTy) % width != 0 ||
-          loadTy.getShape().back() % width != 0)
-        continue;
-      OpBuilder builder(bc);
-      auto *vectorLoad = builder.clone(*load.getOperation());
-      if (denseStaging)
-        cast<triton::xpu::LoadOp>(vectorLoad).setStride(1);
-      vectorLoad->getResult(0).setType(getVectorType(loadTy));
-      auto gm = load.getPtr().getDefiningOp<triton::xpu::GM2LMOp>();
-      auto addptr = gm ? gm.getPtr().getDefiningOp<triton::AddPtrOp>() : triton::AddPtrOp();
-      auto splat = addptr ? addptr.getPtr().getDefiningOp<triton::SplatOp>() : triton::SplatOp();
-      Value offset = addptr ? addptr.getOffset() : Value();
-      while (offset) {
-        if (auto cvt = offset.getDefiningOp<triton::xpu::ConvertLayoutOp>())
-          offset = cvt.getOperand();
-        else if (auto expand = offset.getDefiningOp<triton::ExpandDimsOp>())
-          offset = expand.getSrc();
-        else
-          break;
-      }
-      auto range = offset ? offset.getDefiningOp<triton::xpu::MakeRangeOp>() : triton::xpu::MakeRangeOp();
-      int64_t columns = loadTy.getShape()[1];
-      int64_t bytes = columns * elem.getIntOrFloatBitWidth() / 8;
-      if (shared && gm && !gm.getLen() && !gm.getOther() &&
-          gm.getOffsetState() == 1 && splat && isa<BlockArgument>(splat.getSrc()) &&
-          range && range.getStart() == 0 && range.getEnd() == columns &&
-          !range.getLoopIndex() && !range.getUnrollIndex() && columns <= 2048 && bytes % 64 == 0 &&
-          smTop - bytes >= 128 * 1024 &&
-          isa<triton::FuncOp>(bc->getParentOp())) {
-        smTop -= bytes;
-        auto i32 = builder.getI32Type();
-        auto len = builder.create<arith::ConstantIntOp>(bc.getLoc(), i32, columns);
-        auto smOffset = builder.create<arith::ConstantIntOp>(bc.getLoc(), i32, smTop);
-        auto smElem = PointerType::get(elem, 2);
-        auto stage = builder.create<triton::xpu::StageSMOp>(
-            bc.getLoc(), smElem, splat.getSrc(), len, smOffset, len, MemorySyncMode::SYNC);
-        stage->setAttr("xpu.readonly_column", builder.getUnitAttr());
-        auto smTy = RankedTensorType::get(ptrTy.getShape(), smElem, ptrTy.getEncoding());
-        Value base = builder.create<triton::SplatOp>(bc.getLoc(), smTy, stage);
-        Value ptr = builder.create<triton::AddPtrOp>(bc.getLoc(), smTy, base, addptr.getOffset());
-        vectorLoad->setOperand(0, ptr);
-        vectorLoad->moveAfter(ptr.getDefiningOp());
-        vectorLoad->setAttr("xpu.shared_column", builder.getUnitAttr());
-        mod->setAttr("xpu.row_shared_bytes", builder.getI64IntegerAttr(256 * 1024 - smTop));
-      }
-      Value value = vectorLoad->getResult(0);
-      builder.setInsertionPointAfter(vectorLoad);
-      if (ext)
-        value = builder.create<triton::xpu::VExtFOp>(
-            ext.getLoc(), getVectorType(srcTy), value);
-      bc.getSrcMutable().assign(value);
-      bc->setAttr("xpu.fast_interface", builder.getStringAttr("lm_vector_broadcast"));
-      // Do not mutate another user's scalar chain or read its dead pointers.
-      for (Operation *op : chain)
-        if (op->use_empty())
-          op->erase();
-      if (load->use_empty())
-        load->erase();
-      if (gm && gm->use_empty())
-        gm->erase();
-    }
   }
 
   void collapseTLEBroadcastSource(ModuleOp &mod) {
@@ -2992,6 +2854,9 @@ struct TritonXPUVectorizePass
     // unconditionally. The encoded producer is what the chain actually is, so
     // that is the type the decision has to see.
     mod.walk([&](triton::StoreOp storeOp) {
+      // A packed store has no per-lane predicate.
+      if (storeOp.getMask())
+        return;
       if (!storeOp.getPtr().getDefiningOp<triton::xpu::TLELocalPtrOp>())
         return;
       Value encoded = storeOp.getValue();
@@ -3013,7 +2878,6 @@ struct TritonXPUVectorizePass
     // The chains feeding the TLE segment's [1xN] broadcasts are still scalar at
     // this point; pull them into vector form so the broadcast does not have to
     // pack its source lane by lane.
-    vectorizeLMBroadcastSource(mod);
     collapseTLEBroadcastSource(mod);
     // After every TLE memory op has its final form: the decision needs to see
     // whether any plain tle_vload/tle_vstore is left.
@@ -3027,6 +2891,11 @@ struct TritonXPUVectorizePass
     // Eliminate CvtOp in VVOp Path
     if (cvtOp_clean) {
       mod.walk([&](triton::xpu::ConvertLayoutOp cvtOp) { cvtOpclean(cvtOp); });
+    }
+
+    // Div -> Mul
+    if (Div2Mul) {
+      mod.walk([&](triton::xpu::VvdivFOp vvdivFOp) { VvdivToVvmul(vvdivFOp); });
     }
 
     // SV Optimization offline
@@ -3088,24 +2957,11 @@ struct TritonXPUVectorizePass
       Value expVal = nullptr;
       auto addLhsOp = addOp.getLhs().getDefiningOp();
       auto addRhsOp = addOp.getRhs().getDefiningOp();
-      // The "1.0" added to exp may be a different VConstOp than the divisor's
-      // numerator; compare splat values instead of op pointers.
-      auto isSplatOne = [](Value v) -> bool {
-        auto def = v.getDefiningOp();
-        if (!def)
-          return false;
-        if (auto vc = dyn_cast<triton::xpu::VConstOp>(def)) {
-          if (auto dense = dyn_cast<DenseFPElementsAttr>(vc.getValue())) {
-            return dense.isSplat() && dense.getSplatValue<APFloat>().convertToFloat() == 1.0f;
-          }
-        }
-        return false;
-      };
       if (isa_and_nonnull<triton::xpu::VExpFOp>(addLhsOp) &&
-          isSplatOne(addOp.getRhs())) {
+          addRhsOp == lhsOp) {
         expVal = addOp.getLhs();
       } else if (isa_and_nonnull<triton::xpu::VExpFOp>(addRhsOp) &&
-                 isSplatOne(addOp.getLhs())) {
+                 addLhsOp == lhsOp) {
         expVal = addOp.getRhs();
       }
       if (!expVal)
@@ -3117,25 +2973,9 @@ struct TritonXPUVectorizePass
       // We pass the exp's input directly (which is -x*log2e) to VSigmoidFOp.
       auto expOp = expVal.getDefiningOp<triton::xpu::VExpFOp>();
       Value negXLog2e = expOp.getValue();
-      // Verify it's a negation of x*log2e. The vendor pattern expects the
-      // scalar-vector form svsubf(0, x*log2e); a full-vector `-x` (the common
-      // case in elementwise kernels) stays as vvsubf(0, x*log2e) after SV
-      // optimization, so accept that form too with a zero splat LHS.
-      if (!negXLog2e.getDefiningOp<triton::xpu::SvsubFOp>()) {
-        auto vsub = negXLog2e.getDefiningOp<triton::xpu::VvsubFOp>();
-        if (!vsub)
-          return;
-        auto lhsDef = vsub.getLhs().getDefiningOp();
-        bool lhsIsZero = false;
-        if (auto vconst = dyn_cast_or_null<triton::xpu::VConstOp>(lhsDef)) {
-          if (auto dense = dyn_cast<DenseFPElementsAttr>(vconst.getValue())) {
-            lhsIsZero = dense.isSplat() &&
-                        dense.getSplatValue<APFloat>().convertToFloat() == 0.0f;
-          }
-        }
-        if (!lhsIsZero)
-          return;
-      }
+      // Verify it's from svsubf (negation pattern)
+      if (!negXLog2e.getDefiningOp<triton::xpu::SvsubFOp>())
+        return;
 
       // Pattern matched! Replace with VSigmoidFOp
       // VSigmoidFOp input is -x*log2e (ready for exp2)
@@ -3151,14 +2991,8 @@ struct TritonXPUVectorizePass
       LLVM_DEBUG(llvm::dbgs() << "[Vectorization]: Sigmoid Fusion applied.\n");
     });
 
-    // Div -> Mul
-    if (Div2Mul) {
-      mod.walk([&](triton::xpu::VvdivFOp vvdivFOp) { VvdivToVvmul(vvdivFOp); });
-    }
-
     // MAC Optimization offline
-    auto fpFusion = mod->getAttrOfType<BoolAttr>("triton_xpu.enable_fp_fusion");
-    if (VMAC_Fusion && fpFusion && fpFusion.getValue()) {
+    if (VMAC_Fusion) {
       mod.walk([&](triton::xpu::VvmulFOp vvmulFOp) { // must walk after svOpt
         vvmulFOps.insert(vvmulFOp);
       });
@@ -3183,35 +3017,6 @@ struct TritonXPUVectorizePass
       if (failed(applyPatternsGreedily(mod, std::move(patterns))))
         signalPassFailure();
     }
-
-    // Late cleanup: an arith.cmpf whose operands were retyped *after* its own
-    // visit stays an arith op over vector operands and fails verification
-    // ("result type has i1 element type and same shape as operands").
-    // Rewrite the leftovers into VCmpFOp now that the types are final.
-    {
-      SmallVector<arith::CmpFOp> lateCmps;
-      mod.walk([&](arith::CmpFOp op) {
-        if (isa<VectorType>(getElementTypeOrSelf(op.getLhs().getType())))
-          lateCmps.push_back(op);
-      });
-      for (arith::CmpFOp cmpFOp : lateCmps) {
-        Type rhsTy = cmpFOp.getRhs().getType();
-        Type elemTy = getElementTypeOrSelf(getElementTypeOrSelf(rhsTy));
-        Type newVectorizedTensorTy = getVectorType(
-            cmpFOp.getResult().getType(), elemTy.getIntOrFloatBitWidth());
-        OpBuilder builder(cmpFOp);
-        auto newCmpFOp = builder.create<triton::xpu::VCmpFOp>(
-            cmpFOp.getLoc(), newVectorizedTensorTy, cmpFOp.getPredicate(),
-            cmpFOp.getLhs(), cmpFOp.getRhs());
-        cmpFOp.replaceAllUsesWith(newCmpFOp.getResult());
-        cmpFOp.erase();
-      }
-    }
-
-    // Vectorization retypes tensor ops to vector<16 x T>; a value that crosses a
-    // loop-carried boundary can keep a tensor encoding while its sibling was
-    // retyped, so reconcile once more before the verifier runs.
-    reconcileClusterLayouts(mod);
 
     LLVM_DEBUG(llvm::dbgs() << __FILE__ << " END\n" << mod << "\n");
   }

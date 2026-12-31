@@ -109,7 +109,6 @@ include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/include) # For #include "
 include_directories(BEFORE ${CMAKE_CURRENT_BINARY_DIR}/include)
 
 add_subdirectory(device)
-add_subdirectory(tools/xpu-dma-opt)
 add_subdirectory(include)
 
 # The XPU-owned TritonGPUIR Dialect.cpp replacement
@@ -147,7 +146,7 @@ endif()
 #
 # Deferred for the same reason as above: the targets do not exist yet here.
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL
-  add_dependencies triton TritonXPUTableGen TritonXPUAttrDefsIncGen xpu-dma-opt)
+  add_dependencies triton TritonXPUTableGen TritonXPUAttrDefsIncGen)
 
 add_subdirectory(lib)
 
@@ -177,7 +176,6 @@ target_link_libraries(TritonShareForXPU INTERFACE
 if(TRITON_BUILD_PYTHON_MODULE)
     add_triton_plugin(TritonXPU
       ${CMAKE_CURRENT_SOURCE_DIR}/triton_xpu.cc
-      ${CMAKE_CURRENT_SOURCE_DIR}/RowSoftmax.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/lib/Target/LLVMXPU/GroupedExp/KL3GroupedExp.cpp
 
       DEPENDS
@@ -188,6 +186,7 @@ if(TRITON_BUILD_PYTHON_MODULE)
       TritonXPUTransformsIncGen       # triton/Dialect/TritonXPU/Transforms/Passes.h.inc
       TT2TTXConversionPassIncGen      # triton/Conversion/TritonToTritonXPU/Passes.h.inc
       TTX2LLVMConversionPassIncGen    # triton/Conversion/TritonXPUToLLVM/Passes.h.inc
+      libdevice-xpu3                  # backend/xpu3/lib/libdevice-xpu3.bc
 
       LINK_LIBS
       TritonXPUTransforms

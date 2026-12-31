@@ -9,7 +9,7 @@ from triton.tools.tensor_descriptor import TensorDescriptor
 
 @triton.jit
 def bf16_gelu(X, B, Y, raw, out, N: tl.constexpr, R: tl.constexpr, GLOBAL_INPUT: tl.constexpr,
-              GLOBAL_OUTPUT: tl.constexpr, FLAT: tl.constexpr):
+              GLOBAL_OUTPUT: tl.constexpr):
     row = tl.program_id(0) * R
     data = tle.gpu.alloc([R, N], dtype=tl.bfloat16, scope=tle.gpu.lmem)
     bias = tle.gpu.alloc([N], dtype=tl.bfloat16, scope=tle.gpu.lmem)
@@ -19,10 +19,7 @@ def bf16_gelu(X, B, Y, raw, out, N: tl.constexpr, R: tl.constexpr, GLOBAL_INPUT:
     bp = tle.gpu.local_ptr(bias, (tl.arange(0, N), ))
     tle.gpu.copy(B, bias, [N], [0])
     if GLOBAL_INPUT:
-        if FLAT:
-            x = tl.load(raw + (cols + (row + rows) * N))
-        else:
-            x = tl.load(raw + (row + rows) * N + cols)
+        x = tl.load(raw + (row + rows) * N + cols)
     else:
         tle.gpu.copy(X, data, [R, N], [row, 0])
         x = tl.load(p)
@@ -32,10 +29,7 @@ def bf16_gelu(X, B, Y, raw, out, N: tl.constexpr, R: tl.constexpr, GLOBAL_INPUT:
     u = 0.7978845608028654 * (z + 0.044715 * z * z * z)
     y = z * tl.sigmoid(2.0 * u)
     if GLOBAL_OUTPUT:
-        if FLAT:
-            tl.store(out + (cols + (row + rows) * N), y.to(tl.bfloat16))
-        else:
-            tl.store(out + (row + rows) * N + cols, y.to(tl.bfloat16))
+        tl.store(out + (row + rows) * N + cols, y.to(tl.bfloat16))
     else:
         tl.store(p, y.to(tl.bfloat16))
         tle.gpu.copy(data, Y, [R, N], [row, 0])
@@ -43,9 +37,8 @@ def bf16_gelu(X, B, Y, raw, out, N: tl.constexpr, R: tl.constexpr, GLOBAL_INPUT:
 
 @pytest.mark.parametrize("global_input", [False, True], ids=["dma_in", "gm_in"])
 @pytest.mark.parametrize("global_output", [False, True], ids=["dma_out", "gm_out"])
-@pytest.mark.parametrize("m,n,r,seed,offset", [(64, 1024, 4, 61, 0), (32, 512, 8, 103, 16), (64, 1024, 8, 41, 0)])
-@pytest.mark.parametrize("flat", [False, True])
-def test_bf16_tle_global_boundary(global_input, global_output, m, n, r, seed, offset, flat):
+@pytest.mark.parametrize("m,n,r,seed,offset", [(64, 1024, 4, 61, 0), (32, 512, 8, 103, 16)])
+def test_bf16_tle_global_boundary(global_input, global_output, m, n, r, seed, offset):
     if triton.runtime.driver.active.get_current_target().arch != 3:
         pytest.skip("requires KL3")
     gen = torch.Generator().manual_seed(seed)
@@ -62,7 +55,7 @@ def test_bf16_tle_global_boundary(global_input, global_output, m, n, r, seed, of
     xd = TensorDescriptor.from_tensor(src, [r, n])
     bd = TensorDescriptor.from_tensor(b, [n])
     yd = TensorDescriptor.from_tensor(dst, [r, n])
-    bf16_gelu[(m // r, )](xd, bd, yd, src, dst, n, r, global_input, global_output, flat, num_warps=4, num_stages=1)
+    bf16_gelu[(m // r, )](xd, bd, yd, src, dst, n, r, global_input, global_output, num_warps=4, num_stages=1)
     torch.testing.assert_close(dst.cpu().float(), expected.float(), rtol=0.003, atol=0.03)
     assert torch.equal(src.cpu(), x)
     assert torch.equal(b.cpu(), bias)

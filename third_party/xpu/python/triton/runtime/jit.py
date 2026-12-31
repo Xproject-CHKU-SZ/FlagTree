@@ -17,6 +17,7 @@ from types import ModuleType
 from .. import knobs
 from .driver import driver
 from . import _async_compile
+from ._distributed import DistributedRtContext
 from .._utils import find_paths_if, get_iterable_path, type_canonicalisation_dict, is_namedtuple
 from .cache import get_cache_key
 from triton._C.libtriton import get_cache_invalidating_env_vars, native_specialize_impl
@@ -398,6 +399,14 @@ def serialize_specialization_data(name, signature, constants, attrs, options, ke
     return serialized_obj
 
 
+def _specialize_xpu_argument(backend, arg, is_const, specialize, align):
+    if isinstance(arg, DistributedRtContext):
+        # Match the context's indexing order (DevMem, DevComm). Keep both
+        # handles in the kernel signature and out of the specialization key.
+        return ("i64", "i64"), (None, None)
+    return native_specialize_impl(backend, arg, is_const, specialize, align)
+
+
 def create_function_from_signature(sig, kparams, backend):
     """
     Equivalent to sig.bind followed by apply_defaults. This generates a
@@ -446,7 +455,7 @@ def dynamic_func({", ".join(list(map(arg, sig.parameters.items())) + ["**options
         if param.default is not inspect.Parameter.empty
     }
 
-    specialize_impl = native_specialize_impl
+    specialize_impl = _specialize_xpu_argument if backend.binary_ext == "xpubin" else native_specialize_impl
     func_namespace["specialize_impl"] = specialize_impl
     func_namespace["backend"] = backend
     func_namespace["JITCallable"] = JITCallable
@@ -579,54 +588,35 @@ class JitFunctionInfo:
     jit_function: JITFunction
 
 
-# Replace JITCallable objects with their hash, so the cache key will change if the src is updated
-def _replace_callables(obj):
-    if isinstance(obj, list):
-        return [_replace_callables(arg) for arg in obj]
-    elif is_namedtuple(obj):
-        results = [_replace_callables(arg) for arg in obj]
-        return obj.__class__(*results)
-    elif isinstance(obj, tuple):
-        return tuple(_replace_callables(arg) for arg in obj)
-    elif isinstance(obj, JITCallable):
-        return obj.cache_key
-    return obj
-
-
-def compute_cache_key(kernel_key_cache, specialization, options, constexprs=None):
+def compute_cache_key(kernel_key_cache, specialization, options):
     spec = tuple(specialization)
-    # Python equates 1, True and 1.0, and both signs of zero. Their compile-time
-    # branches can differ. Preserve the canonical key text even in nested values.
-    if constexprs is None:
-        constexprs = (i for i, (ty, _) in enumerate(spec) if ty == "constexpr")
-    for i in constexprs:
-        value = spec[i][1]
-        if type(value) is int or type(value) is str or value is None:
-            continue
-        if type(value) is bool or type(value) is float:
-            spec = spec[:i] + (("constexpr", type(value), repr(value)), ) + spec[i + 1:]
-        else:
-            spec = str(_replace_callables(specialization))
-            break
-    # A warm lookup must select exactly the same key as a cold one.
-    # Tuple equality would conflate e.g. True and 1, also inside options.
-    # Keep the common XPU launch allocation-light. Its field order is fixed
-    # and all its values have distinct, unambiguous types.
-    if len(options) == 3 and tuple(options) == ("debug", "instrumentation_mode", "grid"):
-        debug, mode, grid = options.values()
-        if (type(debug) is bool and type(mode) is str and type(grid) is tuple and 1 <= len(grid) <= 3
-                and type(grid[0]) is int and (len(grid) == 1 or type(grid[1]) is int)
-                and (len(grid) < 3 or type(grid[2]) is int)):
-            key = (spec, (debug, mode, grid))
-        else:
-            key = (spec, str(options))
-    else:
+    # Look the memoized key up under the options dict itself rather than its repr:
+    # `str(options)` costs ~0.5us and this runs on every launch. Two dicts that
+    # differ only in insertion order get separate entries, which only duplicates a
+    # cache line, never returns the wrong kernel.
+    key = (spec, tuple(options.items()))
+    try:
+        cache_key = kernel_key_cache.get(key, None)
+    except TypeError:  # an option value that is not hashable (e.g. a list)
         key = (spec, str(options))
-    cache_key = kernel_key_cache.get(key)
+        cache_key = kernel_key_cache.get(key, None)
     if cache_key is not None:
         return cache_key
 
-    cache_key = str(_replace_callables(specialization)) + str(options)
+    # Replace JITCallable objects with their hash, so the cache key will change if the src is updated
+    def replace_callables(obj):
+        if isinstance(obj, list):
+            return [replace_callables(arg) for arg in obj]
+        elif is_namedtuple(obj):
+            results = [replace_callables(arg) for arg in obj]
+            return obj.__class__(*results)
+        elif isinstance(obj, tuple):
+            return tuple(replace_callables(arg) for arg in obj)
+        elif isinstance(obj, JITCallable):
+            return obj.cache_key
+        return obj
+
+    cache_key = str(replace_callables(specialization)) + str(options)
     kernel_key_cache[key] = cache_key
     return cache_key
 
@@ -664,11 +654,8 @@ class JITFunction(JITCallable, KernelInterface[T]):
 
         name = self.fn.__qualname__
         module = self.fn.__module__
-        # XPUOptions has no cooperative-grid option. Keep the common hook schema.
-        cooperative = getattr(options, "launch_cooperative_grid", False)
-        arg_reprs = ", ".join(f"{key}: {ty}" for key, ty in signature.items())
-        repr = (f"{name}[num_warps={options.num_warps}, num_ctas={options.num_ctas}, num_stages={options.num_stages}, "
-                f"enable_fp_fusion={options.enable_fp_fusion}, launch_cooperative_grid={cooperative}]({arg_reprs})")
+        arg_reprs = ", ".join([f"{param.name}: {ty}" for param, ty in zip(self.params, key[1])])
+        repr = f"{name}[num_warps={options.num_warps}, num_ctas={options.num_ctas}, num_stages={options.num_stages}, enable_fp_fusion={options.enable_fp_fusion}, launch_cooperative_grid={options.launch_cooperative_grid}]({arg_reprs})"
         full_name = get_full_name(self.fn)
 
         specialization_data = serialize_specialization_data(full_name, signature, constants, configs[0], options, key)
@@ -681,7 +668,7 @@ class JITFunction(JITCallable, KernelInterface[T]):
             'num_ctas': options.num_ctas,
             'num_stages': options.num_stages,
             'enable_fp_fusion': options.enable_fp_fusion,
-            'launch_cooperative_grid': cooperative,
+            'launch_cooperative_grid': options.launch_cooperative_grid,
             'extern_libs': options.extern_libs,
             'configs': configs,
             'specialization_data': specialization_data,
@@ -743,11 +730,6 @@ class JITFunction(JITCallable, KernelInterface[T]):
         return options, signature, constexprs, attrs
 
     def run(self, *args, grid, warmup, **kwargs):
-        return self._run(args, kwargs, grid, warmup)
-
-    _default_run = run
-
-    def _run(self, args, kwargs, grid, warmup):
         kwargs["debug"] = kwargs.get("debug", self.debug) or knobs.runtime.debug
         kwargs["instrumentation_mode"] = knobs.compilation.instrumentation_mode
 
@@ -764,10 +746,7 @@ class JITFunction(JITCallable, KernelInterface[T]):
         # the type and the second parameter is the 'specialization' value.
         bound_args, specialization, options = binder(*args, **kwargs)
         if backend.binary_ext == 'xpubin':
-            # XPU uses the grid during compilation. Cache its value, not the
-            # identity of a callable recreated by the operator on every call.
-            # Resolve after binding so constexpr/default arguments are available,
-            # and reuse this exact grid for the eventual device launch.
+            # Cache and launch with the resolved grid, including bound defaults.
             if callable(grid):
                 grid = grid(bound_args)
             if grid is not None:
@@ -775,7 +754,7 @@ class JITFunction(JITCallable, KernelInterface[T]):
             kwargs['grid'] = grid
             options['grid'] = grid
 
-        key = compute_cache_key(kernel_key_cache, specialization, options, self.constexprs)
+        key = compute_cache_key(kernel_key_cache, specialization, options)
         kernel = kernel_cache.get(key, None)
 
         # Kernel is not cached; we have to compile.
@@ -808,46 +787,104 @@ class JITFunction(JITCallable, KernelInterface[T]):
             grid_2 = grid[2] if grid_size > 2 else 1
             if hasattr(kernel, "result"):
                 kernel = kernel.result()
-            runner = kernel.run  # Handle initialization can itself install hooks.
-            runtime = knobs.runtime
-            enter, leave = runtime.launch_enter_hook, runtime.launch_exit_hook
-            # An exit-only subscriber also receives the lazy metadata. Recheck both
-            # chains on each launch, including hooks registered after warmup.
-            if (not runtime.disable_launch_fast_path and type(enter) is knobs.HookChain and not enter.calls
-                    and type(leave) is knobs.HookChain and not leave.calls):
-                if hasattr(runner, "launch_bound"):
-                    runner.launch_bound(grid_0, grid_1, grid_2, stream, kernel.function, kernel.packed_metadata, bound_args)
-                    return kernel
-            launch_metadata = None if enter is None else kernel.launch_metadata(grid, stream, *bound_args.values())
-            runner(grid_0, grid_1, grid_2, stream, kernel.function, kernel.packed_metadata, launch_metadata,
-                   enter, leave, *bound_args.values())
+            # launch kernel
+            enter_hook = knobs.runtime.launch_enter_hook
+            # `launch_metadata` returns None when there is no enter hook, but the
+            # call still unpacks every argument; check the same condition here so a
+            # hook-less launch does not pay for it.
+            launch_metadata = None if enter_hook is None else kernel.launch_metadata(grid, stream, *bound_args.values())
+            kernel.run(grid_0, grid_1, grid_2, stream, kernel.function, kernel.packed_metadata, launch_metadata,
+                       enter_hook, knobs.runtime.launch_exit_hook, *bound_args.values())
         return kernel
 
     def repr(self, _):
         return self._fn_name if self._repr is None else self._repr(_)
 
     def __getitem__(self, grid) -> T:
-        # Memoize only the grid adapter. A second map of compiled kernels could
-        # outlive device_caches.clear(), or disagree about which kwargs are
-        # options and which are named operands. The binder owns that decision.
-        if knobs.runtime.disable_launch_fast_path or type(grid) is not tuple:
-            return super().__getitem__(grid)
+        """The proxy `fn[grid](...)` calls, memoized per grid.
+
+        Contract is `KernelInterface.__getitem__`'s -- the proxy returns the
+        CompiledKernel -- but once a kernel exists for an argument specialization
+        the proxy skips what `run` would re-derive and cannot change: the options
+        dict, the cache-key string, the used-globals check, grid canonicalization,
+        plus building this closure again. Measured on KL3, a 4-argument pointer
+        kernel goes from 22.7us to ~14us of host time per launch.
+
+        Argument specialization still runs every call -- it is what selects the
+        kernel, and no cheap guard can replace it -- so the fast path is sound for
+        any argument set. Anything it does not model falls back to `run`: keyword
+        arguments, a callable grid, pre-run hooks, kernels that close over globals
+        (whose values `run` re-checks), an unhashable grid or specialization, and a
+        `debug` / `instrumentation_mode` knob change.
+        """
+        fallback = lambda *args, **kwargs: self.run(grid=grid, warmup=False, *args, **kwargs)  # noqa: E731
+        if knobs.runtime.disable_launch_fast_path or callable(grid):
+            return fallback
         try:
             launcher = self._bound_launchers.get(grid)
-        except TypeError:
-            return super().__getitem__(grid)
+        except TypeError:  # unhashable grid, e.g. a list
+            return fallback
         if launcher is None:
-            launcher = self._bind_grid(grid)
+            launcher = self._bind_grid(grid, fallback)
             self._bound_launchers[grid] = launcher
         return launcher
 
-    def _bind_grid(self, grid):
+    def _bind_grid(self, grid, fallback):
+        """Build the memoized launcher for one grid; see `__getitem__`."""
+        if callable(grid) or self.pre_run_hooks:
+            return fallback
+
+        grid_size = len(grid)
+        grid_0 = grid[0]
+        grid_1 = grid[1] if grid_size > 1 else 1
+        grid_2 = grid[2] if grid_size > 2 else 1
+        # device -> (knob snapshot, binder, binder kwargs, {specialization: state})
+        devices = {}
+
         def launch(*args, **kwargs):
-            # Preserve overrides and the errors for duplicate reserved keywords.
-            if ("grid" in kwargs or "warmup" in kwargs or type(self).run is not JITFunction._default_run
-                    or "run" in self.__dict__ or knobs.runtime.disable_launch_fast_path):
-                return self.run(*args, grid=grid, warmup=False, **kwargs)
-            return self._run(args, kwargs, grid, False)
+            # `used_global_vals` is only filled while the kernel is first parsed, so
+            # it has to be re-checked here rather than when this closure was built:
+            # run() re-validates those globals on every launch and this path does
+            # not model that.
+            if kwargs or self.used_global_vals:
+                return fallback(*args, **kwargs)
+            device = driver.active.get_current_device()
+            # Read the two knobs run() would fold into the options: a change has to
+            # invalidate the binder kwargs, so it is part of the per-device state.
+            snapshot = (self.debug or knobs.runtime.debug, knobs.compilation.instrumentation_mode)
+            state = devices.get(device)
+            if state is None or state[0] != snapshot:
+                _, _, _, backend, binder = self.device_caches[device]
+                extra = {"debug": snapshot[0], "instrumentation_mode": snapshot[1]}
+                if backend.binary_ext == 'xpubin':
+                    # The XPU backend bakes the launch grid into XPUOptions, so it
+                    # has to reach parse_options the same way run() sends it.
+                    extra["grid"] = grid
+                state = (snapshot, binder, extra, {})
+                devices[device] = state
+            _, binder, extra, kernels = state
+
+            bound_args, specialization, _ = binder(*args, **extra)
+            try:
+                entry = kernels.get(tuple(specialization))
+            except TypeError:  # a specialization value that is not hashable
+                return fallback(*args)
+            if entry is None:
+                kernel = self.run(grid=grid, warmup=False, *args)
+                if kernel is not None:
+                    try:
+                        kernels[tuple(specialization)] = (kernel, kernel.run, kernel.function, kernel.packed_metadata)
+                    except TypeError:
+                        pass
+                return kernel
+
+            kernel, run, function, packed_metadata = entry
+            stream = driver.active.get_current_stream(device)
+            enter_hook = knobs.runtime.launch_enter_hook
+            launch_metadata = None if enter_hook is None else kernel.launch_metadata(grid, stream, *bound_args.values())
+            run(grid_0, grid_1, grid_2, stream, function, packed_metadata, launch_metadata, enter_hook,
+                knobs.runtime.launch_exit_hook, *bound_args.values())
+            return kernel
 
         return launch
 

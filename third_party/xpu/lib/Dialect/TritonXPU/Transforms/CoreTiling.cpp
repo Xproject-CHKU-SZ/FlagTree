@@ -2,10 +2,10 @@
 // TODO: Pass Description
 //===----------------------------------------------------------------------===//
 
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "triton/Dialect/TritonXPU/IR/Dialect.h"
 #include "triton/Dialect/TritonXPU/Transforms/Passes.h"
 #include "llvm/ADT/TypeSwitch.h"
-#include "mlir/Dialect/Math/IR/Math.h"
 #include "llvm/Support/MathExtras.h"
 #include <tuple>
 
@@ -55,7 +55,8 @@ std::tuple<int, bool, bool> planDenseActivation(ModuleOp mod) {
     } else if (!isa<triton::ReturnOp, triton::MakeRangeOp, triton::SplatOp,
                     triton::GetProgramIdOp, triton::AddPtrOp, arith::ConstantOp,
                     arith::MulIOp, arith::AddIOp, arith::CmpIOp, arith::AddFOp,
-                    arith::DivFOp, arith::SubFOp, arith::MulFOp, math::ExpOp>(op)) {
+                    arith::DivFOp, arith::SubFOp, arith::MulFOp, math::ExpOp>(
+                   op)) {
       return {};
     }
   }
@@ -114,9 +115,7 @@ std::tuple<int, bool, bool> planDenseActivation(ModuleOp mod) {
   if (!fp(lhs, 1.0) || !exp)
     return {};
   auto sub = exp->getOperand(0).getDefiningOp<arith::SubFOp>();
-  // exp(+0) and exp(-0) are both one. Unary minus uses a signed zero.
-  if (!sub || (!fp(sub.getLhs(), 0.0) && !fp(sub.getLhs(), -0.0)) ||
-      sub.getRhs() != load.getResult())
+  if (!sub || !fp(sub.getLhs(), 0.0) || sub.getRhs() != load.getResult())
     return {};
   auto at = in.getOffset().getDefiningOp<arith::AddIOp>();
   if (!at)
@@ -340,6 +339,32 @@ struct TritonXPUCoreTilingPass
     if (!getTensorColSize(mod) || colSize < rawColSize)
       rowsPerCore = 1;
 
+    // A multi-row DMA uses one logical width for all rows. A partial
+    // column mask can leave a larger physical pitch, and a row guard
+    // can turn false partway through the last tile. Keep the original
+    // per-row guards and addresses for these transfers.
+    if (rowsPerCore > 1) {
+      mod.walk([&](Operation *op) {
+        Value mask;
+        if (auto load = dyn_cast<triton::xpu::GM2LMOp>(op))
+          mask = load.getLen();
+        else if (auto store = dyn_cast<triton::xpu::LM2GMOp>(op))
+          mask = store.getLen();
+        else if (auto load = dyn_cast<triton::xpu::GM2LMMaskOp>(op))
+          mask = load.getMask();
+        else if (auto store = dyn_cast<triton::xpu::LM2GMMaskOp>(op))
+          mask = store.getMask();
+        if (!mask)
+          return WalkResult::advance();
+        auto type = dyn_cast<RankedTensorType>(mask.getType());
+        if (type && type.getRank() == 2 && type.getDimSize(0) > core_num &&
+            type.getElementType().isInteger(1)) {
+          rowsPerCore = 1;
+          return WalkResult::interrupt();
+        }
+        return WalkResult::advance();
+      });
+    }
     return canBeOpt && allReducesOptimizable;
   }
 
@@ -515,6 +540,12 @@ struct TritonXPUCoreTilingPass
                   return;
                 auto rangeOp =
                     findDefOpBwd<triton::MakeRangeOp>(lm2gmOp.getValue());
+                // A loop-carried reduction can hide the value's range. For a
+                // rank-one write, use its actual offset as a secondary anchor.
+                auto ty =
+                    dyn_cast<RankedTensorType>(lm2gmOp.getValue().getType());
+                if (!rangeOp && ty && ty.getRank() == 1)
+                  rangeOp = findDefOpBwd<triton::MakeRangeOp>(lm2gmOp.getPtr());
                 if (!rangeOp)
                   return;
                 if (innerChain.contains(rangeOp)) {
@@ -851,21 +882,6 @@ struct TritonXPUCoreTilingPass
         }
       }
     });
-
-    // Region arguments have no defining operation. The result walk above
-    // therefore misses both sides of a tensor carried through scf.while.
-    // The before region takes the initial values; the after region and
-    // results take the (possibly different) values forwarded by condition.
-    mod.walk<WalkOrder::PreOrder>([&](scf::WhileOp loop) {
-      for (auto [arg, init] : llvm::zip(loop.getBeforeArguments(), loop.getInits()))
-        arg.setType(init.getType());
-      for (auto [arg, result, value] :
-           llvm::zip(loop.getAfterArguments(), loop.getResults(),
-                     loop.getConditionOp().getArgs())) {
-        arg.setType(value.getType());
-        result.setType(value.getType());
-      }
-    });
   }
 
   // Add ConvertLayout For Braoadcast
@@ -1010,11 +1026,116 @@ struct TritonXPUCoreTilingPass
     });
   }
 
+  // ---------------------------------------------------------------------
+  // Reconcile ClusterLayout encodings so that every elementwise op and every
+  // scf.for region-carried value has operands and results that agree on one
+  // encoding.
+  //
+  // modifyOpEncoding() assigns an encoding to each op result independently,
+  // from the axis chain that op belongs to. A value consumed by ops on
+  // different chains therefore reaches a consumer carrying an encoding that
+  // differs from the one the consumer uses. This routine walks those edges and
+  // inserts a triton_xpu.convert_layout to bring each operand into the encoding
+  // its consumer expects -- the same mechanism addCvtForBCOp / Step 2.2 use.
+  //
+  // A convert is inserted only where an operand's encoding actually differs
+  // from the target, so operands that already agree are left untouched.
+  // ---------------------------------------------------------------------
+  bool requiresUniformEncoding(Operation *op) {
+    // Elementwise arith/math ops require all tensor operands and the result to
+    // share one encoding; those are the ops this routine unifies. Structural
+    // ops (expand_dims/broadcast/reduce/reshape/convert_layout/for/yield) carry
+    // their own encoding handling and are left to it.
+    if (auto *d = op->getDialect()) {
+      StringRef ns = d->getNamespace();
+      return ns == "arith" || ns == "math";
+    }
+    return false;
+  }
+
+  // Insert a convert_layout so `use` sees `targetEnc` (same shape + elem type).
+  // No-op when the operand is not a ranked tensor, has no target, or already
+  // carries the target encoding.
+  void bridgeOperandEncoding(OpOperand &use, Attribute targetEnc) {
+    auto opndTy = dyn_cast<RankedTensorType>(use.get().getType());
+    if (!opndTy || !targetEnc || opndTy.getEncoding() == targetEnc)
+      return;
+    Operation *owner = use.getOwner();
+    OpBuilder builder(owner);
+    auto targetTy = RankedTensorType::get(opndTy.getShape(),
+                                          opndTy.getElementType(), targetEnc);
+    auto cvt = builder.create<triton::xpu::ConvertLayoutOp>(
+        owner->getLoc(), targetTy, use.get());
+    use.set(cvt.getResult());
+  }
+
+  void reconcileClusterEncodings(ModuleOp &mod, MLIRContext *context) {
+    // Pass A: elementwise ops -> unify every same-shape tensor operand to the
+    // op's first ranked-tensor result encoding.
+    mod.walk([&](Operation *op) {
+      if (!requiresUniformEncoding(op))
+        return;
+      RankedTensorType resTy;
+      for (auto res : op->getResults()) {
+        if (auto rt = dyn_cast<RankedTensorType>(res.getType())) {
+          resTy = rt;
+          break;
+        }
+      }
+      if (!resTy)
+        return;
+      Attribute target = resTy.getEncoding();
+      if (!target)
+        return;
+      for (auto &operand : op->getOpOperands()) {
+        auto opndTy = dyn_cast<RankedTensorType>(operand.get().getType());
+        if (!opndTy)
+          continue;
+        // Only pure encoding differences (same shape); a differing shape is
+        // not an elementwise encoding mismatch and must not be touched.
+        if (opndTy.getShape() != resTy.getShape())
+          continue;
+        bridgeOperandEncoding(operand, target);
+      }
+    });
+
+    // Pass B: scf.for region-carried values. The loop verifier requires
+    // init == iterArg == result == yield encodings. Step 2.3 already set
+    // iterArg and result to the same (forOp) encoding, so bridge the init
+    // operands and the yield operands to that encoding.
+    mod.walk([&](scf::ForOp forOp) {
+      unsigned ctrl = forOp.getNumControlOperands();
+      auto iterArgs = forOp.getRegionIterArgs();
+      for (auto &&[idx, iterArg] : llvm::enumerate(iterArgs)) {
+        auto argTy = dyn_cast<RankedTensorType>(iterArg.getType());
+        if (!argTy)
+          continue;
+        bridgeOperandEncoding(forOp->getOpOperand(ctrl + idx),
+                              argTy.getEncoding());
+      }
+    });
+    mod.walk([&](scf::YieldOp yieldOp) {
+      Operation *parent = yieldOp->getParentOp();
+      if (!parent || !isa<scf::ForOp, scf::IfOp>(parent))
+        return;
+      for (auto &operand : yieldOp->getOpOperands()) {
+        unsigned i = operand.getOperandNumber();
+        if (i >= parent->getNumResults())
+          continue;
+        auto resTy = dyn_cast<RankedTensorType>(parent->getResult(i).getType());
+        if (!resTy)
+          continue;
+        bridgeOperandEncoding(operand, resTy.getEncoding());
+      }
+    });
+  }
+
   // A short pointwise row must not be assigned one logical column to each
   // of 64 cores: columns beyond its arange extent would still execute memory
-  // operations. For rectangular floating-point computation with enough rows, use one
-  // row per core via the existing grouping transformation. Do not change
-  // explicit groups, reductions, scans, matrix operations or mixed widths.
+  // operations. For rectangular floating-point computation with enough rows,
+  // use one row per core via the existing grouping transformation. Do not
+  // change explicit groups, reductions, scans, matrix operations or mixed
+  // widths.
   void groupShortPointwiseRows(ModuleOp &mod) {
     if (this->groupsPerCluster != 1 || this->tritonAutoCoreTiling)
       return;
@@ -1087,6 +1208,9 @@ struct TritonXPUCoreTilingPass
     if (rowsPerCore > 1) {
       addTensorColSizeForMemoryOp(mod, context);
     }
+
+    // Step 6. Reconcile ClusterLayout encodings across op/region edges.
+    reconcileClusterEncodings(mod, context);
 
     if (rowsPerCore == 1)
       LLVM_DEBUG(llvm::dbgs() << "Core Tiling M-ColSize Opt Hit!\n");

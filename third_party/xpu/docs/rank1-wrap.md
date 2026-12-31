@@ -14,14 +14,18 @@ valid portion of the original local buffer. Fully masked reads execute no DMA.
 A load without a mask reads the full tile, even when a later store has a tail
 mask or no active lanes. Store predicates remain independent.
 
+For a BF16 load widened to FP32, a transfer that starts inside a 32-lane
+SRAM row can lose lanes in the next row. Split the unaligned prefix at the
+row boundary. Advance both source and destination by the prefix length, then
+copy the remaining values starting at the aligned destination.
+
 This repair is enabled for the P800 (`arch == 3`) SDNN path. It supports direct
 source arguments, rank-1 unit-stride `lane` or `program_id * BLOCK + lane`
 indices in i32 and a positive constant period. A load can be unmasked or use
-the prefix mask `x < LENGTH`
-with a constant nonnegative length. The pointer must have a single load user,
-and that load must be in the function's entry block. A captured load must remain
-uniquely associated with one DMA through fusion. Unsupported tensor modulo
-loads or ambiguous DMA provenance produce a compilation error instead of an
+the prefix mask `x < LENGTH` with a constant nonnegative length. The
+pointer must have a single load user in the function's entry block.
+A captured load must remain uniquely associated with one DMA through fusion.
+Unsupported tensor modulo loads or ambiguous DMA provenance produce a compilation error instead of an
 incorrect result. Scalar modulo offsets and loads without tensor modulo keep
 their existing behavior. Other architectures and the Cluster path are unchanged.
 
@@ -67,12 +71,13 @@ Run the device tests on an idle, healthy P800 with both visibility variables
 selecting the same physical device:
 
 ```bash
-python -m pytest -q -x third_party/xpu/python/test/unit/language/test_rank1_wrap.py
+python -m pytest -q -x third_party/xpu/python/test/unit/language/test_rank1_wrap.py \
+  third_party/xpu/python/test/unit/language/test_xpu_wrapped_widen.py
 ```
 
-Device tests cover both masked and unmasked loads. They include periods 7/17/32, multiple wraps in one
-tile, short and exact tails, and period 4099 with blocks 512/1024. FP32, FP16,
-and BF16 outputs are checked bitwise for ordinary values, signed zeros,
+Device tests cover both masked and unmasked loads. They include periods
+7/17/32, multiple wraps in one tile, short and exact tails, and period 4099
+with blocks 512/1024. FP32, FP16, and BF16 outputs are checked bitwise for ordinary values, signed zeros,
 infinities, NaNs, subnormals, and one-hot data. The source and destination guard
 regions must remain unchanged. Physical source allocations are padded so that
 an old unwrapped read is detected numerically without a device allocation

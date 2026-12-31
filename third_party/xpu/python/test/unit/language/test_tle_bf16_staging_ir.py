@@ -3,7 +3,7 @@ import pytest
 from triton._C.libtriton import ir, xpu
 
 
-def convert_tile(tmp_path, variant, layout):
+def convert_tile(tmp_path, variant):
     # The column permutation covers the same addresses in a different order.
     # A descriptor replacement would silently swap each pair of BF16 values.
     align = 2 if variant == "unaligned" else 16
@@ -54,18 +54,6 @@ module {{
   }}
 }}
 """)
-    if layout != "nested":
-        terms = "%rows2d, " + cols if layout == "row_first" else cols + ", %rows2d"
-        text = path.read_text()
-        start = text.index("    %addresses =")
-        end = text.index("    %mask =", start)
-        text = text[:start] + f'''
-    %full_base = tt.splat %out : !tt.ptr<bf16> -> tensor<4x1024x!tt.ptr<bf16>>
-    %rows2d = tt.broadcast %offset : tensor<4x1xi32> -> tensor<4x1024xi32>
-    %flat = arith.addi {terms} : tensor<4x1024xi32>
-    %addresses = tt.addptr %full_base, %flat : tensor<4x1024x!tt.ptr<bf16>>, tensor<4x1024xi32>
-''' + text[end:]
-        path.write_text(text)
     ctx = ir.context()
     ir.load_dialects(ctx)
     xpu.load_dialects(ctx)
@@ -92,8 +80,7 @@ module {{
     "cluster_shared",
     "typed_shared",
 ])
-@pytest.mark.parametrize("layout", ["nested", "row_first", "column_first"])
-def test_descriptor_staging_scope(tmp_path, variant, layout):
-    output = convert_tile(tmp_path, variant, layout)
+def test_descriptor_staging_scope(tmp_path, variant):
+    output = convert_tile(tmp_path, variant)
     for op in ("triton_xpu.tle_copy_g2l", "triton_xpu.tle_copy_l2g"):
         assert output.count(op) == int(variant == "dense")

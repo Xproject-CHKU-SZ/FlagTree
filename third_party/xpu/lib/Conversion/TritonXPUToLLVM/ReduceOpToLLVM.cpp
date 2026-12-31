@@ -107,53 +107,29 @@ struct XPUReduceOpConversion
                  .getIntOrFloatBitWidth();
     });
 
-    // Assign base index to each operand in their order in indices
-    std::map<unsigned, Value> indexToBase;
-    indexToBase[indices[0]] =
+    // LLVM allocates an i1 slot as a byte. Keep the running offset,
+    // alignment and GEP in bytes even when successive reductions have
+    // different element types (e.g. any, max and sum in masked softmax).
+    Value base =
         LLVM::getSharedMemoryBase(loc, rewriter, targetInfo, op.getOperation());
-    // add prev reduceOp used sm bytes offset
-    indexToBase[indices[0]] =
-        gep(ptr_ty(rewriter.getContext(), 2), getElementType(op, indices[0]),
-            indexToBase[indices[0]], i32_val(prevSMOffset));
-
-    offsets.push_back(
-        (getElementType(op, indices[0]).getIntOrFloatBitWidth() * elems) / 8);
-    for (unsigned i = 1; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
-      indexToBase[indices[i]] = gep(
-          ptr_ty(rewriter.getContext(), 2), getElementType(op, indices[i - 1]),
-          indexToBase[indices[i - 1]], i32_val(elems));
-      offsets.push_back(
-          (getElementType(op, indices[i - 1]).getIntOrFloatBitWidth() * elems) /
-          8);
-    }
-
-    // smemBases[k] is the base pointer for the k-th operand
-    SmallVector<Value> smemBases(op.getNumOperands() - 1);     // skip loopIndex
-    for (unsigned i = 0; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
-      smemBases[i] = indexToBase[i];
-    }
-
-    // loopResCacheSmemBases[k] is the base pointer for the k-th operand which
-    // is the prev loop reduce result
-    SmallVector<Value> loopResCacheSmemBases(op.getNumOperands() -
-                                             1); // skip loopIndex
-    std::map<unsigned, Value> indexToBaseForLoopCache;
-    indexToBaseForLoopCache[indices[0]] = gep(
-        ptr_ty(rewriter.getContext(), 2), getElementType(op, indices.back()),
-        smemBases.back(), i32_val(elems));
-    offsets.push_back(
-        (getElementType(op, indices[0]).getIntOrFloatBitWidth() * 1) / 8);
-    for (unsigned i = 1; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
-      indexToBaseForLoopCache[indices[i]] = gep(
-          ptr_ty(rewriter.getContext(), 2), getElementType(op, indices[i - 1]),
-          indexToBaseForLoopCache[indices[i - 1]], i32_val(1));
-      offsets.push_back(
-          (getElementType(op, indices[0]).getIntOrFloatBitWidth() * 1) / 8);
-    }
-
-    for (unsigned i = 0; i < (op.getNumOperands() - 1); ++i) { // skip loopIndex
-      loopResCacheSmemBases[i] = indexToBaseForLoopCache[i];
-    }
+    int64_t cursor = prevSMOffset;
+    auto reserve = [&](unsigned i, unsigned count) {
+      unsigned bits = getElementType(op, i).getIntOrFloatBitWidth();
+      int64_t bytes = (bits + 7) / 8;
+      int64_t aligned = (cursor + bytes - 1) / bytes * bytes;
+      Value ptr =
+          gep(ptr_ty(rewriter.getContext(), 2), i8_ty, base, i32_val(aligned));
+      offsets.push_back(aligned - cursor + bytes * count);
+      cursor = aligned + bytes * count;
+      return ptr;
+    };
+    SmallVector<Value> smemBases(indices.size());
+    SmallVector<Value> loopResCacheSmemBases(indices.size());
+    for (unsigned i : indices)
+      smemBases[i] = reserve(i, elems);
+    if (isNeedLoopCacheResult(op))
+      for (unsigned i : indices)
+        loopResCacheSmemBases[i] = reserve(i, 1);
 
     helper.setSMOffsets(helper.getReduceId(), offsets);
     return {smemBases, loopResCacheSmemBases};
@@ -181,9 +157,16 @@ struct XPUReduceOpConversion
     // that operand then folds to a constant.
     bool coreSync = helper.isCoreSynchronous();
     bool loopCarried = op.getLoopNum() > 1 && isNeedLoopCacheResult(op);
+    // The group loop cache above only fits a loop-carried reduce whose cores
+    // all own the same output element, which is the scalar result; a rank-1
+    // result gives every core its own element and needs the per-core cache
+    // below instead (R03 numeric: householder_product / orgqr read a
+    // neighbouring core's running product otherwise).
+    bool shouldUseRegisterPath =
+        coreSync && (!loopCarried || shouldAccumPerCore(op));
 
     // Init shared memory for mask.
-    if (!targetInfo.getXPUIsUseMaskZero() && !(coreSync && !loopCarried)) {
+    if (!targetInfo.getXPUIsUseMaskZero() && !shouldUseRegisterPath) {
       initSharedMemory(helper, rewriter, loc);
     }
     std::map<SmallVector<unsigned>, SmallVector<Value>> accs;
@@ -191,8 +174,21 @@ struct XPUReduceOpConversion
     // First reduce all the values along axis within each thread.
     reduceWithinThreads(helper, srcValues, accs, indices, rewriter);
 
-    if (coreSync && !loopCarried) {
+    if (shouldUseRegisterPath) {
       LLVM_DEBUG(llvm::dbgs() << "\nisCoreSynchronous=True\n");
+
+      // Within one slice there is nothing to combine, but a reduce inside a
+      // slicing loop still accumulates its per-iteration partials.
+      // Whether the SM loop result cache owns the cross-slice accumulation.
+      // loopNum stays the slicing-loop trip count (StoreControl reads it for
+      // the store guard); the flag is absent on every path that predates it, so
+      // the old loopNum > 1 rule is the default.
+      bool loopCacheOwns = op.getLoopNum() > 1;
+      if (auto cacheAttr = op->getAttrOfType<BoolAttr>("loopCache"))
+        loopCacheOwns = cacheAttr.getValue();
+      if (isNeedLoopCacheResult(op) && loopCacheOwns &&
+          packResultsWithLoopAccum(helper, accs, rewriter))
+        return success();
 
       // If all the values to be reduced are within the same warp there is
       // nothing left to do.
@@ -211,6 +207,36 @@ struct XPUReduceOpConversion
 
 private:
   const xpu::TargetInfo &targetInfo;
+
+  /// Whether a loop-carried core-synchronous reduce keeps its running value
+  /// in the per-core loop cache below instead of the group cache on the
+  /// cross-core path.
+  ///
+  /// Why: the group cache gives one slot to each group of cores that share an
+  /// output element, which holds for a scalar result only. A rank-1 result
+  /// spreads its elements over the cores, so two cores would accumulate into
+  /// the same slot and read each other's partial. A `loopCache=false`
+  /// attribute from Legalize means an scf iter_arg already carries the total,
+  /// so no cache may run -- that case belongs here as well, where the flag is
+  /// honoured.
+  ///
+  /// How:
+  ///   - honour an explicit loopCache=false;
+  ///   - otherwise require a single rank-1 result over a slice layout, which
+  ///     is what packResultsWithLoopAccum() can address.
+  bool shouldAccumPerCore(triton::xpu::ReduceOp op) const {
+    if (auto cacheAttr = op->getAttrOfType<BoolAttr>("loopCache"))
+      if (!cacheAttr.getValue())
+        return true;
+    // A multi-operand combine (tl.argmax) pairs its results, and the per-core
+    // cache below accumulates each one on its own; leave those on the group
+    // path, which emits the combine over the whole tuple.
+    if (op.getResult().size() != 1)
+      return false;
+    auto resultTy = dyn_cast<RankedTensorType>(op.getResult()[0].getType());
+    return resultTy && resultTy.getRank() == 1 &&
+           isa<SliceEncodingAttr>(resultTy.getEncoding());
+  }
 
   inline bool isNeedLoopCacheResult(triton::xpu::ReduceOp op) const {
     if (op.getAxis() == 1) {
@@ -819,61 +845,6 @@ private:
     accVecs = acc;
   }
 
-  // KL3 shifts a 512-bit packet by a bit count. After the four combines
-  // lane zero covers all 16 original lanes, including on all-negative rows.
-  static bool collapseSoftmaxPacket(ConversionPatternRewriter &rewriter,
-                                    triton::xpu::ReduceOp op,
-                                    SmallVector<Value> &accs) {
-    auto module = op->getParentOfType<ModuleOp>();
-    if (accs.size() != 1 ||
-        (!module->hasAttr("flagtree.kl3_row_softmax") &&
-         !module->hasAttr("flagtree.reduction_tree")))
-      return false;
-    auto vec = dyn_cast<VectorType>(accs.front().getType());
-    if (!vec || vec.isScalable() || vec.getRank() != 1 ||
-        vec.getNumElements() != 16 || !vec.getElementType().isF32())
-      return false;
-    Block &block = op.getCombineOp().front();
-    if (block.getNumArguments() != 2 ||
-        block.getTerminator()->getNumOperands() != 1)
-      return false;
-    Value lhs = block.getArgument(0), rhs = block.getArgument(1);
-    Value returned = block.getTerminator()->getOperand(0);
-    StringRef combine;
-    if (auto add = returned.getDefiningOp<arith::AddFOp>()) {
-      if (add.getLhs() != lhs || add.getRhs() != rhs)
-        return false;
-      combine = "vadd.f.mz.rn $0{mr1}, $1, $2";
-    } else if (auto sel = returned.getDefiningOp<arith::SelectOp>()) {
-      auto cmp = sel.getCondition().getDefiningOp<arith::CmpFOp>();
-      if (!cmp || cmp.getPredicate() != arith::CmpFPredicate::OGT ||
-          cmp.getLhs() != lhs || cmp.getRhs() != rhs ||
-          sel.getTrueValue() != lhs || sel.getFalseValue() != rhs)
-        return false;
-      combine = "vmax.f.mz $0{mr1}, $1, $2";
-    } else {
-      return false;
-    }
-
-    auto loc = op.getLoc();
-    auto emit = [&](StringRef asmText, StringRef constraints, Value a, Value b) {
-      return LLVM::InlineAsmOp::create(
-                 rewriter, loc, vec, ValueRange{a, b}, asmText, constraints,
-                 false, false, LLVM::tailcallkind::TailCallKind::None,
-                 LLVM::AsmDialectAttr::get(rewriter.getContext(),
-                                           LLVM::AsmDialect::AD_ATT),
-                 ArrayAttr())
-          .getRes();
-    };
-    Value packet = accs.front();
-    for (int bits : {256, 128, 64, 32}) {
-      Value shifted = emit("vsrl.p $0, $1, $2", "=v,r,v", i32_val(bits), packet);
-      packet = emit(combine, "=v,v,v", packet, shifted);
-    }
-    accs.front() = extract_element(vec.getElementType(), packet, i32_val(0));
-    return true;
-  }
-
   void accmulateWithinVector(ConversionPatternRewriter &rewriter,
                              const Location &loc, Operation *op,
                              Value &accVec) const {
@@ -986,40 +957,6 @@ private:
     bool useRegion =
         vectorized && regionCombineEnabled() && canInterpretCombine(*combineOp);
 
-    // The requested 16-lane numerical tree is independent of whether the
-    // producer vectorizes. Pack an exact scalar packet without reassociation.
-    if (!vectorized && operandType.getRank() == 2 && op.getAxis() == 1 &&
-        rowsPerCore == 1 && offsets.size() == 16 && srcValues.size() == 16 &&
-        op->getParentOfType<ModuleOp>()->hasAttr("flagtree.reduction_tree")) {
-      SmallVector<Value> lanes(16);
-      bool exact = true;
-      for (unsigned i = 0; i < 16; ++i) {
-        auto column = offsets[i][1];
-        if (offsets[i][0] != 0 || column >= 16 || lanes[column] ||
-            srcValues[i].size() != 1 || !srcValues[i][0].getType().isF32()) {
-          exact = false;
-          break;
-        }
-        lanes[column] = srcValues[i][0];
-      }
-      if (exact) {
-        auto loc = op.getLoc();
-        auto ty = VectorType::get({16}, rewriter.getF32Type());
-        Value packet = rewriter.create<LLVM::UndefOp>(loc, ty);
-        for (unsigned i = 0; i < 16; ++i)
-          packet = rewriter.create<LLVM::InsertElementOp>(loc, ty, packet,
-                                                          lanes[i], i32_val(i));
-        SmallVector<Value> folded{packet};
-        if (collapseSoftmaxPacket(rewriter, op, folded)) {
-          auto key = offsets.front();
-          key[op.getAxis()] = 0;
-          accs[key] = folded;
-          indices[key] = srcIndices.front();
-          return;
-        }
-      }
-    }
-
     // reduce within threads
     for (int i = 0; i < offsets.size(); ++i) {
       SmallVector<unsigned> key = offsets[i];
@@ -1043,19 +980,20 @@ private:
         indices[key] = srcIndices[i];
     }
 
-    if (!vectorized)
-      return;
-    for (auto &it : accs) {
-      auto &accVecs = it.second;
-      if (collapseSoftmaxPacket(rewriter, op, accVecs))
-        continue;
-      if (useRegion) {
-        collapseVectorsJointly(rewriter, op.getLoc(), *combineOp, accVecs);
-      } else {
-        assert(accVecs.size() == returnDefOpsForAccum.size());
-        for (unsigned i = 0; i < accVecs.size(); ++i)
-          accmulateWithinVector(rewriter, op.getLoc(), returnDefOpsForAccum[i],
+    // Accumulate within Vector
+    if (useRegion) {
+      for (auto &it : accs)
+        collapseVectorsJointly(rewriter, op.getLoc(), *combineOp, it.second);
+    } else if (helper.isVectorized()) {
+      SmallVector<Operation *> returnDefOps = helper.getReturnDefOps();
+      for (auto &it : accs) {
+        SmallVector<Value> &accVecs = it.second;
+        assert(accVecs.size() == returnDefOps.size() &&
+               "accVecs.size() !=returnDefOps.size()");
+        for (unsigned i = 0; i < returnDefOps.size(); ++i) {
+          accmulateWithinVector(rewriter, op.getLoc(), returnDefOps[i],
                                 accVecs[i]);
+        }
       }
     }
   }
@@ -1394,6 +1332,77 @@ private:
                                loopResCacheSmemBases, rewriter);
 
     // llvm_unreachable("Not Supported");
+  }
+
+  // Pack a core-synchronous reduce that runs inside a slicing loop.
+  //
+  // Why: such a reduce has nothing to combine inside one slice, but each
+  // iteration contributes a partial that must accumulate. The generic smem
+  // path reduces a group of cores that all own the same output element; here
+  // every core owns a different element (axis 0 is not distributed), so the
+  // running value is kept per core instead of per group.
+  //
+  // How:
+  //   - address the per-core scratch slot (the one
+  //   storeCoreReduceToSharedMemory
+  //     would use);
+  //   - combine this iteration value with the cached one, except on the first
+  //     iteration (index 0), and store the combined value back;
+  //   - pack the combined values as the result.
+  //
+  // \returns false when the result shape is outside what this path handles.
+  bool packResultsWithLoopAccum(
+      ReduceOpHelper &helper,
+      std::map<SmallVector<unsigned>, SmallVector<Value>> &accs,
+      ConversionPatternRewriter &rewriter) const {
+    triton::xpu::ReduceOp op = helper.getXPUOperation();
+    Location loc = op.getLoc();
+    unsigned axis = op.getAxis();
+    auto smemShape = helper.getXPUScratchConfig();
+    auto [smemBases, cacheBases] =
+        getSmemBases(op, product<unsigned>(smemShape), rewriter);
+
+    Value coreId = mlir::LLVM::XPU::getThreadId(rewriter, loc);
+    Value notFirst = icmp_ne(op.getLoopIndex(), i32_val(0));
+
+    SmallVector<Value> results(op.getNumOperands() - 1);
+    for (unsigned i = 0; i < op.getNumOperands() - 1; ++i) {
+      auto resultTy = dyn_cast<RankedTensorType>(op.getResult()[i].getType());
+      if (!resultTy || resultTy.getRank() != 1)
+        return false;
+      auto resultLayout = cast<SliceEncodingAttr>(resultTy.getEncoding());
+      auto resultOffsets =
+          mlir::LLVM::XPU::emitOffsetForLayoutXPU(resultLayout, resultTy);
+      Type elemTy = getElementType(op, i);
+      SmallVector<Value> resultVals;
+      for (auto [lane, offset] : llvm::enumerate(resultOffsets)) {
+        auto key = offset;
+        key.insert(key.begin() + axis, 0);
+        SmallVector<Value> acc(accs[key]);
+        // Both the load and the store use the packed lane's ordinal. The
+        // full logical offset selects the source accumulator above and can
+        // have gaps when its layout is distributed across cores.
+        Value slot =
+            add(mul(coreId, i32_val(resultOffsets.size())), i32_val(lane));
+        Value cachePtr =
+            gep(ptr_ty(rewriter.getContext(), 2), elemTy, smemBases[i], slot);
+        Value cached = load_sm(elemTy, cachePtr);
+        // combine(history, partial): the cached running total is the left
+        // operand and this iteration's partial the right, so a non-commutative
+        // combine (argmax / argmin tie-break, welford) folds in iteration
+        // order. Swapping them let the earlier slice win a tie.
+        SmallVector<Value> hist{cached};
+        accumulate(rewriter, op.getCombineOp(), hist, acc, false);
+        Value result =
+            rewriter.create<LLVM::SelectOp>(loc, notFirst, hist[0], acc[0]);
+        store_sm(result, cachePtr);
+        resultVals.push_back(result);
+      }
+      results[i] = packLLElements(loc, getTypeConverter(), resultVals, rewriter,
+                                  resultTy);
+    }
+    rewriter.replaceOp(op, results);
+    return true;
   }
 
   // Pack the accumulator values and replace the reduce op with the result.

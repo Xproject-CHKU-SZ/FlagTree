@@ -1,13 +1,14 @@
 add_triton_library(TritonXPUTransforms
+  AddDistributedParams.cpp
   Alloca.cpp
   AsyncLoadSchedule.cpp
   CoreTiling.cpp
-  KL3Storage.cpp
   CreateGM2LM.cpp
   DtypeConvert.cpp
   SDNNRounding.cpp
-  SDNNRowContracts.cpp
+  InsertDeviceInit.cpp
   Legalize.cpp
+  KL3Storage.cpp
   TLEDtypeConvert.cpp
   TLELegalize.cpp
   TLECoreTiling.cpp
@@ -20,13 +21,11 @@ add_triton_library(TritonXPUTransforms
   OffsetAnalysis.cpp
   ScalarAnalysis.cpp
   SDNNActivation.cpp
-  KL3Elementwise.cpp
   TileAnalysisPass.cpp
   TileDecidePass.cpp
   VectorizabilityAnalysisPass.cpp
   Normalize.cpp
   Rank1Wrap.cpp
-  SDNNKExtent.cpp
   Vectorize.cpp
   MemoryAsync.cpp
   UnrollControl.cpp
@@ -37,7 +36,6 @@ add_triton_library(TritonXPUTransforms
   MemoryInplace.cpp
   FuncConvert.cpp
   CFToSCF.cpp
-  ReconcileLayouts.cpp
   LegalizeExternEW.cpp
 
   DEPENDS

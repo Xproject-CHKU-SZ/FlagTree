@@ -15,7 +15,10 @@ inline bool applyDensePredicateLayout(GM2LMOp transfer) {
     return false;
 
   transfer.setOffsetState(static_cast<int32_t>(OffsetState::Unknown));
-  transfer.setFixedStride(1);
+  // A subsequent prefix-mask pass can replace i1 lanes by an integer
+  // suffix length. Unit stride belongs to LM only. Keep GM addresses
+  // independent when the transfer is later lowered as a length.
+  transfer.setFixedStride(INT32_MIN);
   transfer.setSVOpt(false);
   for (Operation *user : transfer->getUsers()) {
     auto load = dyn_cast<LoadOp>(user);

@@ -27,6 +27,9 @@ def _shared(src, rhs, dst, B: tl.constexpr, OP: tl.constexpr):
 @pytest.mark.parametrize("block", [256, 1024])
 @pytest.mark.parametrize("op", [0, 1, 2, 3])
 def test_shared_load_preserves_rounding(dtype, block, op):
+    target = triton.runtime.driver.active.get_current_target()
+    if (target.arch, target.warp_size) != (3, 1):
+        pytest.skip("requires KL3")
     rng = torch.Generator().manual_seed(42)
     x, y = (torch.randn(4 * block, generator=rng).to(dtype) for _ in range(2))
     z = (x * x, x * y, x + y, y - x)[op]
@@ -34,8 +37,8 @@ def test_shared_load_preserves_rounding(dtype, block, op):
     ref = x.float() + z.float()
     if dtype == torch.bfloat16:
         assert torch.count_nonzero(ref != x.float() + wide).item() > 0
-    dst = torch.full((4 * block + 16,), -711., device="cuda")
-    kernel = _shared[(4,)](x.cuda(), y.cuda(), dst, block, op, is_sdnn=True, num_warps=8, num_stages=1)
+    dst = torch.full((4 * block + 16, ), -711., device="cuda")
+    kernel = _shared[(4, )](x.cuda(), y.cuda(), dst, block, op, is_sdnn=True, num_warps=8, num_stages=1)
     assert kernel.metadata.is_sdnn and kernel.asm["xpubin"]
     result = dst.cpu()
     assert torch.all(result[4 * block:] == -711.)

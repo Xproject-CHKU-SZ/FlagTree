@@ -25,13 +25,15 @@ transposing GM -> LM copy, which `tle.gpu.copy` cannot express.
 | `tl.where(coff + col_ids < N, aval, 0.0)` inside the reduction | bf16 silently wrong on (600, 40999); f16 fails to compile at every tile size ("TLE kernel stack is over the local-memory budget", pipeline pass off as well) |
 | `tl.where(...)` elementwise, not in a reduction | still wrong: (3, 33, 512) f32 off by 398, (3, 32, 1000) off by 13.6, (3, 33, 1000) returned nan / 2e38 |
 | `tl.load(local_ptr, mask=..., other=0)` | does not compile: `'tt.load' op failed to verify that mask type matches ptr type` — the pointer is `!tt.ptr<T, 0>` from `tle_local_ptr` and the verifier has no mask rule for that address space |
-| descriptor `padding="zero"` | not honoured on this path |
+| descriptor `padding="zero"` | For a short cluster copy to private LM, the backend fills slots outside the descriptor shape with zero after DMA completes. |
 
-**Use zero-fill instead**, and only where the overhang leaves the tensor. See SKILL.md;
-the short version is that a clamped `tle.gpu.copy` leaves stale LM bytes, and clearing
-the buffer before the one short step makes an arbitrary extent exact (verified on
-f32/f16/bf16/int8/16/32/64 over 64x100, 64x513, 256x1000, 8192x8191, 600x40999 at
-YBLOCK 128, 64x3).
+For a descriptor copy into private LM, use the descriptor's `padding="zero"`
+when invalid lanes should contribute zero to the reduction. When the tile
+extends past the descriptor shape, the cluster backend fills the uncovered
+slots after the clamped DMA completes. Floating-point descriptors also accept
+`padding="nan"`. An asynchronous copy still requires its normal wait before
+reading the tile. Older cluster backends need the explicit pre-clear for short
+copies.
 
 Where the overhang stays *inside* the tensor — a `(B * N, K)` descriptor, where a K
 block runs into the next row and an N block into the next batch — zero-fill cannot
@@ -87,19 +89,12 @@ Requirements, all of them:
 - The rotated buffer must be a loop-external `local_alloc`, **read-only inside the
   loop**, addressed by the loop variable plus invariants. A zero-filling `tl.store`
   inside the body disqualifies it — peel that step out of the loop.
+- At least **64 bytes per core** in the rotated buffer. Below that, lowering fails with
+  `invalid element type in packLLElements. Expected '!llvm.ptr<2>' but got '!llvm.ptr'`.
+  Swept over NBLOCK x KBLOCK x dtype, the boundary is exactly 64 B/core, and every
+  failing tile lowers fine at `num_stages=1` — so gate the depth, not the shape.
 - `fitBudget` counts only `local_alloc` and runs even with the pass off, which is why
   the tile has to come down when you enable it.
-
-Older builds fail below **64 bytes per core** at three stages with
-`invalid element type in packLLElements. Expected '!llvm.ptr<2>' but got '!llvm.ptr'`.
-This is a lowering bug: the pipeline correctly creates an SM slot, but the scalar
-`tle_local_ptr` lowering used a fixed LM pointer type. Preserve the buffer's
-address space in both scalar pointer and vector load lowering. The 64-byte boundary
-selected a vectorized path; it was not a hardware minimum for pipelining.
-`test_tle_pipeline_address_space.py` covers FP32/FP16/BF16, 1–32 columns per core,
-one to three stages, and short/odd iteration counts on P800. On an older native
-build, lowering the stage count remains a workaround; Python source updates alone
-do not update the compiler library.
 
 ## Compiler bug to route around
 

@@ -163,8 +163,9 @@ struct CaptureRank1Wrap
       specs.push_back(builder.getDictionaryAttr(
           {builder.getNamedAttr("id", builder.getI64IntegerAttr(id)),
            builder.getNamedAttr("period", builder.getI64IntegerAttr(period)),
-           builder.getNamedAttr("unmasked_width", builder.getI64IntegerAttr(
-               load->getNumOperands() == 1 ? width : 0)),
+           builder.getNamedAttr("unmasked_width",
+                                builder.getI64IntegerAttr(
+                                    load->getNumOperands() == 1 ? width : 0)),
            builder.getNamedAttr(
                "arg", builder.getI64IntegerAttr(arg.getArgNumber()))}));
     });
@@ -250,14 +251,18 @@ struct RepairRank1Wrap : PassWrapper<RepairRank1Wrap, OperationPass<ModuleOp>> {
       // period-sized) GM view, while the destination is the full SRAM tile.
       auto widthAttr = spec.getAs<IntegerAttr>("unmasked_width");
       int64_t fullWidth = widthAttr ? widthAttr.getInt() : 0;
-      auto view = src ? src.getSource().getDefiningOp<memref::ReinterpretCastOp>()
-                      : (castOp ? castOp.getSource().getDefiningOp<memref::ReinterpretCastOp>()
-                                : memref::ReinterpretCastOp());
+      auto view =
+          src ? src.getSource().getDefiningOp<memref::ReinterpretCastOp>()
+              : (castOp ? castOp.getSource()
+                              .getDefiningOp<memref::ReinterpretCastOp>()
+                        : memref::ReinterpretCastOp());
       Value destination = dma->getOperand(1);
       auto dst = destination.getDefiningOp<memref::SubViewOp>();
       auto dstType = dyn_cast<MemRefType>(destination.getType());
-      auto arg = view ? dyn_cast<BlockArgument>(view.getSource()) : BlockArgument();
-      bool fullTile = fullWidth > 0 && !src && dstType && dstType.getRank() == 1 &&
+      auto arg =
+          view ? dyn_cast<BlockArgument>(view.getSource()) : BlockArgument();
+      bool fullTile = fullWidth > 0 && !src && dstType &&
+                      dstType.getRank() == 1 &&
                       dstType.getDimSize(0) == fullWidth &&
                       dstType.getLayout().isIdentity() &&
                       destination.getDefiningOp<memref::AllocOp>();
@@ -266,8 +271,9 @@ struct RepairRank1Wrap : PassWrapper<RepairRank1Wrap, OperationPass<ModuleOp>> {
                         src.getMixedSizes() == dst.getMixedSizes() &&
                         isConstantIntValue(src.getMixedOffsets()[0], 0) &&
                         isConstantIntValue(src.getMixedStrides()[0], 1);
-      if (!view || view.getType().getRank() != 1 || (!fullTile && !prefixTile) ||
-          !arg || arg.getArgNumber() != cast<IntegerAttr>(spec.get("arg")).getInt() ||
+      if (!view || view.getType().getRank() != 1 ||
+          (!fullTile && !prefixTile) || !arg ||
+          arg.getArgNumber() != cast<IntegerAttr>(spec.get("arg")).getInt() ||
           !isConstantIntValue(view.getMixedStrides()[0], 1)) {
         dma->emitError("unexpected rank-1 wrap DMA views; refusing repair");
         return signalPassFailure();
@@ -279,8 +285,10 @@ struct RepairRank1Wrap : PassWrapper<RepairRank1Wrap, OperationPass<ModuleOp>> {
         return getValueOrCreateConstantIndexOp(builder, loc, value);
       };
       Value offset = materialize(view.getMixedOffsets()[0]);
-      Value count = fullTile ? builder.create<arith::ConstantIndexOp>(loc, fullWidth).getResult()
-                             : materialize(src.getMixedSizes()[0]);
+      Value count = fullTile
+                        ? builder.create<arith::ConstantIndexOp>(loc, fullWidth)
+                              .getResult()
+                        : materialize(src.getMixedSizes()[0]);
       Value zero = builder.create<arith::ConstantIndexOp>(loc, 0);
       Value one = builder.create<arith::ConstantIndexOp>(loc, 1);
       Value modulus = builder.create<arith::ConstantIndexOp>(loc, period);
