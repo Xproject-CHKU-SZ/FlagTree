@@ -36,6 +36,15 @@ class OrtGelu(nn.Module):
         return F.gelu(value, approximate=self.approximate)
 
 
+class OrtQuickGelu(nn.Module):
+    def __init__(self, alpha: float):
+        super().__init__()
+        self.alpha = alpha
+
+    def forward(self, value: torch.Tensor) -> torch.Tensor:
+        return value * torch.sigmoid(value * self.alpha)
+
+
 class OrtRotaryEmbedding(nn.Module):
     """EmbeddingGemma图中三维、非交错布局的ORT RoPE。"""
 
@@ -221,6 +230,11 @@ def prepare_onnx2torch_compat(model: Any) -> dict[str, Any]:
 
     aliases = _alias_newer_standard_versions()
     registered: list[str] = []
+    from model_import_adapters.onnx_standard_ops import standard_converters
+
+    for operation, version, converter in standard_converters():
+        if _register_converter(registry.OperationDescription('', operation, version), converter):
+            registered.append(f'ai.onnx::{operation}:{version}')
 
     def simplified(node: Any, graph: Any) -> Any:
         del graph
@@ -270,7 +284,15 @@ def prepare_onnx2torch_compat(model: Any) -> dict[str, Any]:
             ),
         )
 
+    def quick_gelu(node: Any, graph: Any) -> Any:
+        del graph
+        return OperationConverterResult(
+            torch_module=OrtQuickGelu(float(node.attributes.get('alpha', 1.702))),
+            onnx_mapping=onnx_mapping_from_node(node),
+        )
+
     additions = [
+        (registry.OperationDescription('com_microsoft', 'QuickGelu', 1), quick_gelu),
         (registry.OperationDescription("", "SimplifiedLayerNormalization", 21), simplified),
         (registry.OperationDescription("", "Gelu", 20), gelu),
         (registry.OperationDescription("com_microsoft", "RotaryEmbedding", 1), rotary),
