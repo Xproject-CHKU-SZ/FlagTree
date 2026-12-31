@@ -432,6 +432,27 @@ bool VectorizabilityAnalysis::vectorize(Operation *op, OperationTree &visited,
 
           if (!reduceCombineIsVectorizable(reduceOp))
             isVectorized = false;
+
+          // A multi-operand reduce is all-or-nothing under
+          // SameOperandsEncoding, so this answer has to match what Vectorize
+          // decides. The checks above only look at operand types: answering
+          // yes for a reduce whose index chain has no vector form lets the walk
+          // retype a producer it shares with another consumer, leaving one
+          // vector and one scalar operand. Multi-operand only, so
+          // single-operand reduces stay byte-identical.
+          unsigned numData = reduceOp.getOperands().size() - 1;
+          if (isVectorized && numData >= 2) {
+            for (Value input : reduceOp.getOperands().take_front(numData)) {
+              // A block argument has no producer in this closure. Retyping
+              // only the index side would break SameOperandsEncoding.
+              Operation *def = input.getDefiningOp();
+              if (!def) {
+                isVectorized = false;
+                break;
+              }
+              isVectorized &= vectorize(def, visited, vectorizedOps);
+            }
+          }
         } else {
           isVectorized = false;
         }
@@ -625,8 +646,17 @@ bool VectorizabilityAnalysis::vectorize(Operation *op, OperationTree &visited,
         }
       })
       .Case<scf::ForOp>([&](auto forOp) {
-        // TODO[dyq]: check getIterOperands -> getInitArgs
-        auto iterArgsInitValues = forOp.getInitArgs();
+        // Retyping the loop also retypes its iter_args. Their users are
+        // not users of the loop results, so the normal walk misses them.
+        for (BlockArgument arg : forOp.getRegionIterArgs()) {
+          for (Operation *user : arg.getUsers()) {
+            auto reduce = dyn_cast<triton::xpu::ReduceOp>(user);
+            if (reduce && reduce.getNumOperands() > 2) {
+              isVectorized = false;
+              return;
+            }
+          }
+        }
         Region &region = forOp.getRegion();
         if (region.empty() || !region.front().mightHaveTerminator())
           return;

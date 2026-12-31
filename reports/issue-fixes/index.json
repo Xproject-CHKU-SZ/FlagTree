@@ -1,16 +1,16 @@
 {
-  "updated": "2026-12-30",
-  "scope": "保留原始 101 项编号，补充 11 项 FlagGems 诊断、8 项整模型接入与 268 项全清单测试记录和 11 项 P800 SDK 接口记录，共 399 条查询记录。部分问题尚未修复，不同条目也可能涉及相同的根因。",
-  "count": 399,
+  "updated": "2027-01-01",
+  "scope": "保留原始 101 项编号，补充 11 项 FlagGems 诊断、8 项整模型接入与 286 项全清单测试记录和 11 项 P800 SDK 接口记录，共 417 条查询记录。部分问题尚未修复，不同条目也可能涉及相同的根因。",
+  "count": 417,
   "group_counts": {
-    "本地 F06 与集成": 108,
-    "FlagTree 源码": 43,
+    "本地 F06 与集成": 114,
+    "FlagTree 源码": 45,
     "历史线索与未解决项": 24,
     "XPU 工具包与预编译链路": 18,
     "本次 FlagGems 诊断": 11,
     "后续整模型集成": 10,
-    "全清单测试与环境兼容": 156,
-    "整模型测试环境与协调": 29
+    "全清单测试与环境兼容": 164,
+    "整模型测试环境与协调": 31
   },
   "historical_baseline_counts": {
     "local": 56,
@@ -20276,10 +20276,13 @@
       "evidence": "本地 v51e 的 1 项对应回归断言通过。",
       "group": "本地 F06 与集成",
       "status": "本地回归通过",
-      "date": "2026-12-14",
+      "date": "2026-12-31",
       "historical_status": "已缓解",
       "baseline": "官方固定提交 e6a8799cc；本地条目为历史 v51e 对照。",
-      "related": [],
+      "related": [
+        "M261",
+        "M262"
+      ],
       "notes": [
         "历史本地差异：image-50e → image-51d；不表示官方已合并。",
         "2026-11-21 CLIP336固定eager区域诊断确认旧问题仍可在新接入重现：本地locked_regions把compile_fx返回的AOT/CompiledFxGraph包装当作热入口，每36个QuickGELU重复进入eval_frame、runtime_wrapper、profiler record_function和pytree检查。同一906次完整机器发射序列、同一全部8输出下，缩短为生成Runner.call，第一轮100.433296→97.947721ms；同轮eager99.336275ms。第二轮保留原shape/stride/dtype/device守卫101.624200→100.230587ms，同轮eager101.435505ms，1.012021×，8/8轮更快。是局部接入/热入口缺口，不是缓存未命中或FP16内核算法改变。",
@@ -20305,7 +20308,11 @@
         "2026-11-24 v64双输出LN热入口/转换修复：以原生TensorGuards批量核验命中布局，仍保留模式、offset/对齐/别名/负共轭标志；不缓存输入内容或地址。同二进制局部入口70.560→58.431us。最终同核LN+Q整模型102.763872→102.066551ms、5/6轮改善，仍不能据此宣称超过eager。",
         "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项本地修复。第 47 项旧快速入口仅能按形参顺序传递。保留原指令、临时槽和守卫判定，在确认全形参一一对应后按 Dynamo 的实际 LOAD_FAST 顺序调用，C 端校验排列的类型、大小、范围和唯一性。P800 的 CPython 3.10、Torch 2.9 真实双参及三参回放由 2/8 到 8/8，24 次输出与原编译图逐位一致，参数数量及形状失配仍拒绝。",
         "2026-12-13，P800 KL3，官方 c85deb785 叠加 25 项修复和 M156。CPython 3.10 单输出回放扩大到 1 至 4 个完整位置参数，两侧保持同一容量上限。8 个真实 Dynamo 帧由 3 个绑定到 8 个，实参与临时变量仍须不相交，拒绝非双射、形状守卫失败和参数数量错误。",
-        "2026-12-14 跨精度复核，独立 wheel 入口与精度回归，N09。恢复 Torch 2.9 的可选 compile_inference_inner。保持 boxed 调用、缓存键和别名语义。出现 dispatch、函数模式、追踪或独立 ATen 监听时保留原始调用，找不到监听检查符号时不启用快捷入口。此处未新增 P800 性能结论。"
+        "2026-12-14 跨精度复核，独立 wheel 入口与精度回归，N09。恢复 Torch 2.9 的可选 compile_inference_inner。保持 boxed 调用、缓存键和别名语义。出现 dispatch、函数模式、追踪或独立 ATen 监听时保留原始调用，找不到监听检查符号时不启用快捷入口。此处未新增 P800 性能结论。",
+        "2026-12-31 的 P800 batch4.8 外置 F06 双输出路径仍需走 torch.library 自定义算子分发。固定已加载机器码、网格、流和输入后，图像融合核完整入口减去直接算子体的配对中位数为 52.04 微秒，44/44 轮为正。相同操作数下完整张量检查在配对切换中占 17.12 微秒，已选重放对象到 C 描述符入口仅差 7.91 微秒。本次保留线上检查与选路，诊断用直接调用不作为生产修复。",
+        "追加组独立验证。在主图上保留原有张量检查，直接进入算子体并做输出存储互斥核对。24 对不插入逐层同步的热执行中，原入口减去直连入口的配对中位数（毫秒）为 32x3x224x224 -0.011、32x33 0.939、32x39 0.374。仅为单批入口对照，未用于最终任务选路。",
+        "外置双输出路径补测。在选出 Inductor IR 融合区域后，Python 包装器直接绑定算子体，保持元张量与两个输出依赖。把精确几何的不可变约束缓存并单次遍历动态属性，保留流、布局、地址、别名及机器码校验。两项单独开启时，38 个形状的网格与机器码相同，三个真实输入的 93 处操作数和输出摘要相同。图像提交中位数从 105.13 微秒降至直连 73.30 或合并检查 94.54 微秒。组合为 64.40 微秒。",
+        "P800 batch4.8 上的 CLIP-L/14 FP32，五组分别完整执行 189 批，得分均为 0.9256，A100 为 0.9252，公开输出逐值通过。原版与组合的冷启动为 359.61 和 353.09 秒，整模竞速分别为 4 和 4 套，最终加速比为 1.13978× 和 1.14830×。每个方案独立冷启一次。31 个图像大批在原版和组合都走备选，厂商同步变快。不能将整模耗时差值归于融合核。"
       ],
       "refs": [
         {
@@ -20745,6 +20752,118 @@
           "path": "/home/f/Documents/FlagTree/reports/issue-fixes/review-20261214/precision/patches/manifest.json"
         },
         {
+          "label": "同流同输入的实测报告",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/REPORT.md"
+        },
+        {
+          "label": "测量设计和每层含义",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/METHOD.md"
+        },
+        {
+          "label": "11 层调用与线程时间",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/layers.csv"
+        },
+        {
+          "label": "主备分位置对齐",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/positions.csv"
+        },
+        {
+          "label": "解释器事件对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/events.csv"
+        },
+        {
+          "label": "IR 与实测机器码核对",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/ir_match.json"
+        },
+        {
+          "label": "P800 整模与精度",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-03/external-p0-all-m003-32-1798654034987965979/metrics.json"
+        },
+        {
+          "label": "实卡回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-03/external-p0-all-m003-32-1798654034987965979/verified.json"
+        },
+        {
+          "label": "原始数据及二进制",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-03/external-p0-all-m003-32-1798654034987965979/raw"
+        },
+        {
+          "label": "前后自检和占用记录",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-03/external-p0-all-m003-32-1798654034987965979"
+        },
+        {
+          "label": "分发内部实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/dispatch.csv"
+        },
+        {
+          "label": "完整入口配对测量",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/whole-entry.csv"
+        },
+        {
+          "label": "独立整图复核",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-06/external-p0-all-m003-32-1798655188732964754/raw"
+        },
+        {
+          "label": "独立设备验证",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-06/external-p0-all-m003-32-1798655188732964754/verified.json"
+        },
+        {
+          "label": "同卡五组实测报告",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/REPORT.md"
+        },
+        {
+          "label": "实验方法和计时边界",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/METHOD.md"
+        },
+        {
+          "label": "编译器独立补丁",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/release/combined.patch"
+        },
+        {
+          "label": "整模和选路",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/report/whole.csv"
+        },
+        {
+          "label": "图像和文本实际选路拆分",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/report/encoder-routes.csv"
+        },
+        {
+          "label": "实际提交和同步等待",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/report/submissions.csv"
+        },
+        {
+          "label": "首处相同操作数",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/report/first-position.csv"
+        },
+        {
+          "label": "机器码对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/offline/stats.json"
+        },
+        {
+          "label": "输入和二进制匹配数",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/report/input-matches.csv"
+        },
+        {
+          "label": "原始回执目录",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-edge-02"
+        },
+        {
+          "label": "五组任务与摘要",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-edge-02/m003-32-done.json"
+        },
+        {
+          "label": "整块归约实卡回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-edge-02/external-p0-tile-m003-32-1798657788102658847/verified.json"
+        },
+        {
+          "label": "三项组合实卡回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-edge-02/external-p0-combined-m003-32-1798658187893941213/verified.json"
+        },
+        {
+          "label": "同卡租约与自检",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-reservation-1-6-1798656429217525421"
+        },
+        {
           "label": "本地源码 python/triton/experimental/graph_fusion/_whole_model_selection.py",
           "path": "/home/f/Documents/FlagTree/python/triton/experimental/graph_fusion/_whole_model_selection.py"
         },
@@ -20759,6 +20878,46 @@
         {
           "label": "本地源码 python/triton/experimental/graph_fusion/_resource_runtime.py",
           "path": "/home/f/Documents/FlagTree/python/triton/experimental/graph_fusion/_resource_runtime.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_probe.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_probe.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_payload.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_payload.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/probe_results.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/probe_results.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/contrast.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/contrast.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/deep_probe.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/deep_probe.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/dispatch_analysis.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/dispatch_analysis.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/edge_pass.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/edge_pass.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_entry.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_entry.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_guard.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_guard.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_full_tile.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_full_tile.py"
         }
       ],
       "fix_paths": [
@@ -20767,7 +20926,17 @@
         "python/triton/experimental/graph_fusion/_whole_model_selection.py",
         "python/test/unit/runtime/test_graph_fusion_whole_model_selection.py",
         "python/test/unit/runtime/test_graph_fusion_resource_entry.py",
-        "python/triton/experimental/graph_fusion/_resource_runtime.py"
+        "python/triton/experimental/graph_fusion/_resource_runtime.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_probe.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_payload.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/probe_results.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/contrast.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/deep_probe.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/dispatch_analysis.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/edge_pass.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_entry.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_guard.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_full_tile.py"
       ]
     },
     {
@@ -33483,6 +33652,74 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
+          "label": "#2042 单元素扫描审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/REVIEW.md"
+        },
+        {
+          "label": "相对原 PR 的修复",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/2042-incremental.patch"
+        },
+        {
+          "label": "设备、构建和格式摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/verified-review.json"
+        },
+        {
+          "label": "P800 执行回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/lease6/device/kl3-2042-1798683297862352401/verified.json"
+        },
+        {
+          "label": "驱动事件",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/lease6/device/kl3-2042-1798683297862352401/driver-events.json"
+        },
+        {
+          "label": "#2042 发布回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/published-2042.json"
+        },
+        {
+          "label": "Gems 清单比较",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/gems-2042.json"
+        },
+        {
+          "label": "batch4.8 单元素扫描",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/062-scan.log.zst"
+        },
+        {
+          "label": "分支冲突检查",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/README.md"
+        },
+        {
+          "label": "隔离修订",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/singleton-2042-batch48.patch"
+        },
+        {
+          "label": "隔离主机结果",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/fixed/host.xml"
+        },
+        {
+          "label": "同名镜像修复与验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/镜像修复.md"
+        },
+        {
+          "label": "四机切换回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/complete.json"
+        },
+        {
+          "label": "新编译器验证明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/verification.json"
+        },
+        {
+          "label": "编译器与用例差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/batch4.8-repair.patch"
+        },
+        {
+          "label": "XPU 主机回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/host.xml"
+        },
+        {
+          "label": "镜像内扫描核索引检查",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/scan-0.json"
+        },
+        {
           "label": "本地源码 work/2026-12-14/github-pr-review/fix/precision/control/variant-r2/changes.diff",
           "path": "/home/f/Documents/FlagTree/work/2026-12-14/github-pr-review/fix/precision/control/variant-r2/changes.diff"
         },
@@ -33534,10 +33771,14 @@
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。loops 组树 e6caf67b543f。基线主机套件 0/24、实卡 24/53。修复后主机套件 24/24、实卡 53/53。覆盖 FP16、BF16、FP32，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
         "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2042（布局分配与循环状态切片）关联的 P800 主计划检查 53/53。主机 277 项重跑通过。主机检查 24/24。8 个问题共用同一组检查，16 项长输入仅编译预热，整模与低精度池化未验收。",
         "2026-12-26，原版 batch4.7 在 BGE-M3 FP32 位置扫描上缺少统一分支单元素范围折叠。XBLOCK=1 的行范围应只取起点，旧布局给第二逻辑组多加一个行偏移。已修复分组后仍有 308/320 批错误，每轮 33,595 个位置不一致。只恢复 Legalize.cpp 的单元素范围折叠与恢复完整文件在此核上生成完全相同的机器码，且逐字节命中历史 build13。三轮各 767,552 个位置，CPU、同输入设备 eager 和编译器结果无差异。最终整模的命中和得分另见 M58。",
-        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+        "2026-12-30，PR #2042 本地合并 main 618a37d1b，候选 bf599c8b9。仅当循环的所有结果都来自同一个 if，且另一分支逐项原样传递时，才在分支内更新。其余情况在循环出口处理，覆盖主线 Welford 的 select 路径。P800 KL3 上该 PR 回归及主线相关检查共 51 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。 审核版 74389eb13 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。",
+        "2026-12-31，PR #2042 的单元素折叠覆盖过宽。74389eb13 把扫描索引也折成常量，使多个核写同一偏移，触发 FlagGems 去重反向索引错误。审核候选 b20a8056eb 在 Legalize.cpp 按使用点仅折叠扩维和广播，保留直接寻址与掩码，原三维和循环修复保留。新增回归在旧版失败，修复后主机 25 项、全仓 17 项检查通过。P800 KL3 单卡 89 项通过，含编译、预热和设备测试，220 次发射退出一致。100 个 int64 的全 1、递增、重复乱序三组值、反向索引与计数均同 CPU。未推送，完整 Gems 和双卡 Qwen 待 CI。",
+        "2026-12-31，已获批准的 #2042 更新至 b20a8056eb。格式、XPU 构建和单测、两项 Gems 基线对比通过。旧失败 test_unique2_edge_cases 已消失，未新增失败用例。",
+        "2026-12-31，Xproject dev/zhaoweiming 8025f83105 采用部署版 batch4.8，保留了 PR #2042 修订前的单元素折叠。单元素扫描在镜像原库和分支重编库均丢失核索引，多核可能写入同一偏移。在隔离副本采用 b20a8056eb 对应修订与 M124 的汇编断言修订，主机验证 242/242 通过。两项修订均未推到此次分支，未重新上卡。",
+        "2026-12-31，batch4.8 同名镜像 942d62683468，源码 68cc755f611d，libtriton.so db3593530eb3。旧 #2042 将长度为一的索引普遍折叠为零，使扫描的写回掩码丢失核号。按 b20a8056eb 收窄 Legalize.cpp 的折叠条件。四台镜像内离线编译均保留 make_range 和有符号小于比较，且生成设备二进制。主机 242 项通过。本次只有主机测试、离线编译和镜像入口检查，不计入 P800 实卡或整模验收。"
       ],
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-30",
+      "date": "2026-12-31",
       "historical_status": "",
       "baseline": "P800个人Docker；固定Triton语义源码SHA2560764a221...，原生成内核与编译器来源、各脚本哈希见验证JSON。"
     },
@@ -39420,7 +39661,9 @@
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/reduction_boundary.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/cost_aware/check_cost.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
-        "work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/python/test/unit/language/test_uniform_row_dma.py"
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/python/test/unit/language/test_uniform_row_dma.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/f06_row_grid.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_overlay.py"
       ],
       "refs": [
         {
@@ -41196,6 +41439,38 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/p800-eager-image/extract.py"
         },
         {
+          "label": "外置 P0 复测与边界",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/RESULTS.md"
+        },
+        {
+          "label": "按同卡原版配对",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/comparisons.csv"
+        },
+        {
+          "label": "逐字节核对机器码",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/machine-full.csv"
+        },
+        {
+          "label": "运行时命中的行核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/binary-coverage.csv"
+        },
+        {
+          "label": "首次单因素实卡证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/device/hardware.csv"
+        },
+        {
+          "label": "修订版同卡实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/reuse/device/hardware.csv"
+        },
+        {
+          "label": "逐项原始回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-02"
+        },
+        {
+          "label": "网格复用原始回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-03"
+        },
+        {
           "label": "本地源码 third_party/xpu/tools/xpu-dma-opt/xpu-dma-opt.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/tools/xpu-dma-opt/xpu-dma-opt.cpp"
         },
@@ -41450,6 +41725,14 @@
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/python/test/unit/language/test_uniform_row_dma.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/python/test/unit/language/test_uniform_row_dma.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/f06_row_grid.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/f06_row_grid.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_overlay.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_overlay.py"
         }
       ],
       "related": [
@@ -41466,7 +41749,10 @@
         "U26d",
         "M212",
         "M231",
-        "M253"
+        "M253",
+        "M258",
+        "M259",
+        "M260"
       ],
       "notes": [
         "这是已测模型的调度优化和厂商节点绕行，不是通用三维归约LLVM布局根修。",
@@ -41579,10 +41865,12 @@
         "2026-12-26，统一分支 078a19969、5d563edea、2b88b048b。在独立 R6 包中扩展 Inductor 的合法分块与动态校准，恢复设备归一化和连续复制，调度打分加入搬运、归约交接与重算。batch4.7 原版镜像，外置 F06 与 R6 设备编译库。BGE-M3 FP32 旧融合固定回放 10.379 秒，新版预检后 10.504 秒，最终实选 11.027 秒，IR 覆盖 310/320 批。CLIP-L/14 FP16 旧融合固定回放 6.964 秒，新版预检后 7.151 秒，最终实选 7.091 秒，IR 覆盖 0/189 批。两项官方分数通过。额外 CLIP 联合 forward 在原生 FP16 的写回前精度仍待核实，未扣减失败清单。",
         "2026-12-26，bcd9b283b 使用 P800 物理卡 1-6、原版 batch4.7 和只读挂载的 F06 v26、M58-R6。旧融合复核同日同卡回执，另外两版用空缓存重跑。显式两次不同掩码写回的小样本留下哨兵值，预检拒绝。统一写回后两组各 36 个样本均通过。8224×1024 FP16 双输出时紧凑分块为 0.869 毫秒，显式两级循环为 44.085 毫秒。按实测选局部调度，未改动 M58 库。",
         "2026-12-26，内置原生库 726eebb9672c 与 F24alone 构建逐字节相同。整行 DMA 合并和相关历史修复由 R6 实验挂载提供。先前 R6 配对结果仅适用于其共同修复上的开关对照。整模入口已去掉两处实验覆盖，并验证 CLIP、BGE 离线包和 20 项拒绝混用等反例。尚无新版实卡成绩。",
-        "2026-12-26，补充镜像构建来源。12 月 18 日 32 PR 产物 899b9d350f86 在独立目录实测。12 月 21 日制镜脚本提取 #1643 复现包的 runtime.tgz，默认库为 726eebb9672c。已查当前 batch4.7 的 28 层，后续层未替换默认后端。M58 整行写回与 M231 等为后续提交，原 32 PR 不包括这些增量。"
+        "2026-12-26，补充镜像构建来源。12 月 18 日 32 PR 产物 899b9d350f86 在独立目录实测。12 月 21 日制镜脚本提取 #1643 复现包的 runtime.tgz，默认库为 726eebb9672c。已查当前 batch4.7 的 28 层，后续层未替换默认后端。M58 整行写回与 M231 等为后续提交，原 32 PR 不包括这些增量。",
+        "2026-12-31，P800 batch4.8 外置行归约覆盖补测。按每块八行取整到实际需要的块数，保持原有尾行掩码和资源上界。普通 LoopGrid 复用编译，专用模式仍按真实维度编译。BGE-M3 FP32 例从 512 块变为 290 块，CLIP 图像 FP32 从 2,048 块变为 1,028 块。另有两处 LLVM 降级问题，见 M258 和 M259。",
+        "组合对同轮原版。BGE-M3 FP32 H1:0 冷启动 407.91→396.03 秒，加速比 1.5429→1.5396×。CLIP-L/14 FP32 H0:6 冷启动 311.87→301.69 秒，加速比 1.1451→1.1496×。CLIP FP16 原版及优化版的公开 forward 逐值核对都未过。保留全部精度与硬件检查，未合入镜像。"
       ],
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-26",
+      "date": "2026-12-31",
       "historical_status": "",
       "production_schedule_validation": {
         "package": "0.3.36+v51e.inductor37",
@@ -476949,7 +477237,7 @@
       "status": "batch4.8 窗口检查 6/6、BF16 实卡复测 2/2，保留此前行距及原地回归各 24/24，历史超时根因未定",
       "historical_status": "",
       "group": "全清单测试与环境兼容",
-      "date": "2026-12-30",
+      "date": "2026-12-31",
       "baseline": "F06 0.3.81+v51e.inductor64，SDK 5.41.0.0，固定 Jina tiny 修订。",
       "solution": "按实际编译身份在校准前排除单个已确认故障变体，保留其余原生候选及原始数值和计时准入。",
       "evidence": "日志给出的编译哈希、缓存键和设备 ELF 哈希与归档逐一匹配。四种变体的可执行指令段与两台主机的前次运行相同。归约宽度提示为 16，不满足 M58 扩展候选所要求的最小宽度 256。已定位到具体变体和执行边界，尚无法由这份调用栈确定变体内部的故障指令。",
@@ -476983,7 +477271,9 @@
         "2026-12-17 官方基线 310295e32。完整 M197 分两轮各处理一行。旧断言误取两次初始化，改为按输入与输出搬运间的写入核对偏移和条数。955fe42bf511 六项窗口及 21 项短行通过，基线和仅末维对照各 0/6。六份窗口和 24 份行距二进制未变。新增整行 FP16 宽 32 对独立参考舍入有 7 处差异，观察前值峰值差 1.49e-8，观察值舍入与公开输出逐位一致。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。",
         "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2044（Softmax 物理行距与写回窗口）关联的 P800 主计划检查 48/48。主机 277 项重跑通过。主机检查 6/6。LoadStoreOpToLLVM.cpp 按行距取数并限制列窗口，TileAnalysis.cpp 检查末维。合并后允许每列一次输入 DMA。两份旧断言各 0/6，分别误计初始化或要求读写搬运条数相等。test_row_window.py 改查实际输出偏移，新版主机对照在官方基线 0/6、合并版 6/6。行距与原地 Softmax 各 24/24，含 FP16、BF16 写回前值与舍入核对。历史 NoC 超时归因未定。",
         "2026-12-28，M124 / #2044 的 BF16 窗口测试修订。batch4.8 RC 081ac1bf1e81 中，宽度 12、28 的输出 DMA 基本块排在输入 DMA 之前，原断言依赖汇编文本位置，错误拒绝两种分块。统一分支 44d75266b 在 test_row_window.py 中沿分支检查单行输出，要求所有输入和两次结果写回位于必经路径，排除填充和显式栈溢出写入，保留次数、基址与偏移检查。6 份 xpubin 修订前后哈希相同，16 个异常样本全部被拒绝。1 号机物理 6 复测 6 项编译检查和 2 项 BF16 执行均通过，5,760 个结果与 FP64 参考舍入到 BF16 后逐位一致，保护区、原生前后检查和设备事件核对通过。本次只修订测试，不改变历史超时的归因或原有避让条件。",
-        "2026-12-30，PR #2044 本地合并 main 618a37d1b，候选 bfcdf4ac0。保留主线逐元素谓词判断，同时按物理行距定位行首，用有效列宽计算局部窗口位置。 汇编测试同时识别按行搬运与主线按有效列逐个搬运的形式。P800 KL3 上该 PR 回归及主线相关检查共 34 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。按有效列搬运时原测试把 24、56 次输出 DMA 计为行数。test_row_window.py 现按有效宽度还原行数，仍逐一核对偏移。6 份实测汇编均通过。分别引入错误偏移、缺少一次读取和缺少一次写入，18 份反例均被拒绝。 审核版 d367f4971 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+        "2026-12-30，PR #2044 本地合并 main 618a37d1b，候选 bfcdf4ac0。保留主线逐元素谓词判断，同时按物理行距定位行首，用有效列宽计算局部窗口位置。 汇编测试同时识别按行搬运与主线按有效列逐个搬运的形式。P800 KL3 上该 PR 回归及主线相关检查共 34 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。按有效列搬运时原测试把 24、56 次输出 DMA 计为行数。test_row_window.py 现按有效宽度还原行数，仍逐一核对偏移。6 份实测汇编均通过。分别引入错误偏移、缺少一次读取和缺少一次写入，18 份反例均被拒绝。 审核版 d367f4971 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。",
+        "2026-12-31，个人集成分支 8025f83105 保留了 batch4.8 镜像原测试，BF16 写回宽度 12、28 的汇编断言失败。仅换用已验证的控制流感知断言后，主机回归由 239/241 变为 241/241，未修改实际写回逻辑。本次不增加实卡结论。",
+        "2026-12-31，batch4.8 同名镜像 942d62683468，源码 68cc755f611d，libtriton.so db3593530eb3。原汇编检查没有正确区分分支与拆列传输。test_row_window.py 合并 #2044 的逐列计数和原控制流检查，覆盖宽度 12 和 28。主机 242 项通过。未修改 BF16 写回实现，历史超时原因仍待确认。本次只有主机测试、离线编译和镜像入口检查，不计入 P800 实卡或整模验收。"
       ],
       "refs": [
         {
@@ -477479,6 +477769,38 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
         },
         {
+          "label": "原版窗口测试",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/original/row.xml"
+        },
+        {
+          "label": "窗口测试差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/M124-tests.patch"
+        },
+        {
+          "label": "仅更新断言的主机回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/verify/host.xml"
+        },
+        {
+          "label": "同名镜像修复与验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/镜像修复.md"
+        },
+        {
+          "label": "四机切换回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/complete.json"
+        },
+        {
+          "label": "新编译器验证明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/verification.json"
+        },
+        {
+          "label": "编译器与用例差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/batch4.8-repair.patch"
+        },
+        {
+          "label": "XPU 主机回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/host.xml"
+        },
+        {
           "label": "本地源码 review-local/f06-all-models-20261119/continuation-20261125/jina-row-variant-precision_diagnostics.py",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/continuation-20261125/jina-row-variant-precision_diagnostics.py"
         },
@@ -477775,7 +478097,7 @@
       "title": "第 23 行 masked pooling + L2 开启候选裁剪时触发 KeyError: 'cluster'",
       "group": "后续整模型集成",
       "component": "F06 图融合 / P800 资源候选与精度校验",
-      "date": "2026-12-30",
+      "date": "2026-12-31",
       "status": "原池化尾批、带孔掩码与 JobBERT-v2 FP32 原配置已在 P800 通过。局部模板的加速收益仍未证实",
       "baseline": "原验收包 0.3.81+v51e.inductor64 加五处文件补丁，另测当前工作区图融合源码。两次成功运行使用同一张 P800 OAM 物理 5 号卡、独立编译缓存及相同的部署编译器。各自的 F06 源码 SHA256 随结果归档。",
       "historical_status": "11 月 27 日原验收在读取 parent._f06_resource_variants()['cluster'] 时中断。关闭裁剪可通过该样例",
@@ -477856,7 +478178,8 @@
         "2026-12-17 官方基线 310295e32。M158 的独立双归约用例在拆出的三个布局文件和完整 M128 上分别编译 36/36。XBLOCK=128 主机回放 18/18。只作机制对照，不计作原模型或新设备通过。 0 号机 4 号卡原生自检等待 85 秒超时，租约已关闭，本轮未发射设备测试。",
         "官方 main 2f003bd86 上整合 26 份草稿，修订 #1997 后从交付树 b07735ed2165 重建并重新上机。PR #2010（掩码读取复用与物理行距）关联的 P800 主计划检查 245/245。主机 277 项重跑通过。主机检查 90/90。",
         "Issue #2000 对应 PR #2010 的掩码搬运保护会让可证明连续的前缀逐项读取，性能回归归入 M231。独立修订保留了原行距、填充和缓存条件，同一棵独立树上 221 项旧测试、66 项前缀及周期测试、2 个原始内核配置均通过。远端 PR 保持原状态。",
-        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。",
+        "2026-12-31，PR #2010 保留 78df71da2 的修复，本地候选 0525d34bf4。格式全仓 17 项、主机 7 项、P800 253 项通过，296 次发射与退出相符。原有加载、缓存和物理行距修复保留，详见 M266、M267 和本次新增的循环归约条目。"
       ],
       "related": [
         "D05",
@@ -478609,6 +478932,14 @@
         {
           "label": "#2010 合并审核",
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
+          "label": "#2010 最终审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/REVIEW.md"
+        },
+        {
+          "label": "相对 78df71da2 的补丁",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/2010-review-incremental.patch"
         },
         {
           "label": "本地源码 python/triton/experimental/graph_fusion/_model_inductor.py",
@@ -499912,7 +500243,7 @@
     },
     {
       "id": "M198",
-      "date": "2026-12-30",
+      "date": "2026-12-31",
       "group": "全清单测试与环境兼容",
       "component": "Triton XPU / KL3",
       "historical_status": "",
@@ -499940,7 +500271,8 @@
         "2026-12-16 官方 main 310295e32 复验。M128 组，交付树 0692925861f5。同一地址先后使用不同掩码或填充值时，`MemoryCache.cpp` 可能把上一次读数直接交给下一次。实际搬运又会混用全局行距和本地步幅，并覆盖未选中位置的填充值。仅在掩码、填充值、类型和搬运属性都相同且中间没有冲突写入时复用读数。真正读取时，在 `LoadStoreOpToLLVM.cpp` 中分开计算行首和本地位置，按原掩码搬运，逐列保留填充值。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。 以上为本组附件的结果，重叠用例未累计，未外推整模。",
         "2026-12-16 官方 310295e32，P800 KL3 精度复核。M128 组树 0692925861f5。同址读写在基线和仅修复复用时均为 0/12，仅修复搬运为 3/12。整合后同址读写 12/12，搬运回归由 52/233 提升至 233/233，主机变换和二进制检查由 32/90 提升至 90/90。覆盖 FP16、BF16、FP32、INT8、INT32、布尔，分项范围见回执。 结论限于所列类型与测试。组内多条记录共用回执，不重复计数。列入本轮确认稿。",
         "2026-12-19 原失败 10 项覆盖核查。m010 FP16 的非有限值已追到 M209。旧加载条件限制了无关的输出写回。新问题与归约地址、加载缓存复用分别验证。",
-        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。"
+        "2026-12-30，PR #2010 本地合并 main 618a37d1b，候选 44187741d。读缓存只在同一基本块、无写入且操作数等价时复用。保留主线对单元素后缀和掩码预填值的保护，按原始谓词或后缀长度判断每次读取。 首轮遇到上游连续读取回归，已限制 PredicateDMALayout.h 的重写范围，保留连续且步长为 1 的读取。P800 KL3 上该 PR 回归及主线相关检查共 239 项通过，含编译检查。结果仅覆盖本次测试范围，尚未推送。初版将已证明连续的单步读取改为未知布局，导致上游 guarded_block_read 的 1024 边界检查失败。修订后 1024、1019 两种边界的布局和步长都与上游一致。 审核版 78df71da2 另同步 main 8001fc9cd 的两份 README。其余 Git 文件和 PR 差异逐项核对一致，格式复检通过。",
+        "2026-12-31，#2010 的别名保护保留。跨统计量写出导致 LayerNorm 失去读取复用的冷编译问题单列 M274。交叉链接只用于诊断。"
       ],
       "refs": [
         {
@@ -500474,6 +500806,14 @@
         {
           "label": "#2010 合并审核",
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/review/index.html"
+        },
+        {
+          "label": "首次 mean 之前的 CI 时序与 LayerNorm 编译证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/REPORT.md"
+        },
+        {
+          "label": "17 份服务日志筛选、交叉验证与五轮原始回执摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/verified.json"
         },
         {
           "label": "本地源码 third_party/xpu/lib/Dialect/TritonXPU/Transforms/MemoryCache.cpp",
@@ -505155,7 +505495,7 @@
     },
     {
       "id": "M217",
-      "date": "2026-12-25",
+      "date": "2027-01-01",
       "title": "MiniLM 变长搜索过滤了较快的固定整图调度",
       "component": "F06 / 变长候选与性能",
       "group": "本地 F06 与集成",
@@ -505276,7 +505616,10 @@
         "保留 BGE-M3、CLIP-L/14 作留出。5 组图的离线回放将 284 项试测缩至 86 项，其中 62 项有原始计时。每组至少有一个距原初筛最佳小于 1% 的旧候选，只有 1 组选中原精确最佳。24 个新候选的时间仍未知。FP32、FP16 主机动态 FX 回归 288 个输出逐位一致。设备复测已单独排队，须以同卡配对结果为准。",
         "统一分支 e876f171e 使用 ir_release.py 生成独立包。对同一后端的 Inductor 原生调度与按融合收益评分的调度做同卡冷缓存对照。两版都跳过旧 FX 分桶与联合掩码搜索。此前三级 FX 实验中，CLIP 历史大图像候选 0xfdffff 被同族计数去重，样本耗时跨度 2.78% 未触发逐层展开。新版没有生成这类候选。",
         "新版 BGE-M3 FP32 与 CLIP-L/14 FP16 纯 IR 整模前向为 157.33 和 104.80 秒，同轮厂商 eager 为 16.37 和 7.25 秒。双序均胜的组仅 1/115、1/38，最终 509 批全部走厂商。两版宽度 1024 的残差归一化热点相同，无多配置调优。分别占所测同步算子时间约 85% 和 92%。CLIP 的 25 个二进制相同，BGE 的 8 个均在原生 10 个中。需要为同一归约提供不同分块和厂商实现的对照，尚未验证提速。",
-        "纯 IR 得分 0.61348 和 0.92480，A100 分别为 0.62086 和 0.92520。BGE 115 组契约均通过，数值仅 91 组通过，两版同 24 组有 3160 个元素超差。CLIP 两版 38 组编码输入通过，独立公开 forward 走 eager，8 个张量中 6 个存储后超差，缺少其写回前值。任务得分达标不消除上述数值缺口。"
+        "纯 IR 得分 0.61348 和 0.92480，A100 分别为 0.62086 和 0.92520。BGE 115 组契约均通过，数值仅 91 组通过，两版同 24 组有 3160 个元素超差。CLIP 两版 38 组编码输入通过，独立公开 forward 走 eager，8 个张量中 6 个存储后超差，缺少其写回前值。任务得分达标不消除上述数值缺口。",
+        "2027-01-01，动态 Inductor IR 的 live_extent.descriptor 使用独立的 64 项描述符缓存，旧路径的句柄复用和切换检查没有覆盖这里。外置 F06 将描述符和原生句柄分开管理，相同任务、线程、设备和流按需共用句柄，保留每规格独立布局及偏置指针。按实际调用序列比较切换和连续提交的墙钟及线程时间，以实测变化调整旧样本和加测次序，已加测组直接采用新鲜整图时间。未增加模型专用规则。",
+        "P800 batch4.8 修复镜像 942d6268，v26 外置，FP32。各模型先做固定图交错实验，保留原句柄和描述符，仅改提交所用句柄，输出逐位一致，机器码清单稳定。MiniLM 切换位置 133.07→14.44 微秒，16 组均快，整图样本合计缩短 20.31%。BGE-M3 82.80→14.95 微秒，整图样本合计仅缩短 0.07%。CLIP-L/14 14.80→14.60 微秒，未显示稳定整图收益。",
+        "H0 物理 6 号卡复测 MiniLM 和 CLIP-L/14，7 号卡复测 BGE-M3。独立空缓存各五轮，锁定方案后另跑同输入正反序，对两序均值各取中位数再相除。MiniLM 整模 3.2038→2.4782 秒、加速比 0.9387→1.2094×、冷启动 191.23→187.33 秒。BGE-M3 整模 11.0370→10.2119 秒、加速比 1.4536→1.5655×、冷启动 405.44→416.90 秒。CLIP-L/14 整模 7.1470→7.0261 秒、加速比 1.1275→1.1239×、冷启动 264.23→267.77 秒。30 项得分及精度验收通过，另两次归属不明已作废并同卡重测。公开 forward 走 eager，计时任务未退回 eager。2,680 组前后提交实测未触发非零校正，有一轮加测顺序改变，不能把收益归给重新估价。提交节省可能与设备执行重叠，SDK 内部触发原因未证实。"
       ],
       "refs": [
         {
@@ -506676,6 +507019,66 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-25/f06-cold-graphs/IR-P800-DIAGNOSTICS.md"
         },
         {
+          "label": "M217 同卡复测与限制",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/analysis/REPORT.md"
+        },
+        {
+          "label": "动态句柄作用域",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/m217_runtime.py"
+        },
+        {
+          "label": "分离描述符与句柄",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/lt_resources.py"
+        },
+        {
+          "label": "提交成本反馈",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/m217_cost.py"
+        },
+        {
+          "label": "IR 外置接入",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/wire.py"
+        },
+        {
+          "label": "固定图实验程序",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/m217_proof.py"
+        },
+        {
+          "label": "源码增量",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/analysis/M217-external.patch"
+        },
+        {
+          "label": "逐轮计时",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/analysis/rounds.csv"
+        },
+        {
+          "label": "精度与实际路径",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/analysis/contracts.json"
+        },
+        {
+          "label": "调价影响",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/analysis/cost-impact.json"
+        },
+        {
+          "label": "回执及哈希",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/analysis/receipts.csv"
+        },
+        {
+          "label": "完整验收",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/complete.json"
+        },
+        {
+          "label": "MiniLM 句柄单变量",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/external-p0-resource-m001-32-1798724580476560949/raw/lt-fixed.json"
+        },
+        {
+          "label": "BGE-M3 句柄单变量",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/external-p0-resource-m002-32-1798724425694446417/raw/lt-fixed.json"
+        },
+        {
+          "label": "CLIP-L/14 句柄单变量",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/external-p0-resource-m003-32-1798728101924343526/raw/lt-fixed.json"
+        },
+        {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/length_search/shape_routes.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/length_search/shape_routes.py"
         },
@@ -507111,7 +507514,7 @@
     },
     {
       "id": "M219",
-      "date": "2026-12-26",
+      "date": "2026-12-31",
       "title": "F06 用短样本选路，合格但慢于厂商的方案仍会被缓存复用",
       "component": "F06 / 整模性能选路与缓存",
       "group": "本地 F06 与集成",
@@ -507170,7 +507573,9 @@
         "CLIP FP16 实卡完整 189 批，6000 项输入。F06 4.661457 秒，同轮厂商 eager 5.145376 秒，1.104×，较历史用时 -0.05%。独立追踪 162/189 批发射 Triton。任务分 0.89260，A100 0.89260，相对差 +0.000%。公开输出通过 4/10，超差元素 153020，非有限值不一致 0。",
         "CLIP FP16 在两次占用保护退出后重新取得 0 号机 0 号卡租约。两次拒绝均在模型派发前，未计为实测。按相同模型修订和 20261119 官方 A100 基线验收，两种精度的机器不同。",
         "CLIP FP16 的两个评分塔分别完成 157 批文本与 32 批图像。另行验证的完整 forward 走厂商 eager，8 个输出哈希与历史执行逐个相同。6 个存储输出合计 153020 个元素超差，未取得舍入前值。没有将其记为公开输出数值通过。",
-        "2026-12-26，整模选路实验按实际输入频次提名，最终只接纳完整任务的正反序实测结果。当前版 BGE-M3 的首套方案 320 批均走 IR，耗时 10.3851 秒。2 个形状触发局部否决，最终选中 10.9673 秒的方案。新版实选 10.6605 秒，319 批走 IR。"
+        "2026-12-26，整模选路实验按实际输入频次提名，最终只接纳完整任务的正反序实测结果。当前版 BGE-M3 的首套方案 320 批均走 IR，耗时 10.3851 秒。2 个形状触发局部否决，最终选中 10.9673 秒的方案。新版实选 10.6605 秒，319 批走 IR。",
+        "2026-12-31，P800 batch4.8 修复版 942d6268，F06 外置。同形状首末次计时相差数毫秒，原整套方案按固定顺位比较。改为主、备、厂商镜像预热，交替首发，整套候选轮换并反向执行，新增入口提案与同期重测的原方案对照。两版选定后都在新的一对完整任务上复核。MiniLM、BGE-M3、CLIP-L 的校准首尾中位差依次为 2.289→0.002、2.871→0.003、2.707→-0.012 毫秒。",
+        "FP32 同卡空缓存各五轮，取正反序均值后分开取耗时中位数。MiniLM 3.2376→3.1937 秒（0.9333→0.9455 倍），BGE-M3 11.0415→10.9608 秒（1.4541→1.4633 倍），CLIP-L/14 6.9136→7.1792 秒（1.1342→1.1456 倍）。30 项完整验收，旧镜像与中断项均未计入。MiniLM 新版整模独立复测仍慢于同期厂商，测量改善未解决选路后性能回退。"
       ],
       "refs": [
         {
@@ -507970,6 +508375,30 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261226-total-routing/comparison.json"
         },
         {
+          "label": "修复版同卡五轮",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-balanced-repaired-01/analysis/REPORT.md"
+        },
+        {
+          "label": "整模选路与测量",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/f06_balanced.py"
+        },
+        {
+          "label": "外置构建位置",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/balanced_payload.py"
+        },
+        {
+          "label": "输入和回执摘要",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-balanced-repaired-01/analysis/validation.json"
+        },
+        {
+          "label": "逐轮复测与路径",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-balanced-repaired-01/analysis/rounds.csv"
+        },
+        {
+          "label": "验收签名",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-balanced-repaired-01/complete.json"
+        },
+        {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/length_search/bucket_policy.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/length_search/bucket_policy.py"
         },
@@ -508382,7 +508811,7 @@
     },
     {
       "id": "M222",
-      "date": "2026-12-21",
+      "date": "2026-12-31",
       "title": "多机同时领取全量任务时，本地准入锁冲突导致派发暂停",
       "component": "P800 多机任务队列",
       "group": "整模型测试环境与协调",
@@ -508391,7 +508820,9 @@
       "baseline": "0 和 3 号机同时领取 m123 FP32 与 m036 FP32。本地 admission.lock 为非阻塞锁，瞬时争用抛出 BlockingIOError，派发器记录 worker needs reconciliation。两项都未取得设备租约，也未派发。",
       "solution": "仅在申请本地准入锁时短暂等待。两秒后若仍忙，核对没有租约和发射记录，把尚未执行的任务放回等待状态。保留主机挂载互斥、设备健康检查和真实执行异常的处理。",
       "evidence": "原始工作库已有备份，核对中止对应的任务、日志和释放证明后恢复。事务前后 1,691 份任务记录完全一致。模拟短时竞争、持续占锁、同机挂载忙、运行期异常四种情况，均符合预期。",
-      "notes": [],
+      "notes": [
+        "2026-12-31，共享池空闲锁检查也可能相互影响。私有文件复现两个只读探针同时执行时返回对方 PID。修订复测仅在同一池内对探针串行化，保持原判定，750 次空闲检查与读、写锁阳性对照通过。旧任务中断时缺少瞬时持有人记录，不能认定该竞争导致中断。被中断的 BGE FP16 网格项缺少后检，不计成绩，另起新租约重跑同卡原版、修订网格和组合。"
+      ],
       "refs": [
         {
           "label": "恢复前证据",
@@ -508400,6 +508831,22 @@
         {
           "label": "脚本与测试结果",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261219-build5-queue/diagnosis/delegated-tuning/paired/operators/auto/joint/stock-full/admission-verified.json"
+        },
+        {
+          "label": "仅临时文件的锁检查对照",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/root-check/owners-replay.json"
+        },
+        {
+          "label": "本次串行检查及读写锁阳性对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/2199-capacity-retain.log.zst"
+        },
+        {
+          "label": "交接前终态",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-03/handoff-review.json"
+        },
+        {
+          "label": "中断项的原始回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-02/external-p0-grid-m002-16-1798647089119686860/completion.json"
         },
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/stock-full/resume_wait.py",
@@ -508412,13 +508859,18 @@
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/stock-full/admission_check.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/stock-full/admission_check.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/reuse_campaign.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/reuse_campaign.py"
         }
       ],
       "related": [],
       "fix_paths": [
         "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/stock-full/resume_wait.py",
         "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/stock-full/admission_reconcile.py",
-        "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/stock-full/admission_check.py"
+        "work/2026-12-19/pr32-f06-749/unified/delegated-tuning/paired/operators/auto/joint/stock-full/admission_check.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/reuse_campaign.py"
       ]
     },
     {
@@ -508550,7 +509002,7 @@
     {
       "id": "M224",
       "title": "P800 eager 镜像部分检索模型未沿用历史运行库与评测前向配置",
-      "date": "2026-12-24",
+      "date": "2027-01-01",
       "component": "P800 eager 12 月 8 日复现镜像",
       "group": "整模型测试环境与协调",
       "status": "batch4.7 的 124、146、233、321、481 号已按各自原配置通过完整任务",
@@ -508569,7 +509021,9 @@
         "候选运行回执。311 得分 0.65522，A100 为 0.65723，352 得分 0.65656，A100 为 0.65656，687 得分 0.56212，A100 为 0.56851。",
         "P800 eager 20261217 同口径复测。原验收清单约束了历史通用适配器。按 20261217 实际公布的 NemoretrieverColembedModel、双路公开输出和完整任务计数重新验证，保留原 incomplete_proof 回执。464 进一步通过新镜像独立复测。",
         "候选运行回执。202 得分 0.77887，A100 为 0.7797，464 得分 0.75301，A100 为 0.7532。",
-        "P800 eager 20261217 同口径复测。同一标签四机核验通过。镜像摘要 sha256:be0376e89e5bb7e6ad83b8964d99e0c1c3de810f23f317be64d951f17baa92db。保留默认 20261119 入口。显式选择 20261217 时在镜像内启用 71 项定版修复。发布后无外部修复脚本复测 108、133、255、283、291、311、318、352、400、454、464、494、504、512、576、608、724、740，只计算整模任务得分。"
+        "P800 eager 20261217 同口径复测。同一标签四机核验通过。镜像摘要 sha256:be0376e89e5bb7e6ad83b8964d99e0c1c3de810f23f317be64d951f17baa92db。保留默认 20261119 入口。显式选择 20261217 时在镜像内启用 71 项定版修复。发布后无外部修复脚本复测 108、133、255、283、291、311、318、352、400、454、464、494、504、512、576、608、724、740，只计算整模任务得分。",
+        "2026-12-31，4.8 默认入口继承 4.7 的复现策略，reference.enabled 同时检查评分批次与模型名单，批处理也按批次验收执行脚本。H1 上的 batch4.8-integrated-v1 将修复范围与 A100 评分拆开。默认 targeted 对原 32 项执行失败和 3 项超差切换入口，full 提供全部 71 项，original 保留基础入口。两种基准和三种范围共 4,494 个计划结果核验通过。35 项里有 28 项在 20261119 缺少有效分母。新镜像尚无 P800 整模成绩，四机正式版和原验收统计保持不变。",
+        "2027-01-01，在 H1 用 batch4.8-integrated-v1（aeac134e05f0）按 20261119 原配置和 targeted 路径实测，32 项执行失败均恢复，其中 352、356、380、390 号达标。另 26 项缺少同批分母、2 项分母为零。3 项精度超差中 687 号达标。311 号偏差缩小，663 号偏差扩大，仍保留两项超差。35 项都复现了历史修复试验的得分。以 20261217 分母复算全部在 5% 以内，仅作辅助对照。原版达标的 1、3、104、146 号对照仍达标，得分和公开输出结构均不变。其余 627 个原达标项只核对了默认入口，未在候选镜像全量复测。未做独立双精度和逐元素精度验收。"
       ],
       "refs": [
         {
@@ -508909,6 +509363,62 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/retest-local154-deployed/receipts/740.json"
         },
         {
+          "label": "4.8 独立候选与验收范围",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/README.md"
+        },
+        {
+          "label": "候选镜像与正式入口保持记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/published-candidate.json"
+        },
+        {
+          "label": "4.8 原选择条件",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/parent/reference.py"
+        },
+        {
+          "label": "原 90 项的逐项修复去向",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/vendor90.csv"
+        },
+        {
+          "label": "两批基准和三套执行范围的镜像内核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/validated.json"
+        },
+        {
+          "label": "模型与任务身份反例",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/local-tests.json"
+        },
+        {
+          "label": "镜像内核验脚本",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/container_tests.py"
+        },
+        {
+          "label": "batch4.8-integrated-v1 整模实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/README.md"
+        },
+        {
+          "label": "35 项修复和 4 项对照的实卡得分",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/逐项复测.csv"
+        },
+        {
+          "label": "镜像身份、逐项原始回执和租约校验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/audit.json"
+        },
+        {
+          "label": "执行前后检查与作废记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/final-verification.json"
+        },
+        {
+          "label": "20261119 的三项超差与两套分母",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/精度复核.md"
+        },
+        {
+          "label": "旧版 4.8 的原始回执来源",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/baseline.json"
+        },
+        {
+          "label": "两项原超差与 687 的评分证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/score-review.json"
+        },
+        {
           "label": "本地源码 work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/image/opt/p800/historical_profiles.json",
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/image/opt/p800/historical_profiles.json"
         },
@@ -508963,6 +509473,26 @@
         {
           "label": "本地源码 work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/repair-local154/release/image/opt/p800/task20261217/evaluate.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/repair-local154/release/image/opt/p800/task20261217/evaluate.py"
+        },
+        {
+          "label": "本地源码 /run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/repair_policy.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/repair_policy.py"
+        },
+        {
+          "label": "本地源码 /run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/repairs.json",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/repairs.json"
+        },
+        {
+          "label": "本地源码 /run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/reference.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/reference.py"
+        },
+        {
+          "label": "本地源码 /run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/start.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/start.py"
+        },
+        {
+          "label": "本地源码 /run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/batch.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/batch.py"
         }
       ],
       "fix_paths": [
@@ -508979,9 +509509,16 @@
         "work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/repair-local154/release/image/opt/p800/start.py",
         "work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/repair-local154/release/image/opt/p800/batch.py",
         "work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/repair-local154/release/image/opt/p800/reference.py",
-        "work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/repair-local154/release/image/opt/p800/task20261217/evaluate.py"
+        "work/2026-12-21/p800-eager-image/server-replay/repair11/exact367-score/repair-local154/release/image/opt/p800/task20261217/evaluate.py",
+        "/run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/repair_policy.py",
+        "/run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/repairs.json",
+        "/run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/reference.py",
+        "/run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/start.py",
+        "/run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/batch.py"
       ],
-      "related": []
+      "related": [
+        "M273"
+      ]
     },
     {
       "id": "M225",
@@ -509913,7 +510450,7 @@
     },
     {
       "id": "M231",
-      "date": "2026-12-26",
+      "date": "2026-12-31",
       "title": "XPU 前缀掩码转为长度后丢失连续读取信息，块读展开为逐元素读取",
       "component": "FlagTree XPU 掩码分析和全局内存读取",
       "group": "FlagTree 源码",
@@ -509945,7 +510482,10 @@
         "带行偏移的读取会因为跨行地址不连续而沿用逐元素搬运。对 i % P + S × (i // D)，Mask.cpp 在同一索引、编译期常量、对齐、无掩码或可证明的前缀下按每核宽度、P、D、S 的最大公约数确定连续段。LoadStoreOpToLLVM.cpp 逐段用真实首地址，检查负数除法在首个元素之后引起的跳变，截断末段并跳过空传输。无法证明及掩码带空洞时保留原路径。没有按模型、长度或特定核名称分支。",
         "统一提交 168015b04d13d8d517f68c7a08eff8c845363ea7，build13 编译器树 b270f8b1a484312ca76b02ed99b0672e2b03cf79，libtriton.so 为 5dc0915cf652e0d16f6886b99cc888ae08aa1660e2927a2de157e6e9fe299432。40 个原程序中仅 6 个掩码镜像有变化。16×144 的静态 GM→LM 读取从 128 处降至 16 处，16×192 降至 4 处。指令字分别为 2840 → 1243 和 2875 → 1007。各层 IR、反汇编及未逐字往返的范围见报告。",
         "1 号机物理卡 3，build13 通用 102 项含新增 24 项，专项 22 项，合计 124/124。14 个实际 JIT 镜像匹配离线产物。旧库 8 项另计。16×144 单核 70.25 → 18.01 微秒，同进程仅切换掩码的配对整图节省 44.37 微秒。120 档整图收益不稳定。主机与旧设备套件有交集，不重复累计。未修改历史 #2010 提交或线上 PR。",
-        "2026-12-26，CLIP-L/14 FP16，原镜像缺少历史前缀掩码优化。初次对照与实验的文本核缓存二进制相同，逐点 3 在 XBLOCK=1024 时按元素发出 32 条 GM→LM，两颗归约分别为 80 和 112 条。恢复统一分支掩码及相关搬运实现后，三核分别为 2、5、7 条，与历史 build13 的条数一致。最终包继续补齐扫描分组和单元素索引，157 个文本批次的两轮均值从 6.430 秒变为 3.342 秒。该整模比较包含多项历史补丁。"
+        "2026-12-26，CLIP-L/14 FP16，原镜像缺少历史前缀掩码优化。初次对照与实验的文本核缓存二进制相同，逐点 3 在 XBLOCK=1024 时按元素发出 32 条 GM→LM，两颗归约分别为 80 和 112 条。恢复统一分支掩码及相关搬运实现后，三核分别为 2、5、7 条，与历史 build13 的条数一致。最终包继续补齐扫描分组和单元素索引，157 个文本批次的两轮均值从 6.430 秒变为 3.342 秒。该整模比较包含多项历史补丁。",
+        "2026-12-31，batch4.8 同名镜像 942d62683468，源码 68cc755f611d，libtriton.so db3593530eb3。把依赖 #2087 的 DMA 特例直接应用到旧基线会破坏前缀掩码和行读取的三项检查。本次保持 PredicateDMALayout.h 原实现，保留三个原断言并重跑通过。本次只有主机测试、离线编译和镜像入口检查，不计入 P800 实卡或整模验收。",
+        "#2010 视觉旋转编码拼接的同类覆盖缺口。FlagGems v5.4.0-rc2.post1 已连续的 BF16 四维复制 36×2×65536×8，从 618a37d1b 到 0525d34bf，静态 l_gm2lm 从 1 处变成 256 处。单独换入 Legalize 或 OffsetAnalysis 再搭配新版 LoadStoreOpToLLVM 均复现 4bc61ae9e8。保留原保护并仅展平成连续段，两版均 1 处，二进制 9ba63ef9a6。原四维 5 轮冷编译配对差值 +0.504 秒。此处是诊断对照，未修改 PR，设备成本及 Qwen 现场分派待核实。",
+        "Qwen 四维复制从偏移分析后首次分叉。局部连续布局转为未知，激进标量分析尝试恢复行长 8，Legalize 再次将读取转为未知。LLVM 一次按长度读变为 256 次每次 2 字节的静态调用。两版装入执行包的 ELF 正文 17632 → 31076 字节，栈 1656 → 5712 字节。原路径和保留掩码的展平路径未触发独立对照 M275，实际延时待测。"
       ],
       "refs": [
         {
@@ -510199,6 +510739,58 @@
         {
           "label": "整模同输入对照",
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261225-m58/models.json"
+        },
+        {
+          "label": "同名镜像修复与验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/镜像修复.md"
+        },
+        {
+          "label": "四机切换回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/complete.json"
+        },
+        {
+          "label": "新编译器验证明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/verification.json"
+        },
+        {
+          "label": "编译器与用例差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/batch4.8-repair.patch"
+        },
+        {
+          "label": "XPU 主机回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/host.xml"
+        },
+        {
+          "label": "早期候选失败日志",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/170-rebuild48.log.zst"
+        },
+        {
+          "label": "首个视觉块时序和交叉编译诊断",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/REPORT.md"
+        },
+        {
+          "label": "逐轮 JIT 差值、组件交叉与原始回执哈希",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/host-verified.json"
+        },
+        {
+          "label": "三组网格的 Meta 前向记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/shapes.json"
+        },
+        {
+          "label": "布局和 LLVM 降低组合验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/combine.py"
+        },
+        {
+          "label": "视觉前缀的中间代码与机器码筛选",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/REPORT.md"
+        },
+        {
+          "label": "24 个特化的编译阶段、正文哈希和指令位置",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/screen.json"
+        },
+        {
+          "label": "地址覆盖及产物核对",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/verify.py"
         },
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
@@ -512695,13 +513287,13 @@
     {
       "id": "M253",
       "title": "图降级前过早绑定外部实现，逐元素生产者与行归约无法联合选路",
-      "date": "2026-12-28",
+      "date": "2026-12-31",
       "component": "F06 Inductor IR 与 FlagTree 算子调度",
       "group": "本地 F06 与集成",
       "historical_status": "",
       "baseline": "625a5681d 保留了整模正反序比较，但部分归一化、投影边界在构造 Inductor IR 前已绑定实现。图调度器无法继续沿实际数据边比较跨界融合与保留外部算子两种方案。",
       "solution": "bcd9b283b 新增独立 F06_IR_PIPELINE=1 覆盖层。在 Inductor IR 检查逐元素生产者、归一化和残差后续读者。生成单输出或双输出融合核，比较紧凑分块和两级流水。保留投影原有 SDK 与 FlagTree 调优、同输入 FP32 预检、硬件安全检查和完整任务双顺序计时。",
-      "status": "中间张量驱动搜索已在两项整模任务复测，保留默认关闭与独立精度记录",
+      "status": "已接入实际后端分区、DMA 和并行度，搜索与同卡对照完成，未证实通用整模收益。",
       "evidence": "CLIP-L/14 FP16 的旧融合、当前版、新版冷启动与实选加速比分别为 2418.6 秒 / 1.042×、275.9 秒 / 全原生、437.8 秒 / 全原生。IR 生成 71 处跨算子融合，备选路径预检 38/38 组通过，最终每轮使用新增融合核 0 次，任务分 0.92500。BGE-M3 FP32 的旧融合、当前版、新版冷启动与实选加速比分别为 2179.0 秒 / 1.526×、252.8 秒 / 1.541×、344.2 秒 / 1.547×。IR 生成 49 处跨算子融合，备选路径预检 115/115 组通过，最终每轮使用新增融合核 0 次，任务分 0.61348。",
       "notes": [
         "2026-12-26，bcd9b283b 使用 P800 物理卡 1-6、原版 batch4.7 和只读挂载的 F06 v26、M58-R6。旧融合复核同日同卡回执，另外两版用空缓存重跑。CLIP-L/14 FP16 的旧融合、当前版、新版冷启动与实选加速比分别为 2418.6 秒 / 1.042×、275.9 秒 / 全原生、437.8 秒 / 全原生。IR 生成 71 处跨算子融合，备选路径预检 38/38 组通过，最终每轮使用新增融合核 0 次，任务分 0.92500。",
@@ -512719,7 +513311,11 @@
         "CLIP 正式混合方案中 31 批文本运行 1116 次组合内核，图像塔没有实选该内核。独立 forward 仍为原生 FP16，8 个输出中 2 个通过逐项 FP32 数值判定，三个版本的公开输出摘要相同。保留精度问题，不减失败清单。选路目标为整套任务前向总和，结果不代表全局最优。",
         "2026-12-26，更正前述 02786aaf1 实测的版本归属。CLIP 和 BGE 自动融合实测的镜像为 batch4.7，运行时另挂了 M58-R6 的 libtriton.so 及 compiler.py，也外置了 F06。保留原实测值，不能归为镜像内置编译器的成绩。新入口改用内置 FlagTree，仅外置 F06，已完成离线构包，精度和设备门槛不变。",
         "2026-12-26，修正外置 F06 试构包的编译器来源登记。镜像默认运行层对应 #1643 的 725fa477f915，树为 3ff84e6d6b56。先前记录的 32c95ff2b6a7 是 F24alone 对照树。打包元数据依据交付清单及实际文件哈希，执行代码不变，原有试构包和实卡回执全部保留。",
-        "2026-12-28，两次 BGE FP32 冷启动中，主图替换 49 处行归约，每轮整模比备选图慢 2.450–2.479 秒。主机发射与设备时间未拆分。新增受限的已校验程序启动器复用、统一注意力及 FP16 布局复制实验，实测与待验项目见 M256。"
+        "2026-12-28，两次 BGE FP32 冷启动中，主图替换 49 处行归约，每轮整模比备选图慢 2.450–2.479 秒。主机发射与设备时间未拆分。新增受限的已校验程序启动器复用、统一注意力及 FP16 布局复制实验，实测与待验项目见 M256。",
+        "外置联合搜索实测。基于完整 Inductor IR 的依赖与中间输出，为可组合区域联合枚举分块、流水级数和核分组，再把 FlagTree 的布局、归约、搬运和静态溢出代价回传给原有冲突选择。硬件不合法的实现不予发射，保留厂商与完整图对照。",
+        "P800 batch4.8 首轮四项共 88 种主图后端特化，按位置保留 682 / 1694 个区域实现。六张主图的最终分区都未变。42 种组合核实卡字节全部匹配，补测另有 33 种逐项匹配。相比原组合版，三项冷启少 35 至 45 秒左右，主要少测一套完整任务。BGE-M3 FP16 多 40.60 秒，320 批仍全原生。没有稳定的整模加速比改善，继续外置。",
+        "按边界分配后端预算。Inductor 先依据中间量消除和读写约束生成区域，联合考虑合法分块、每组核数和级数。后端反馈回原区域与重叠冲突选择，完整整模双序负责最终选路。没有特定模型匹配规则。",
+        "六张主图离线分析 400 个区域、116 个后端特化，2,222 个位置级实现入围 634 个。CLIP FP16 纯主图每轮 7,956 次中有 7,104 次换码，最终采用图像备选，不能按全部换码推算收益。"
       ],
       "related": [
         "M252",
@@ -512727,7 +513323,11 @@
         "M219",
         "M254",
         "U07",
-        "M256"
+        "M256",
+        "M255",
+        "M262",
+        "M263",
+        "M264"
       ],
       "refs": [
         {
@@ -512975,6 +513575,58 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/fusion-comparison.json"
         },
         {
+          "label": "外置联合搜索实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/REPORT.md"
+        },
+        {
+          "label": "四项同卡首轮",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-01/complete.json"
+        },
+        {
+          "label": "四项独立补测",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-audit-01/complete.json"
+        },
+        {
+          "label": "十二份回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/certificates.json"
+        },
+        {
+          "label": "资源预估与真实 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/feedback.csv"
+        },
+        {
+          "label": "按形状机器码",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/machine.csv"
+        },
+        {
+          "label": "资源反馈同卡对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/REPORT.md"
+        },
+        {
+          "label": "运行签名",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-resource-01/seal.json"
+        },
+        {
+          "label": "八份闭合回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/certificates.json"
+        },
+        {
+          "label": "四项实测原始入口",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-resource-01/complete.json"
+        },
+        {
+          "label": "逐图覆盖",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/partitions.csv"
+        },
+        {
+          "label": "逐调用对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/dispatch.csv"
+        },
+        {
+          "label": "离线证明",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/proof.json"
+        },
+        {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/IR_PIPELINE.md",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/IR_PIPELINE.md"
         },
@@ -513057,6 +513709,34 @@
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_replay.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_replay.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/joint_overlay.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/joint_overlay.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_cost.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_cost.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_probe.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_probe.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/release/joint.patch",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/release/joint.patch"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/resource_delta.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/resource_delta.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/ft_physical.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/ft_physical.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/probe_boundary.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/probe_boundary.py"
         }
       ],
       "fix_paths": [
@@ -513080,7 +513760,14 @@
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_emit.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/check_edge_search.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/EDGE_SEARCH.md",
-        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_replay.py"
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_replay.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/joint_overlay.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_cost.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_probe.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/release/joint.patch",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/resource_delta.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/ft_physical.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/probe_boundary.py"
       ]
     },
     {
@@ -513157,26 +513844,37 @@
     {
       "id": "M255",
       "title": "F06 展开矩阵后处理时，分块估算与后端实际缓冲份数不一致",
-      "date": "2026-12-26",
+      "date": "2026-12-31",
       "component": "外置 F06 的候选筛选与 SDNN 多缓冲分配",
       "group": "本地 F06 与集成",
       "historical_status": "",
-      "status": "根因已定位，现有限幅仍生效，分区资源估算与性能复测待完成",
+      "status": "外置编译已按后端 IR 分区和缓冲份数筛选，完成四项同卡对照，迟延估计仍待改进。",
       "baseline": "02786aaf1，P800 batch4.7 只读挂载 M58-R6。归档的 FP16 投影与激活组合，K 静态展开两次。早期微测 400 × 128 × 384 使用基础估算。正式包先限制 BM、BN，再用补偿估算。",
       "solution": "本次只做诊断。基础估算少计第二套 A、B，多计一份 FP32 整块。补偿估算未分开处理各级存储的展开次数和独立降级。现有候选在图覆盖后按普通 addmm 取前三，限幅后每个阶段仅取第一项。建议按真实缓冲布局逐区判定可行性，再保留不同分块实测。保留精度与硬件硬约束。",
       "evidence": "早期单缓冲预估 1532416 字节，实际 1733120，差 200704。现用文本分块的双份 uniSRAM 预估 1278464 字节，实际需要 1623040，超过上限 17408 字节，仅该区退到单份。图像现用分块三区保留双份。104 项固定列宽扫描与 32 项原生菜单另测，单份分配解释全部编译通过或首个超限区。两组有交叠。",
       "notes": [
-        "2026-12-26，回放 38 个冻结形状均只比较同一分块的阶段设置或复用同组赢家。新分块没有上机，不能从编译通过推断提速。原实测回执及镜像未改动。"
+        "2026-12-26，回放 38 个冻结形状均只比较同一分块的阶段设置或复用同组赢家。新分块没有上机，不能从编译通过推断提速。原实测回执及镜像未改动。",
+        "分区缓冲核对。按实际编译后的 bufferSize、bufferNum 和存储区检查分配结果，CLIP FP16 文本的 160 × 128 × 384 二级流水中，L1D 与 L1W 为两份。uniSRAM 双份需要 1,623,040 字节，比 1,605,632 字节预算多 17,408 字节，最终只用一份 811,520 字节。对应两种实际机器码均复编匹配。现有在线估算还没有完整按区计价，继续保留既有安全限幅。",
+        "逐分区反馈实测。保留原生成器约束并将 SDNN IR 中每项 bufferSize 乘实际 bufferNum，按 L1D、L1W 和 uniSRAM 各自求和检查上限。结合内部面板、DMA 端口、可并行的组与有效流水估算相对代价。向量路径单独检查并发、访存和静态溢出。",
+        "真实上限下，四项主备图的最终边界不变。仅离线将三分区上限同时收紧至 75%，三张 FP16 主图的覆盖变化。原始上限、余量和份数已保留。相同总量下，等大缓冲所分份数的先后可能不同，不能把估算的重叠比例当作芯片周期。"
       ],
       "related": [
         "M253",
         "M254",
-        "U07"
+        "U07",
+        "M264",
+        "M265"
       ],
       "fix_paths": [
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_kernel.py",
         "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_program.py",
-        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_search.py"
+        "work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_search.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/storage_audit.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_cost.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/ft_physical.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/resource_delta.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/test_physical.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/release/resources.patch"
       ],
       "refs": [
         {
@@ -513204,6 +513902,58 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-26/f06-complete-ir/sig_audit.py"
         },
         {
+          "label": "外置联合搜索实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/REPORT.md"
+        },
+        {
+          "label": "四项同卡首轮",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-01/complete.json"
+        },
+        {
+          "label": "四项独立补测",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-audit-01/complete.json"
+        },
+        {
+          "label": "十二份回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/certificates.json"
+        },
+        {
+          "label": "分区缓冲核对",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/storage.json"
+        },
+        {
+          "label": "各区预算",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/sram.png"
+        },
+        {
+          "label": "资源反馈同卡对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/REPORT.md"
+        },
+        {
+          "label": "运行签名",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-resource-01/seal.json"
+        },
+        {
+          "label": "八份闭合回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/certificates.json"
+        },
+        {
+          "label": "四项实测原始入口",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-resource-01/complete.json"
+        },
+        {
+          "label": "分区与核分配",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/profiles.csv"
+        },
+        {
+          "label": "分区预算扰动",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/sensitivity.json"
+        },
+        {
+          "label": "分配差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/allocation-diff.json"
+        },
+        {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_kernel.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_kernel.py"
         },
@@ -513214,13 +513964,37 @@
         {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_search.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_edge_search.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/storage_audit.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/storage_audit.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_cost.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_cost.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/ft_physical.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/ft_physical.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/resource_delta.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/resource_delta.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/test_physical.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/test_physical.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/release/resources.patch",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/release/resources.patch"
         }
       ]
     },
     {
       "id": "M256",
       "title": "按形状独立取最小估价导致跨入口组合无法获得整模复核机会",
-      "date": "2026-12-30",
+      "date": "2026-12-31",
       "component": "F06 整模选路与实测入口组合",
       "group": "本地 F06 与集成",
       "historical_status": "",
@@ -513238,11 +514012,16 @@
         "最终整模加速比分别为 CLIP FP16 的 1.033605×、CLIP FP32 的 1.119961×、BGE FP32 的 1.544773×，均低于各自可比历史最高。BGE FP16 全部 320 批走原生。四项 A100 任务得分偏差均小于 5%。CLIP FP16 独立 forward 的 9 份输出哈希一致，均走原生，存储值仅 2/8 通过，未扣减历史失败。",
         "2026-12-30，复核 batch4.8 外置候选 02786aaf1117a8490ceb2e971a3af857b8d4a797+fusion.036f8974efb7 的四项整模及另一卡三项有效回执。重建 22 份图方案。主图估价在六个入口都占优，实测仅 CLIP 文本 FP16 快 12.88%。图像 FP16 换用 72 处融合，每批多 23.43 毫秒。每档流水仅保留首个合格矩阵分块，局部校验没有同期原生对照。",
         "FP32 行归约网格按二次幂向上取整。BGE 每批 16 条序列，长度由 128 增至 129 时，逻辑块从 256 增至 512，有 254 块无有效行。CLIP 图像 47 处双输出融合在两卡独立同步计时约 48 毫秒，拆分约 14 毫秒。尚未用相同输入单独改变网格，空块占比不等于提速幅度。",
-        "BGE FP16 两图均在 Softmax 前逐分数缩放并加掩码。长度 145 主图 24 次同步计时共 68.92 毫秒，96 次复制共 3.83 毫秒。排除备选图回退的一批后，主图仍慢 4.84% 和 4.98%。此处仅补充定位，未改执行程序、计分、精度和部署结论。"
+        "BGE FP16 两图均在 Softmax 前逐分数缩放并加掩码。长度 145 主图 24 次同步计时共 68.92 毫秒，96 次复制共 3.83 毫秒。排除备选图回退的一批后，主图仍慢 4.84% 和 4.98%。此处仅补充定位，未改执行程序、计分、精度和部署结论。",
+        "平衡校准顺序。首轮 CLIP FP16 文本 27 组中 26 组校准胜负在两个顺序之间翻转。补测交替主备起始位置，共用同轮厂商计时，保留用完整入口提名的机会。文本主图实选 5 → 157 批，H1:2 加速比 1.00250 → 1.03845，冷启 326.03 → 377.47 秒。补测同时改变动态分块和测试顺序，不能归为单因素收益。原生 forward 缺写回前证据，保持不可发布。两项 BGE-M3 的补测换卡。对 38 套已测方案的离线回放标出 2 套慢组合，尚未上线剪枝。",
+        "按整套总耗时复核。上一轮外置程序与新版各独立冷缓存、同租约对照。冷启动与整模加速比分别为 CLIP-L/14 FP32 256.14 → 307.40 秒、1.140016 → 1.134259 倍，CLIP-L/14 FP16 382.08 → 379.57 秒、1.040394 → 1.040333 倍，BGE-M3 FP32 402.40 → 397.63 秒、1.537268 → 1.537519 倍，BGE-M3 FP16 649.12 → 650.83 秒、0.999017 → 0.999037 倍。",
+        "八次官方任务分数均通过 A100 OFF 的 5% 标准，公开输出另验。CLIP FP16 两版本独立 forward 均走 eager，写回后 3,455,251 个元素相对 FP32 超差，缺写回前值，均不放行。CLIP FP32 多测一套整模方案，冷启动增加 51.26 秒，纯主图组合核字节均相同。"
       ],
       "related": [
         "M252",
-        "M253"
+        "M253",
+        "M263",
+        "M255"
       ],
       "refs": [
         {
@@ -513342,6 +514121,62 @@
           "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/lower-builtin-fusion-opt-m002-16-1798574465519991237/raw/operator-traces.json"
         },
         {
+          "label": "外置联合搜索实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/REPORT.md"
+        },
+        {
+          "label": "四项同卡首轮",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-01/complete.json"
+        },
+        {
+          "label": "四项独立补测",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-audit-01/complete.json"
+        },
+        {
+          "label": "十二份回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/certificates.json"
+        },
+        {
+          "label": "校准记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/calibration.csv"
+        },
+        {
+          "label": "各方案的实际顺序",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/trial-order.csv"
+        },
+        {
+          "label": "仅离线的混合方案预测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/screen-what-if.csv"
+        },
+        {
+          "label": "资源反馈同卡对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/REPORT.md"
+        },
+        {
+          "label": "运行签名",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-resource-01/seal.json"
+        },
+        {
+          "label": "八份闭合回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/certificates.json"
+        },
+        {
+          "label": "四项实测原始入口",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-resource-01/complete.json"
+        },
+        {
+          "label": "变化和同路批",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/routes.csv"
+        },
+        {
+          "label": "完整任务与顺序",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/policy.csv"
+        },
+        {
+          "label": "公开输出",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/numerical.json"
+        },
+        {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_entry_race.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/scripts/kl3_f06/joint_search/f06_entry_race.py"
         },
@@ -513384,6 +514219,30 @@
         {
           "label": "本地源码 work/2026-12-28/f06-betch48/location_report.py",
           "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/location_report.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_screen.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_screen.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/proposal_delta.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/proposal_delta.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/offline_screen.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/offline_screen.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/decision_runs.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/decision_runs.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/compare_runs.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/compare_runs.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/trace_runs.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/trace_runs.py"
         }
       ],
       "fix_paths": [
@@ -513397,9 +514256,15 @@
         "work/2026-12-28/f06-betch48/retest_digest.py",
         "work/2026-12-28/f06-betch48/retest_gaps.py",
         "work/2026-12-28/f06-betch48/locate_fusion.py",
-        "work/2026-12-28/f06-betch48/location_report.py"
+        "work/2026-12-28/f06-betch48/location_report.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_screen.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/proposal_delta.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/offline_screen.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/decision_runs.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/compare_runs.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/trace_runs.py"
       ],
-      "status": "四项同卡复测完成。入口组合获整模实测，纯主图 0/4，CLIP FP16 仍缺独立 forward 的完整写回前值。"
+      "status": "资源反馈同卡复测，纯主图 0/4，CLIP FP16 的独立 forward 仍缺写回前值。"
     },
     {
       "id": "M257",
@@ -513466,6 +514331,1517 @@
       ],
       "notes": [
         "只修订本地验收脚本，镜像、FlagTree、启动器均未改动。未向镜像安装 pwd，继续使用 Python 核验目录。工作容器入口核验没有发射设备任务，原配置整模精度成绩独立记录。"
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M258",
+      "title": "XPU 本地内存被完整 DMA 覆盖前仍执行清零循环",
+      "date": "2026-12-31",
+      "group": "FlagTree 源码",
+      "component": "XPU3 降级后的 LLVM 19 本地存储",
+      "baseline": "batch4.8 原版，局部私有缓冲区完成清零循环后，整段立即由 GM 到 LM 的 DMA 重写。循环体包含同步，少量静态指令会重复执行。",
+      "solution": "外置变换校验局部对象的私有性、单一循环出口、零值覆盖范围、DMA 方向、标志与完整字节数。保留顺序屏障。部分写入、掩码尾段或可见副作用均保留原路径。",
+      "status": "外置修订通过指定 FP32 同卡单项复测，镜像未修改",
+      "evidence": "BGE-M3 FP32 单项在 H1:6 的全主图 12.796→11.914 秒，最终仍选备选。CLIP FP32 图像 47 次双输出算子同步计时的中位和从 47.942 降至 38.628 毫秒。宽 768 的文本核未消除清零。",
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/LMOptimize.cpp",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_kl3.py"
+      ],
+      "related": [
+        "M58",
+        "M259"
+      ],
+      "refs": [
+        {
+          "label": "外置 P0 复测与边界",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/RESULTS.md"
+        },
+        {
+          "label": "按同卡原版配对",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/comparisons.csv"
+        },
+        {
+          "label": "逐字节核对机器码",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/machine-full.csv"
+        },
+        {
+          "label": "运行时命中的行核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/binary-coverage.csv"
+        },
+        {
+          "label": "首次单因素实卡证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/device/hardware.csv"
+        },
+        {
+          "label": "修订版同卡实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/reuse/device/hardware.csv"
+        },
+        {
+          "label": "逐项原始回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-02"
+        },
+        {
+          "label": "网格复用原始回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-03"
+        },
+        {
+          "label": "不应变换的 LLVM 用例",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/guard-proof.json"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/LMOptimize.cpp",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/LMOptimize.cpp"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_kl3.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_kl3.py"
+        }
+      ],
+      "notes": [
+        "20261119 批次。batch4.8 的镜像及默认后端保持不变。外置改动默认关闭，按 IR 与运行时元数据生效。数据限本次完整任务，单次冷启动差值没有统计显著性保证。"
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M259",
+      "title": "连续的 FP32 本地向量加载在降级后逐通道读取和拼接",
+      "date": "2026-12-31",
+      "group": "FlagTree 源码",
+      "component": "XPU3 LLVM 19 本地向量读",
+      "baseline": "16 个顺序读取和逐通道插入保留到机器码，同行宽 1,024 的归一化程序中出现大量标量加载与寄存器搬运。",
+      "solution": "仅对完整、同行、连续、顺序、单一使用的 16 路 FP32 局部读合并。要求起始偏移与动态步长满足对齐，局部对象私有，地址之间没有写操作和调用。保留 FP32 运算顺序。",
+      "status": "外置向量读通过指定 FP32 同卡单项复测，镜像未修改",
+      "evidence": "BGE-M3 FP32 行核单开向量读时静态指令 1,189→394，loadli.w 254→7，同卡全主图 12.796→11.852 秒。CLIP FP32 图像行核静态指令 724→347。静态计数和最终任务收益分列。",
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/LMOptimize.cpp",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_kl3.py"
+      ],
+      "related": [
+        "M58",
+        "M258",
+        "M231"
+      ],
+      "refs": [
+        {
+          "label": "外置 P0 复测与边界",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/RESULTS.md"
+        },
+        {
+          "label": "按同卡原版配对",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/comparisons.csv"
+        },
+        {
+          "label": "逐字节核对机器码",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/machine-full.csv"
+        },
+        {
+          "label": "运行时命中的行核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/binary-coverage.csv"
+        },
+        {
+          "label": "首次单因素实卡证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/device/hardware.csv"
+        },
+        {
+          "label": "修订版同卡实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/reuse/device/hardware.csv"
+        },
+        {
+          "label": "逐项原始回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-02"
+        },
+        {
+          "label": "网格复用原始回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-03"
+        },
+        {
+          "label": "不应变换的 LLVM 用例",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/guard-proof.json"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/LMOptimize.cpp",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/LMOptimize.cpp"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_kl3.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_kl3.py"
+        }
+      ],
+      "notes": [
+        "20261119 批次。batch4.8 的镜像及默认后端保持不变。外置改动默认关闭，按 IR 与运行时元数据生效。数据限本次完整任务，单次冷启动差值没有统计显著性保证。"
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M260",
+      "title": "动态行数进入 XPU 普通 LoopGrid 编译选项，重复生成相同机器码",
+      "date": "2026-12-31",
+      "group": "本地 F06 与集成",
+      "component": "外置行核启动与 batch4.8 XPU JIT 缓存",
+      "baseline": "精确发射网格后，真实维度进入编译选项。BGE-M3 FP32 两个主图行核各从四个键增加到 115 个，每个核各自的二进制始终相同。CLIP FP32 文本两核各从四个键增加到 36 个。D03 修复的是相同维度但回调地址不同的情形。",
+      "solution": "锁定后端源码和 ABI，确认普通 LoopGrid 元数据后共用编译几何，按运行时真实块数和原流发射一次。12 块特例、预钩子、调试及不兼容元数据仍走原入口。未在全局删除网格编译参数。",
+      "status": "外置修订实测并逐行核验机器码，保留特殊网格处理",
+      "evidence": "BGE-M3 FP32 原收紧网格的两个行核合计 230 键。修订后合计 2 键，与同卡原版比较，IR 准备 190.47→180.72 秒。CLIP FP32 修订网格 IR 准备 97.74 秒。全任务冷启动还受参与竞速的方案数影响。",
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_loop_grid.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/reuse_payload.py"
+      ],
+      "related": [
+        "M58",
+        "D03"
+      ],
+      "refs": [
+        {
+          "label": "外置 P0 复测与边界",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/RESULTS.md"
+        },
+        {
+          "label": "按同卡原版配对",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/comparisons.csv"
+        },
+        {
+          "label": "逐字节核对机器码",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/machine-full.csv"
+        },
+        {
+          "label": "运行时命中的行核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/binary-coverage.csv"
+        },
+        {
+          "label": "首次单因素实卡证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/device/hardware.csv"
+        },
+        {
+          "label": "修订版同卡实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/report/reuse/device/hardware.csv"
+        },
+        {
+          "label": "逐项原始回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-02"
+        },
+        {
+          "label": "网格复用原始回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-03"
+        },
+        {
+          "label": "普通网格兼容性回放",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/reuse-tests/grid/verification.json"
+        },
+        {
+          "label": "修订组签名",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-p0-03/seal.json"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_loop_grid.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/p0_loop_grid.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/reuse_payload.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/reuse_payload.py"
+        }
+      ],
+      "notes": [
+        "20261119 批次。batch4.8 的镜像及默认后端保持不变。外置改动默认关闭，按 IR 与运行时元数据生效。数据限本次完整任务，单次冷启动差值没有统计显著性保证。"
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M261",
+      "title": "逐调用探针放大双输出融合核与备选路径的提交差距",
+      "date": "2026-12-31",
+      "group": "本地 F06 与集成",
+      "component": "外置同步算子诊断与主机提交计时",
+      "baseline": "path_operators.Operations.run 用 sys.setprofile 识别算子。外层计时期间每个内嵌的 Python 与 C 调用、返回仍触发回调，主图和备选图经过的包装层不同，额外时间无法在两条路径间抵消。",
+      "solution": "在评分完成后对相同输入做入口级直接计时。保留真实加法与 LayerNorm 对照、原始探针和独立的空回调干预。固定机器码、网格、流与输入，再测 11 个提交入口。",
+      "status": "实卡确认测量偏差，补充外置诊断，生产入口保持原样",
+      "evidence": "H1 物理卡 6，CLIP-L/14 FP32，189 批。每处图像主备提交差从 146.92 降至 47.15 微秒，文本两组分别从 143.29 降至 42.18、从 138.71 降至 45.94 微秒。固定图像融合入口，仅安装空回调的配对中位数增加 93.42 微秒。三个输入的机器码、网格、流与 IR 核对一致，归一化和残差输出逐位一致。",
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_probe.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_payload.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/probe_results.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/contrast.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/deep_probe.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/dispatch_analysis.py"
+      ],
+      "refs": [
+        {
+          "label": "同流同输入的实测报告",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/REPORT.md"
+        },
+        {
+          "label": "测量设计和每层含义",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/METHOD.md"
+        },
+        {
+          "label": "11 层调用与线程时间",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/layers.csv"
+        },
+        {
+          "label": "主备分位置对齐",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/positions.csv"
+        },
+        {
+          "label": "解释器事件对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/events.csv"
+        },
+        {
+          "label": "IR 与实测机器码核对",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/ir_match.json"
+        },
+        {
+          "label": "P800 整模与精度",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-03/external-p0-all-m003-32-1798654034987965979/metrics.json"
+        },
+        {
+          "label": "实卡回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-03/external-p0-all-m003-32-1798654034987965979/verified.json"
+        },
+        {
+          "label": "原始数据及二进制",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-03/external-p0-all-m003-32-1798654034987965979/raw"
+        },
+        {
+          "label": "前后自检和占用记录",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-03/external-p0-all-m003-32-1798654034987965979"
+        },
+        {
+          "label": "分发内部实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/dispatch.csv"
+        },
+        {
+          "label": "完整入口配对测量",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/report/whole-entry.csv"
+        },
+        {
+          "label": "独立整图复核",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-06/external-p0-all-m003-32-1798655188732964754/raw"
+        },
+        {
+          "label": "独立设备验证",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-submit-06/external-p0-all-m003-32-1798655188732964754/verified.json"
+        },
+        {
+          "label": "逐核实卡重放",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-balanced-repaired-01/analysis/micro-median.csv"
+        },
+        {
+          "label": "核对照入口",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/f06_balanced_kernel.py"
+        },
+        {
+          "label": "机器码与实际命中",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-balanced-repaired-01/analysis/actual-kernels.json"
+        },
+        {
+          "label": "同输入整图对照",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-balanced-repaired-01/analysis/matched-graphs.csv"
+        },
+        {
+          "label": "原始回执索引",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-balanced-repaired-01/analysis/validation.json"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_probe.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_probe.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_payload.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/hook_payload.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/probe_results.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/probe_results.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/contrast.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/contrast.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/deep_probe.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/deep_probe.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/dispatch_analysis.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/submit/dispatch_analysis.py"
+        }
+      ],
+      "related": [
+        "N09",
+        "M58",
+        "M260"
+      ],
+      "notes": [
+        "仅同步诊断数据受此机制影响。旧整模选路与计时在探针之前完成。连续八次图像发射含排空时间按次均摊，完整算子与 C 描述符入口为 341.65 和 329.85 微秒。第一轮外部占用与第二轮探针断言退出均未纳入。",
+        "2026-12-31，P800 batch4.8 修复版 942d6268。外置 F06 移除额外 Dynamo 诊断回调，从已有执行记录取得核句柄，正式计时结束后按实际输入重放。保持二进制、网格和流，比较正式封装、预分配直发及实际 Inductor 加法核加厂商 LayerNorm。CLIP-L/14 两版主图绑定逐形状一致 370/370。",
+        "图像 8224×1024 双输出行核 7769e4e2da 直发减拆分的同步中位差为 +62.28 微秒，100/100 次直发较慢。封装减直发为 +39.37 微秒。文本留样直发较快，封装仍有成本。同步时长含主机提交和等待，仅覆盖双输入行核，不能代替纯设备周期或按调用次数折算整模收益。"
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M262",
+      "date": "2026-12-31",
+      "group": "本地 F06 与集成",
+      "title": "双输出行归约在完整分块上仍按补齐列宽执行掩码模板",
+      "component": "外置 F06 行归约代码生成与重放",
+      "baseline": "旧向量模板统一向上取二次幂，行列边界和归约填零保留到代码生成。对列宽 768 的一级流水，最终机器码中仍有 122 条 setlt 类指令。能完全覆盖的分块没有利用 XPU3 按实际列宽生成向量的能力。",
+      "solution": "只对通过资源检查且程序数乘以每程序行数恰好等于实际行数的双输出行归约，直接按实际列宽生成两个归约和写回。尾行沿用旧掩码。调优、校准和重放选择同一模板。原来逐形状的红区、精度和重放逐位检查保持生效。",
+      "status": "外置五组实测通过，整模收益随选路变化，未改动镜像",
+      "evidence": "H1 物理卡 6。同输入首处，文本 32×33 的同步等待从 69.27 降到 24.40 微秒，图像从 302.68 降到 255.57 微秒。一级流水宽 768 静态指令从 1004 降至 288，宽 1024 从 323 变成 324。整块单项最终全部使用备选，不能据此判定新核带来整模加速。P800 batch4.8 上的 CLIP-L/14 FP32，五组分别完整执行 189 批，得分均为 0.9256，A100 为 0.9252，公开输出逐值通过。原版与组合的冷启动为 359.61 和 353.09 秒，整模竞速分别为 4 和 4 套，最终加速比为 1.13978× 和 1.14830×。每个方案独立冷启一次。31 个图像大批在原版和组合都走备选，厂商同步变快。不能将整模耗时差值归于融合核。",
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/edge_pass.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_entry.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_guard.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_full_tile.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/joint_overlay.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_cost.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/row_capture.py"
+      ],
+      "refs": [
+        {
+          "label": "同卡五组实测报告",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/REPORT.md"
+        },
+        {
+          "label": "实验方法和计时边界",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/METHOD.md"
+        },
+        {
+          "label": "编译器独立补丁",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/release/combined.patch"
+        },
+        {
+          "label": "整模和选路",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/report/whole.csv"
+        },
+        {
+          "label": "图像和文本实际选路拆分",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/report/encoder-routes.csv"
+        },
+        {
+          "label": "实际提交和同步等待",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/report/submissions.csv"
+        },
+        {
+          "label": "首处相同操作数",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/report/first-position.csv"
+        },
+        {
+          "label": "机器码对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/offline/stats.json"
+        },
+        {
+          "label": "输入和二进制匹配数",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/report/input-matches.csv"
+        },
+        {
+          "label": "原始回执目录",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-edge-02"
+        },
+        {
+          "label": "五组任务与摘要",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-edge-02/m003-32-done.json"
+        },
+        {
+          "label": "整块归约实卡回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-edge-02/external-p0-tile-m003-32-1798657788102658847/verified.json"
+        },
+        {
+          "label": "三项组合实卡回执",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-edge-02/external-p0-combined-m003-32-1798658187893941213/verified.json"
+        },
+        {
+          "label": "同卡租约与自检",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/shared-reservation-1-6-1798656429217525421"
+        },
+        {
+          "label": "外置联合搜索实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/REPORT.md"
+        },
+        {
+          "label": "四项同卡首轮",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-01/complete.json"
+        },
+        {
+          "label": "四项独立补测",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-audit-01/complete.json"
+        },
+        {
+          "label": "十二份回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/certificates.json"
+        },
+        {
+          "label": "同操作数对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/row-kernels.csv"
+        },
+        {
+          "label": "同流交错",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/interleaved.csv"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/edge_pass.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/edge_pass.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_entry.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_entry.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_guard.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_bound_guard.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_full_tile.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/edge/f06_full_tile.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/joint_overlay.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/joint_overlay.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_cost.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_joint_cost.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/row_capture.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/row_capture.py"
+        }
+      ],
+      "related": [
+        "M58",
+        "M260",
+        "M261",
+        "N09",
+        "M253"
+      ],
+      "notes": [
+        "归约次序变化，可见中间值不逐位相同。三个输入只有首个融合位置的输入与原版逐位相同，其余按完整链路看待。其他三个历史模型与精度组合无双输出行核，仅离线核对。",
+        "将完整行模板扩到单输出，保留掩码尾行。外置包联合枚举行核分组。在 H0:7 对选中及剪掉的 FP32 双输出首核，固定流和输入交错验证。8,224 × 1,024 上，每行分配 8、16、32 核共三种方案，各测 12 次，提交与等待中位数分别为 289.18、510.18、930.31 微秒。分块、指令和程序数共同变化。只证明这里的组内排序，不能据此声称主图稳定提速。"
+      ],
+      "historical_status": ""
+    },
+    {
+      "group": "本地 F06 与集成",
+      "date": "2026-12-31",
+      "id": "M263",
+      "title": "初始矩阵分块预选排除变长尾批全部合法实现",
+      "component": "外置 F06 动态分块与调优入口",
+      "baseline": "按代表高度选出的少量分块直接与真实几何的合法集合求交，尾批交集为空时仍存在其他合法分块。CLIP FP16 文本 8 × 21 和 BGE-M3 FP16 三种短输入走表达式回退。",
+      "solution": "只在交集为空且宽度与规约维度保持不变时，校验实际工厂的合法集合和地址约束。在原预算内重新降低和筛选。分块最多两种，每种至多两个流水级数，缺证或超限保守回退。",
+      "status": "外置补测中两项的主图回退消除，整模加速未稳定，未改镜像",
+      "evidence": "batch4.8 首轮与补测对比。CLIP FP16 H1:2 纯主图每轮 24 → 0 次表达式回退，补做分析 7.21 秒。BGE-M3 FP16 首轮 H0:7、补测 H1:2，三种形状六处矩阵，144 → 0 次，补做分析 21.66 秒。两轮均选全原生。",
+      "refs": [
+        {
+          "label": "外置联合搜索实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/REPORT.md"
+        },
+        {
+          "label": "四项同卡首轮",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-01/complete.json"
+        },
+        {
+          "label": "四项独立补测",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-audit-01/complete.json"
+        },
+        {
+          "label": "十二份回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/certificates.json"
+        },
+        {
+          "label": "重选记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/tails.csv"
+        },
+        {
+          "label": "回退逐批原始摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/fallbacks.csv"
+        },
+        {
+          "label": "外置增量",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/release/refine/refine.patch"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_dynamic_plan.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_dynamic_plan.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/proposal_delta.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/proposal_delta.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/test_reopen.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/test_reopen.py"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/f06_dynamic_plan.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/proposal_delta.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/test_reopen.py"
+      ],
+      "related": [
+        "M253",
+        "M255",
+        "M256"
+      ],
+      "notes": [
+        "与尾批回退的消除分开验收公开输出。CLIP FP16 三次任务得分均为 0.925，原生 forward 的 FP32 写回前证据仍不足。"
+      ],
+      "historical_status": ""
+    },
+    {
+      "group": "本地 F06 与集成",
+      "date": "2026-12-31",
+      "id": "M264",
+      "title": "SDNN 输入 DMA 核号随前序编译变化，同一缓存键出现不同机器码",
+      "component": "batch4.8 预编译 SDNN 流水调度与 F06 取证",
+      "baseline": "CLIP FP16 图像同一矩阵分块、级数和网格，封存的实际 JIT 键相同、二进制不同。单独复编时可能拿到另一份机器码，静态汇编归因会失真。",
+      "solution": "实卡按字节摘要记录。通过独立串行回放和非空的原生 IR 复现文件，在 tritonsdnn-pipeline 的输入与输出之间定位首次分叉。只有与归档机器码逐字节相同且指令一一对应的结果参与汇编对照。尚未修改 SDNN 预编译组件。",
+      "status": "外置路径已固定每模块输入 DMA 初相，同卡复测完成。多缓冲独立差异另见 M265。",
+      "evidence": "同一进程混排 14 次编译共 60 条输入 DMA，累计输入条数的奇偶可预测后续起始核 1 或 6。一级和二级两组 160 × 64 × 512 的复现 IR 仅 5 条入向 DMA 核号互换，分别对应四份实卡字节，差异在多缓冲之前已出现。含额外尾批复查共 7 个离线键各重建两种字节。",
+      "refs": [
+        {
+          "label": "外置联合搜索实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/REPORT.md"
+        },
+        {
+          "label": "四项同卡首轮",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-01/complete.json"
+        },
+        {
+          "label": "四项独立补测",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-joint-audit-01/complete.json"
+        },
+        {
+          "label": "十二份回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/certificates.json"
+        },
+        {
+          "label": "缓存键与原始二进制",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/cache-keys.csv"
+        },
+        {
+          "label": "分派和单阶段证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/report/dma-order.json"
+        },
+        {
+          "label": "串行混排",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/rebuild/context-parity/history.json"
+        },
+        {
+          "label": "资源反馈同卡对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/REPORT.md"
+        },
+        {
+          "label": "运行签名",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-resource-01/seal.json"
+        },
+        {
+          "label": "八份闭合回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/certificates.json"
+        },
+        {
+          "label": "四项实测原始入口",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-resource-01/complete.json"
+        },
+        {
+          "label": "不同顺序的 42 次离线编译",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/m264-verified.json"
+        },
+        {
+          "label": "本轮 DMA 分派",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/dma.csv"
+        },
+        {
+          "label": "字节与指令",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/instructions.csv"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/isolate_context.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/isolate_context.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/parity_context.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/parity_context.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/verify_dma_order.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/verify_dma_order.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/inventory.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/inventory.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/ft_dma_local.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/ft_dma_local.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/test_m264.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/test_m264.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/verify_binaries.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/verify_binaries.py"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/isolate_context.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/parity_context.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/verify_dma_order.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/inventory.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/ft_dma_local.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/test_m264.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/verify_binaries.py"
+      ],
+      "related": [
+        "M253",
+        "M255",
+        "M210",
+        "M265"
+      ],
+      "notes": [
+        "串行可复现。与 M210 并发片上内存分配问题分别记录。只说明这批程序的生成顺序敏感，未发现由此导致设备故障或数值错误的证据。",
+        "按模块固定入向 DMA 轮转。batch4.8 在 tritonsdnn-pipeline 结束后、multi-buffer 开始前，对单初始化域已知的 1、6 交替序列固定以核 1 开始，保留其他操作和依赖，重解析验 IR，后端缓存键纳入策略摘要。后端分析和实编使用同一策略。镜像与预编译库原样保留。",
+        "原版混排 14 次的六个键中，四个键各有两种字节。修复后混排与逆序各 14 次，六个键各自字节一致。P800 实卡两项 FP16 的 50 条 SDNN 编译记录都按模块起始，重置 14 条。FP32 未命中 SDNN。机器码和调度同时变化，未把整模差额直接归到固定初相。"
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M265",
+      "date": "2026-12-31",
+      "group": "本地 F06 与集成",
+      "title": "SDNN 多缓冲对等大分配的份数会互换，固定输入 DMA 仍生成两种机器码",
+      "component": "batch4.8 预编译 tritonsdnn-multi-buffer",
+      "baseline": "尾批矩阵 32 × 256 × 384、二级流水、6 × 3 网格。固定输入 DMA 为 1、6、1、6，两个 24,576 B 的 uniSRAM 分配仍出现 6/7 与 7/6 两种份数。",
+      "solution": "已将首个可单独复现的变化隔离到多缓冲 pass。保留逐分配、信号、二进制和输入摘要。不能在事后只替换 bufferNum，同步计数也有关联。预编译组件内部的选择依据仍待核实。",
+      "status": "仅离线复现，未修复。没有独立性能或设备故障结论。",
+      "evidence": "同一份非空输入串行仅执行该 pass 32 次，两种分配各 25 和 7 次。两者 uniSRAM 上界均为 1,583,104 B。固定同一编译键和 DMA 初相完整编译 16 次，两种机器码各 8 次。",
+      "notes": [
+        "旧版本实卡尾批字节已在补充离线复编中逐字节重建。该尾块特化没有进入新版本的实卡调优。与 M264 的起始核轮转及 M210 的并发偏移分开定位。"
+      ],
+      "related": [
+        "M264",
+        "M255",
+        "M210"
+      ],
+      "refs": [
+        {
+          "label": "隔离输入",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/buffer-isolation/input.mlir"
+        },
+        {
+          "label": "32 次独立运行",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/buffer-isolation/isolated.json"
+        },
+        {
+          "label": "16 次固定初相及 4 个前置特化",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/fixed-phase-95bfb-01/trials.json"
+        },
+        {
+          "label": "离线核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/buffer-ambiguity.json"
+        },
+        {
+          "label": "实卡原始对应",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/report/tail-repeat.json"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/check_multibuffer.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/check_multibuffer.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/isolate_buffer.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/isolate_buffer.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/verify_buffer.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/verify_buffer.py"
+        }
+      ],
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/check_multibuffer.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/isolate_buffer.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/verify_buffer.py"
+      ],
+      "historical_status": ""
+    },
+    {
+      "group": "全清单测试与环境兼容",
+      "date": "2026-12-31",
+      "fix_paths": [],
+      "id": "M266",
+      "title": "MoE 按专家分桶时，同一批次的重复计数地址会少计 token",
+      "component": "XPU CreateGM2LM.cpp 与 Legalize.cpp 的原子模拟及分块",
+      "baseline": "FlagGems-vllm v0.2.1.dev2，#2010 78df71da2，16384 × 10 个索引，512 个专家。CI 的 Expert 0 期望 312，实际 298，无额外项。",
+      "solution": "Legalize.cpp 在同函数的一维模拟原子写回宽度不同时，使用不随切片变化的程序号作为遍历边界，分离初始化和计数的循环次数。",
+      "status": "审核通过，已更新 PR #2010，远端 CI 跟进中",
+      "evidence": "基线及 PR 的阶段 1 都为 8 轮、每轮 64 个位置，阶段 4 逐项执行。仅由期望列表推算出 284 个单写位置和 14 对重叠，每对在实测列表中恰缺一个。只改初始化宽度为 8、16、32、512，两版的计数宽度同步变为 64、32、16、1。",
+      "related": [
+        "M128"
+      ],
+      "notes": [
+        "独立追踪此正确性问题。没有把同批其他任务的设备错误码 700 归入此根因。",
+        "2026-12-31，PR #2010 保留 78df71da2 的修复，本地候选 0525d34bf4。格式全仓 17 项、主机 7 项、P800 253 项通过，296 次发射与退出相符。初始化宽度 8、16、32、512 对应的计数切片宽度从 64、32、16、1 改为全部 1。实测四阶段输出与 CPU 匹配。复用原日志 Expert 0 全部 312 个索引，其他专家按种子 2010 补齐。",
+        "2026-12-31，#2010 原版 78df71da21 与本地候选 0525d34bf4，P800 H1 物理 2 号卡。同卡 5 轮配对，MoE 四阶段稳态 2875.111 → 2842.199 ms，耗时变化 -1.14%，候选耗时更长的有 1 轮。计数和初始化 60.653 → 32.447 ms，耗时变化 -46.50%。完整计时使用每组无重复的相同输入，两版输出一致。重复地址样本单看阶段 1，原版十次均少计 Expert 0 的 14 个索引，候选十次均与 CPU 一致。这组不算加速比，TopK 和整模性能未评估。",
+        "2026-12-31，已快进更新 #2010 到 0525d34bf4，GitHub 回读一致。NVIDIA 和 HCU BW1100 两项在初始化时下载主线 Action 失败，均未执行 PR 代码。XPU Qwen 的独立编译性能调查见 M271。",
+        "2026-12-31，batch4.8 同名镜像 942d62683468，源码 68cc755f611d，libtriton.so db3593530eb3。已集成 #2010 的重复地址计数保护。针对相同专家的并发累加保留独立原子操作，宽度 8 和 16 的原子切片用例均通过，MoE 四阶段离线编译通过。本次只有主机测试、离线编译和镜像入口检查，不计入 P800 实卡或整模验收。"
+      ],
+      "refs": [
+        {
+          "label": "CI 证据与验证范围",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/DIAGNOSIS.md"
+        },
+        {
+          "label": "Expert 0 逐槽推算",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/diag2010/overlap.json"
+        },
+        {
+          "label": "阶段 1 计数 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/diag2010/moe/2010/1/ir.make_llir.repro.mlir"
+        },
+        {
+          "label": "阶段 4 写出 IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/diag2010/moe/2010/4/ir.make_llir.repro.mlir"
+        },
+        {
+          "label": "单变量对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/diag2010/control.py"
+        },
+        {
+          "label": "#2010 最终审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/REVIEW.md"
+        },
+        {
+          "label": "相对 78df71da2 的补丁",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/2010-review-incremental.patch"
+        },
+        {
+          "label": "构建、格式、设备和回放摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/verified-review.json"
+        },
+        {
+          "label": "P800 H1 物理 2 号卡",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798701392917652255/verified.json"
+        },
+        {
+          "label": "上机原始结果",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798701392917652255/observed.json"
+        },
+        {
+          "label": "MoE 四阶段五轮计时、范围和方法",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/perf/README.md"
+        },
+        {
+          "label": "P800 耗时汇总",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/perf/comparison.json"
+        },
+        {
+          "label": "原始计时 kl3-2010-1798711572059881190",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798711572059881190/observed.json"
+        },
+        {
+          "label": "PR #2010 快进推送核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/verified-push.json"
+        },
+        {
+          "label": "同名镜像修复与验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/镜像修复.md"
+        },
+        {
+          "label": "四机切换回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/complete.json"
+        },
+        {
+          "label": "新编译器验证明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/verification.json"
+        },
+        {
+          "label": "编译器与用例差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/batch4.8-repair.patch"
+        },
+        {
+          "label": "五项局部编译测试",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/new.xml"
+        },
+        {
+          "label": "MoE 第一阶段指纹",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/moe/repaired/1/hashes.json"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "group": "全清单测试与环境兼容",
+      "date": "2026-12-31",
+      "fix_paths": [],
+      "id": "M267",
+      "title": "带偏置 TopK 的循环携带归约输入缺少展开映射",
+      "component": "XPU UnrollControl.cpp 的 createReduceWithinCore",
+      "baseline": "FlagGems-vllm v0.2.1.dev2，基线与 #2010 78df71da2 都能复现 TopK 双输出归约的缺失映射。",
+      "solution": "UnrollControl.cpp 在复制归约链前逐项检查定义和映射来源，循环携带输入没有可复制的生产者时保留原归约。",
+      "status": "审核通过，已更新 PR #2010，远端 CI 跟进中",
+      "evidence": "两版均命中展开倍数 8、缺失输入 0。相同 CI 输入在两份诊断库生成逐字节相同的 9248 字节设备码。",
+      "related": [
+        "M103",
+        "M119",
+        "M269",
+        "M270"
+      ],
+      "notes": [
+        "普通 TopK 缺失扩展和 BF16 范数的 dtype 断言另列。",
+        "2026-12-31，PR #2010 保留 78df71da2 的修复，本地候选 0525d34bf4。格式全仓 17 项、主机 7 项、P800 253 项通过，296 次发射与退出相符。CI 原始输入编译出 9248 字节设备码，P800 带偏置和填充的 TopK 设备码一致。两种归一化配置均通过值、索引和映射检查。仅回放相关内核。vLLM 的 _moe_C 参考扩展未注册和 BF16 范数类型断言仍需外部套件核实。",
+        "2026-12-31，已快进更新 #2010 到 0525d34bf4，GitHub 回读一致。NVIDIA 和 HCU BW1100 两项在初始化时下载主线 Action 失败，均未执行 PR 代码。XPU Qwen 的独立编译性能调查见 M271。",
+        "2026-12-31，batch4.8 同名镜像 942d62683468，源码 68cc755f611d，libtriton.so db3593530eb3。带偏置 TopK 的循环携带归约输入缺少展开映射，UnrollControl.cpp 处理循环块参数，循环 argmax 和两项归一化编译测试通过。本次只有主机测试、离线编译和镜像入口检查，不计入 P800 实卡或整模验收。"
+      ],
+      "refs": [
+        {
+          "label": "TopK 定位及复测范围",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/DIAGNOSIS.md"
+        },
+        {
+          "label": "设备码与输入摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/diag2010/topk.json"
+        },
+        {
+          "label": "隔离诊断库",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/diag2010/guard2010/evidence.json"
+        },
+        {
+          "label": "重放脚本",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2042/diag2010/trace.py"
+        },
+        {
+          "label": "#2010 最终审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/REVIEW.md"
+        },
+        {
+          "label": "相对 78df71da2 的补丁",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/2010-review-incremental.patch"
+        },
+        {
+          "label": "构建、格式、设备和回放摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/verified-review.json"
+        },
+        {
+          "label": "P800 H1 物理 2 号卡",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798701392917652255/verified.json"
+        },
+        {
+          "label": "上机原始结果",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798701392917652255/observed.json"
+        },
+        {
+          "label": "PR #2010 快进推送核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/verified-push.json"
+        },
+        {
+          "label": "同名镜像修复与验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/镜像修复.md"
+        },
+        {
+          "label": "四机切换回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/complete.json"
+        },
+        {
+          "label": "新编译器验证明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/verification.json"
+        },
+        {
+          "label": "编译器与用例差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/batch4.8-repair.patch"
+        },
+        {
+          "label": "五项局部编译测试",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/new.xml"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "group": "整模型测试环境与协调",
+      "date": "2026-12-31",
+      "fix_paths": [
+        "work/2026-12-28/f06-betch48/all749/runtime2.py",
+        "work/2026-12-28/f06-betch48/all749/check_runtime2.py"
+      ],
+      "id": "M268",
+      "title": "F06 整模打包时历史运行库校验脚本覆盖了 batch4.8 版本",
+      "component": "P800 外置 F06 的 payload749.inputs 和 september_env.py",
+      "baseline": "batch4.8 镜像 081ac1bf1e81，外置 F06 v26。H1 第 6 号卡上 MiniLM FP32 首次启动时，verify_september 在模型评测前触发路径断言。",
+      "solution": "恢复历史任务输入时，打包器一并复制了依赖宿主机 bundle 目录的旧版 september_env.py。镜像内实际从 /opt/runtime 加载 XMLIR 和插件。runtime2 在恢复输入后取回已核验的 batch4.8 原版校验脚本，并在打包和派发时核对摘要，保留运行库路径和版本检查。",
+      "status": "已修复打包问题，四台主机和同卡运行库复测通过",
+      "evidence": "四台主机的无设备进程均复现旧脚本失败，原版镜像校验脚本均通过。重新核对了 1,479 个派发包。MiniLM FP32 在 H1 第 6 号卡重跑，加载 XMLIR 973b654ed 和 F06 0.3.90+v51e.audit20261220.v26 后进入 Inductor IR 检查。",
+      "related": [
+        "M257"
+      ],
+      "notes": [
+        "首轮失败保留原始回执，计入成绩零项。逐项任务得分、公开输出和双序计时在 749 模型测试中独立验收。"
+      ],
+      "refs": [
+        {
+          "label": "首次实卡校验失败",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/all749/external-p0-resource-m001-32-1798686921134489078/raw/execution.json"
+        },
+        {
+          "label": "原任务关闭与异常分类",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/all749/m001-32-done.json"
+        },
+        {
+          "label": "同一镜像中两版校验对照",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/all749/runtime2/no-device-1.json"
+        },
+        {
+          "label": "四机与全部派发包的校验记录",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/all749/runtime2/validation.json"
+        },
+        {
+          "label": "新运行签名",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/all749/runtime2/seal.json"
+        },
+        {
+          "label": "H1 第 6 号卡重新派发",
+          "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/all749/runtime2/external-p0-resource-m001-32-1798687309032147015/request.json"
+        },
+        {
+          "label": "同卡复测通过运行库检查",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/1930-first.log.zst"
+        },
+        {
+          "label": "本地源码 work/2026-12-28/f06-betch48/all749/runtime2.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/all749/runtime2.py"
+        },
+        {
+          "label": "本地源码 work/2026-12-28/f06-betch48/all749/check_runtime2.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-28/f06-betch48/all749/check_runtime2.py"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "group": "全清单测试与环境兼容",
+      "date": "2026-12-31",
+      "fix_paths": [],
+      "id": "M269",
+      "title": "循环块参数和归约索引仅一侧向量化，普通 TopK 的编码不一致",
+      "component": "XPU VectorizabilityAnalysis.cpp",
+      "baseline": "第一版 c6f86f501b 在普通 32×32 TopK 上编译失败，浮点值已转为向量，整数索引仍是标量。",
+      "solution": "归约输入与循环区域参数同时检查。多输入归约无法完整重写时保留原编码。",
+      "status": "审核通过，已更新 PR #2010，远端 CI 跟进中",
+      "evidence": "新增用例在第一版触发 SameOperandsEncoding，最终两种配置编译和普通 TopK 上机值与索引对照通过。",
+      "related": [
+        "M267"
+      ],
+      "notes": [
+        "2026-12-31，PR #2010 保留 78df71da2 的修复，本地候选 0525d34bf4。格式全仓 17 项、主机 7 项、P800 253 项通过，296 次发射与退出相符。仅回放相关内核。vLLM 的 _moe_C 参考扩展未注册和 BF16 范数类型断言仍需外部套件核实。",
+        "2026-12-31，已快进更新 #2010 到 0525d34bf4，GitHub 回读一致。NVIDIA 和 HCU BW1100 两项在初始化时下载主线 Action 失败，均未执行 PR 代码。XPU Qwen 的独立编译性能调查见 M271。",
+        "2026-12-31，batch4.8 同名镜像 942d62683468，源码 68cc755f611d，libtriton.so db3593530eb3。VectorizabilityAnalysis.cpp 对多输入归约检查全部输入及循环携带参数的归约用途，避免单侧向量化。带偏置和普通 TopK 编译均通过。本次只有主机测试、离线编译和镜像入口检查，不计入 P800 实卡或整模验收。"
+      ],
+      "refs": [
+        {
+          "label": "#2010 最终审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/REVIEW.md"
+        },
+        {
+          "label": "相对 78df71da2 的补丁",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/2010-review-incremental.patch"
+        },
+        {
+          "label": "构建、格式、设备和回放摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/verified-review.json"
+        },
+        {
+          "label": "P800 H1 物理 2 号卡",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798701392917652255/verified.json"
+        },
+        {
+          "label": "上机原始结果",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798701392917652255/observed.json"
+        },
+        {
+          "label": "首次复测两项失败",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798700730998863728/verified.json"
+        },
+        {
+          "label": "五项定向验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798701219353259936/verified.json"
+        },
+        {
+          "label": "PR #2010 快进推送核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/verified-push.json"
+        },
+        {
+          "label": "同名镜像修复与验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/镜像修复.md"
+        },
+        {
+          "label": "四机切换回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/complete.json"
+        },
+        {
+          "label": "新编译器验证明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/verification.json"
+        },
+        {
+          "label": "编译器与用例差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/batch4.8-repair.patch"
+        },
+        {
+          "label": "五项局部编译测试",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/new.xml"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "group": "全清单测试与环境兼容",
+      "date": "2026-12-31",
+      "fix_paths": [],
+      "id": "M270",
+      "title": "循环返回行归约值后，TopK 归一化读写缺少组内单核写回保护",
+      "component": "XPU StoreControl.cpp",
+      "baseline": "第一版 c6f86f501b 在开启归一化时 18 个权重有 7 个不符，索引正确。",
+      "solution": "沿循环结果找到对应 yield，只追踪保持行形状的计算，将末轴归约的写回保护应用到循环外的行结果。",
+      "status": "审核通过，已更新 PR #2010，远端 CI 跟进中",
+      "evidence": "复测 6×256 BF16、K=3，开启归一化的最大绝对误差小于 3e-8，索引与 token 映射完全一致。",
+      "related": [
+        "M267"
+      ],
+      "notes": [
+        "2026-12-31，PR #2010 保留 78df71da2 的修复，本地候选 0525d34bf4。格式全仓 17 项、主机 7 项、P800 253 项通过，296 次发射与退出相符。仅回放相关内核。vLLM 的 _moe_C 参考扩展未注册和 BF16 范数类型断言仍需外部套件核实。",
+        "2026-12-31，已快进更新 #2010 到 0525d34bf4，GitHub 回读一致。NVIDIA 和 HCU BW1100 两项在初始化时下载主线 Action 失败，均未执行 PR 代码。XPU Qwen 的独立编译性能调查见 M271。",
+        "2026-12-31，batch4.8 同名镜像 942d62683468，源码 68cc755f611d，libtriton.so db3593530eb3。StoreControl.cpp 沿保留行号的归约值路径追踪循环返回值，保留 TopK 归一化单核写回保护。两种排序及归一化编译检查通过。本次只有主机测试、离线编译和镜像入口检查，不计入 P800 实卡或整模验收。"
+      ],
+      "refs": [
+        {
+          "label": "#2010 最终审核",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/REVIEW.md"
+        },
+        {
+          "label": "相对 78df71da2 的补丁",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/2010-review-incremental.patch"
+        },
+        {
+          "label": "构建、格式、设备和回放摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/verified-review.json"
+        },
+        {
+          "label": "P800 H1 物理 2 号卡",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798701392917652255/verified.json"
+        },
+        {
+          "label": "上机原始结果",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798701392917652255/observed.json"
+        },
+        {
+          "label": "首次复测两项失败",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798700730998863728/verified.json"
+        },
+        {
+          "label": "五项定向验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/lease2/device/kl3-2010-1798701219353259936/verified.json"
+        },
+        {
+          "label": "PR #2010 快进推送核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/verified-push.json"
+        },
+        {
+          "label": "同名镜像修复与验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/镜像修复.md"
+        },
+        {
+          "label": "四机切换回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/complete.json"
+        },
+        {
+          "label": "新编译器验证明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/verification.json"
+        },
+        {
+          "label": "编译器与用例差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/batch4.8-repair.patch"
+        },
+        {
+          "label": "五项局部编译测试",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/new.xml"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "group": "全清单测试与环境兼容",
+      "date": "2026-12-31",
+      "fix_paths": [],
+      "id": "M271",
+      "title": "XPU mean 行列联合掩码无法匹配长度形状，冷编译开销上升",
+      "component": "XPU Mask.cpp 的行条件与搬运长度选择",
+      "baseline": "4cb78fda4 与 618a37d1b 使用同一 XTDK 工具链离线编译 FlagGems v5.4.0-rc2.post1 的 BF16 mean，M=258、N=4096 时，掩码读取从 1 条静态 l_gm2lm 变成 256 条。",
+      "solution": "已定位到 Mask.cpp 行条件与长度形状不匹配后保留完整谓词。后续应验证安全的逐行长度表达，确保被遮蔽行不读取无效地址。旧版短代码未作安全基准。",
+      "status": "已定位主线冷编译退化，待修复。对 Qwen 超时的实际贡献待测",
+      "evidence": "5 轮正反序，冷编译中位数 167.81 → 602.20 ms，llc 合计 33.85 → 268.54 ms。交叉替换设备库后静态搬运指令数仍随编译器变化。",
+      "related": [],
+      "notes": [
+        "2026-12-31，追踪到行谓词 32×512 与列长度 1×512 在第 1423 行被拒绝。追踪与原编译器产物一致。#2010 和 #2042 更新前后两个诊断形状的设备码均与 618a37d1b 一致。未获得 CI 实际形状，未将此条认定为 RPC 超时根因。",
+        "2026-12-31，#2010 0525d34bf4，P800 kl3-2010-1798714342449791529 单卡验证。25 个代表形状上 #2010 更新前后 mean 的 xpubin 均与 618a37d1b 相同。原路径与输入完整填充后移除读取掩码的对照各 5 轮，258 和 131 序列后 10 项首次调用分别相差 3.84、3.80 秒。600 项输出和保护区通过。两次 #2010 均在启动探活耗尽后退出，更新后首次长序列注意力已比 9 个对照中位晚 81 秒。缺现场逐内核 JIT 时序及同环境双卡 A/B，未确定是启动或 RPC 超时根因。",
+        "2026-12-31，#2010 的两个 worker 在首条可见 mean 警告前均已至少落后 119 秒，视觉注意力日志前较对照中位多 81 秒。时间下限按相邻日志顺序估算。另见 M274 的 LayerNorm 冷编译证据，M271 对 Qwen 启动总时长的贡献仍待实测。"
+      ],
+      "refs": [
+        {
+          "label": "Qwen 16 份日志与离线编译定位",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/TIMING.md"
+        },
+        {
+          "label": "交叉结果与两次掩码追踪",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/timing-checked.json"
+        },
+        {
+          "label": "主机 LLVM 五轮中位数、范围与记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/compile/comparison.json"
+        },
+        {
+          "label": "前版和后版设备库及内核来源",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/compile/source.json"
+        },
+        {
+          "label": "Qwen 启动与 RPC 分段核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/m271/README.md"
+        },
+        {
+          "label": "P800 五轮配对与缓存哈希",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/m271/results.json"
+        },
+        {
+          "label": "P800 600 次首调原始回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/leaseM271/device/kl3-2010-1798714342449791529/observed.json"
+        },
+        {
+          "label": "17 份日志的行号与采样分段",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/m271/phase17.json"
+        },
+        {
+          "label": "首次 mean 之前的 CI 时序与 LayerNorm 编译证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/REPORT.md"
+        },
+        {
+          "label": "17 份服务日志筛选、交叉验证与五轮原始回执摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/verified.json"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "group": "全清单测试与环境兼容",
+      "date": "2026-12-31",
+      "id": "M272",
+      "title": "batch4.8 的 XPU 打包路径遗漏本地算子融合入口和内核源文件",
+      "component": "FlagTree XPU Python 打包与本地图融合",
+      "fix_paths": [
+        "python/setup_tools/utils/xpu.py"
+      ],
+      "status": "Xproject 个人分支已修复并通过主机打包与图融合检查，未做实卡整模复测",
+      "baseline": "P800 batch4.8 源码，XPU 树 38337710d8，基础提交 5f7c334911，融合提交 8025f83105。CPython 3.10，PyTorch 2.9.0+cu128。",
+      "solution": "XPU 选择自己的 Python 目录时没有注册主树的 graph_fusion、fusion.py 和所需内核源文件。缺少 _p800_bf16_gelu.xpu 时会在加载 Inductor 图时失败。个人分支恢复共享包注册，补入 fusion.py 以及 C 和 XPU 源文件，沿用 XPU 自有 TLE 和编译器。",
+      "evidence": "在隔离目录调用分支的 setuptools build_py，FlagCX 开关分别核对 146 个文件，导入生成目录后图融合测试 65/65 通过。扩展集含上述测试，74 通过、8 失败、1 跳过。7 项依赖 NVIDIA 后端，1 项依赖 CUDA 设备。CPU 的中间半精度舍入偏差在直接调用 torch.compile 时相同。没有更改 PyTorch 精度策略。",
+      "related": [],
+      "notes": [
+        "此次只推送 Xproject-CHKU-SZ/FlagTree 的 dev/zhaoweiming。本地旧 XPU 和 P800 镜像均未变更。",
+        "2026-12-31，batch4.8 同名镜像 942d62683468，源码 68cc755f611d，libtriton.so db3593530eb3。零点任务继续使用本地融合源码并将个人分支基准更新为修复后的 batch4.8。独立索引核对 276 个外置源码文件，更新 8 个 XPU 文件及版本说明。外置 ft_dma_local.py、f06_joint_cost.py 绑定旧库，旧实验保留原始记录，需对新库重新验证。本次只有主机测试、离线编译和镜像入口检查，不计入 P800 实卡或整模验收。"
+      ],
+      "refs": [
+        {
+          "label": "集成说明",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/README.md"
+        },
+        {
+          "label": "分支及定时演练回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/receipt.json"
+        },
+        {
+          "label": "打包补丁",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/fusion-packaging.patch"
+        },
+        {
+          "label": "初次缺文件记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/093-graph-tests.log.zst"
+        },
+        {
+          "label": "打包脚本",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/check_package.py"
+        },
+        {
+          "label": "双配置打包",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/108-packtest.log.zst"
+        },
+        {
+          "label": "打包后回归",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/fusion-65.xml"
+        },
+        {
+          "label": "扩展测试",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/graph-package.xml"
+        },
+        {
+          "label": "原生编译对照",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/134-recheck.log.zst"
+        },
+        {
+          "label": "同名镜像修复与验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/镜像修复.md"
+        },
+        {
+          "label": "四机切换回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/complete.json"
+        },
+        {
+          "label": "新编译器验证明细",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/release48/image/verification.json"
+        },
+        {
+          "label": "编译器与用例差异",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/batch4.8-repair.patch"
+        },
+        {
+          "label": "定时同步演练",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-31/xproject-batch48-sync/daily48.json"
+        },
+        {
+          "label": "本地源码 python/setup_tools/utils/xpu.py",
+          "path": "/home/f/Documents/FlagTree/python/setup_tools/utils/xpu.py"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M273",
+      "group": "整模型测试环境与协调",
+      "date": "2027-01-01",
+      "title": "batch4.8 厂商修复入口仍要求 Triton 从旧 XMLIR 目录加载",
+      "component": "P800 eager 的 task20261217/evaluate.py 与 batch4.8 镜像增量层",
+      "status": "独立候选 35 项修复均已在 P800 完成整模，原评分批次新增 5 项达标",
+      "baseline": "4.8 镜像 081ac1bf1e81 构建时只升级基础 evaluate.py。修复入口继承了 4.7 对两种库的同目录断言。取 352 号的路径配置，无设备也能复现 Original stack required triton。",
+      "solution": "构建增量层时从已核验的 4.8 基础入口同步 device 检查。保留历史 torch_xmlir、XTDK 和设备校验，从 /opt/backend 校验 libtriton.so 与 XPU compiler.py 的绝对路径和哈希。两个入口都记录独立的执行范围、实际脚本和清单摘要。",
+      "evidence": "候选 aeac134e05f0 的 127 与 352 号运行库配置均通过编译器校验，到达预期的无设备拒绝。71 个修复入口的依赖和权重元数据检查通过，13 个使用旧 XMLIR。1,409 份后端文件与父镜像相同。未挂卡，整模实测 0 项。 以上为构建阶段记录。2027-01-01 的独立实卡验收补充如下。在 H1 用 batch4.8-integrated-v1（aeac134e05f0）按 20261119 原配置和 targeted 路径实测，32 项执行失败均恢复，其中 352、356、380、390 号达标。另 26 项缺少同批分母、2 项分母为零。3 项精度超差中 687 号达标。311 号偏差缩小，663 号偏差扩大，仍保留两项超差。原版达标的 1、3、104、146 号对照仍达标，得分和公开输出结构均不变。其余 627 个原达标项只核对了默认入口，未在候选镜像全量复测。未做独立双精度和逐元素精度验收。",
+      "related": [
+        "M224",
+        "M268"
+      ],
+      "notes": [
+        "问题位于厂商镜像内置的第二个评测脚本。原 20261119 默认测试没有启用这个分支，旧版 81 项执行失败需按各项实际栈分别归因。",
+        "2027-01-01，4.8 的修复脚本已按实际 /opt/backend 路径校验编译器并完成 35 项任务。每项独立核对入口、物理卡、原生自检、占用、驱动、公开输出和执行句柄回执。663 号改用双路适配器，检查点 713 项一致，输出契约与原单路入口不同。原 749 项基线和正式镜像未被本次复测改写。"
+      ],
+      "fix_paths": [
+        "/run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/prepare.py",
+        "/run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/task20261217/evaluate.py",
+        "/run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/evaluate.py"
+      ],
+      "refs": [
+        {
+          "label": "4.8 独立候选与验收范围",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/README.md"
+        },
+        {
+          "label": "候选镜像与正式入口保持记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/published-candidate.json"
+        },
+        {
+          "label": "原 4.8 打包位置",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/image.py"
+        },
+        {
+          "label": "修复前的内置评测脚本",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/parent/task20261217/evaluate.py"
+        },
+        {
+          "label": "两版镜像运行库实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/runtime-check.json"
+        },
+        {
+          "label": "运行库对照脚本",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/probe_runtime.py"
+        },
+        {
+          "label": "71 项依赖及文件清单验证",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/profiles-verified.json"
+        },
+        {
+          "label": "候选层内容和哈希",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/build.json"
+        },
+        {
+          "label": "batch4.8-integrated-v1 整模实测",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/README.md"
+        },
+        {
+          "label": "35 项修复和 4 项对照的实卡得分",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/逐项复测.csv"
+        },
+        {
+          "label": "镜像身份、逐项原始回执和租约校验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/audit.json"
+        },
+        {
+          "label": "执行前后检查与作废记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/final-verification.json"
+        },
+        {
+          "label": "20261119 的三项超差与两套分母",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/精度复核.md"
+        },
+        {
+          "label": "旧版 4.8 的原始回执来源",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/baseline.json"
+        },
+        {
+          "label": "311 号整模原始回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/jobs/b48-models-1798715517669806956/receipts.tgz"
+        },
+        {
+          "label": "352 号整模原始回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/jobs/b48-models-1798715702869744137/receipts.tgz"
+        },
+        {
+          "label": "380 号整模原始回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/jobs/b48-models-1798731837720815698/receipts.tgz"
+        },
+        {
+          "label": "663 号整模原始回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/jobs/b48-models-1798717842184812294/receipts.tgz"
+        },
+        {
+          "label": "687 号整模原始回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/jobs/b48-models-1798716110450720155/receipts.tgz"
+        },
+        {
+          "label": "749 项默认入口的独立核验",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/retest35/static.json"
+        },
+        {
+          "label": "本地源码 /run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/prepare.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/prepare.py"
+        },
+        {
+          "label": "本地源码 /run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/task20261217/evaluate.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/task20261217/evaluate.py"
+        },
+        {
+          "label": "本地源码 /run/media/f/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/evaluate.py",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-27/batch4.8/integrated/layer/opt/p800/evaluate.py"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M274",
+      "group": "全清单测试与环境兼容",
+      "date": "2026-12-31",
+      "title": "XPU LayerNorm 跨统计量写出失去同址读复用，冷编译耗时增加",
+      "component": "XPU MemoryCache.cpp 与 FlagGems layernorm_fwd_kernel 的写入顺序",
+      "status": "已定位单算子冷编译退化，待安全优化。Qwen 整模影响未定",
+      "baseline": "FlagGems v5.4.0-rc2.post1，BF16 65536×1152。618a37d1b 生成 1 处 X 读取，#2010 的 44187741d 和 0525d34bf 均生成 2 处。运行时实际选路待采样。",
+      "solution": "M198 为防止指针别名导致错误复用，遇写入即使读缓存失效。两处 X 读取之间写出 MEAN 和 RSTRD 触发该限制。保留正确性保护，待验证仅在无别名证明下复用，或在算子侧调整写出时机。未修改 PR。",
+      "evidence": "仅换入 MemoryCache.cpp.o 即得到 15640 字节产物 3df21d80e2，换入其余对象仍为 12584 字节 549ebd437b。仅在诊断副本后移两处写出，两版产物再次相同。主机 5 轮正反序冷编译中位 2.451 → 3.271 秒。独立 CI 同名用例 7 份对照中位 3.10 秒，#2010 前后分别 3.97、4.06 秒。",
+      "related": [
+        "M198",
+        "M271"
+      ],
+      "notes": [
+        "单次冷编译增量约 0.82 秒，不能据此解释 #2010 视觉注意力日志前的 81 秒差值。未在同环境 TP=2 上取得逐次 JIT 和设备时间，未对写出后移方案作上机验收。",
+        "#2010 的首次视觉注意力日志之前，PyTorch 2.9 Meta 模拟指定分派，3 种 65536 token 网格各出现 1 次 BF16 LayerNorm。grid=(12,1,1) 真实 JIT 路径，618a37d1b 与 0525d34bf 主机冷编译 5 轮中位 3.183 与 4.131 秒，配对差值中位 +0.984 秒，其中 ELF 阶段 +0.844 秒。第二次同特化请求不重新编译。M231 另有拼接复制差异。没有现场逐段执行数据，不能归因为 81 秒主因。",
+        "对 #2010 视觉前缀 24 个特化核对 XPU IR、LLVM、ELF 和执行包，只有 M274 与 M231 保留机器码差异。LayerNorm 两次生成 ELF，均在 MemoryCache 首次分叉。实际装入的正文 11780 → 14836 字节，栈 2560 → 3648 字节，静态 mfence 18 → 24 处。仅后移统计量写出两版重合 55892628ab，需保留跨写与别名保护，未据此认定整模超时根因。"
+      ],
+      "fix_paths": [],
+      "refs": [
+        {
+          "label": "首次 mean 之前的 CI 时序与 LayerNorm 编译证据",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/REPORT.md"
+        },
+        {
+          "label": "17 份服务日志筛选、交叉验证与五轮原始回执摘要",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/verified.json"
+        },
+        {
+          "label": "仅换入 MemoryCache 的链接回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/onlyMC/receipt.json"
+        },
+        {
+          "label": "仅保留基线 MemoryCache 的交叉回执",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/withoutMC/receipt.json"
+        },
+        {
+          "label": "9 份 XPU Gems 作业与用例时间",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/gems9.json"
+        },
+        {
+          "label": "分段计时自测，模拟 worker 与真实 XPU 编译器",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/trace-verified.json"
+        },
+        {
+          "label": "首个视觉块时序和交叉编译诊断",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/REPORT.md"
+        },
+        {
+          "label": "逐轮 JIT 差值、组件交叉与原始回执哈希",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/host-verified.json"
+        },
+        {
+          "label": "三组网格的 Meta 前向记录",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/shapes.json"
+        },
+        {
+          "label": "视觉前缀的中间代码与机器码筛选",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/REPORT.md"
+        },
+        {
+          "label": "24 个特化的编译阶段、正文哈希和指令位置",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/screen.json"
+        },
+        {
+          "label": "地址覆盖及产物核对",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/verify.py"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M275",
+      "group": "全清单测试与环境兼容",
+      "date": "2026-12-31",
+      "title": "XPU 分支内大块复制在 Legalize 分片后丢失循环偏移",
+      "component": "XPU Legalize.cpp，scf.if 内嵌 make_range 分片",
+      "status": "主机编译和静态地址推演已复现，待设备验证。仅诊断对照触发",
+      "baseline": "618a37d1b 与 0525d34bf 的 BF16 整块诊断样例均生成 3839bda286。原 Qwen 复制使用带掩码的交错索引，未经过此对照。",
+      "solution": "分支内的 range 在切片时须保留原始跨度并关联相应循环索引。当前只剔除错误诊断对照，未改编译器。",
+      "evidence": "程序编号小于 9 时复制 4194304 个 BF16。Legalize 把大块拆成 256 轮，分支内部 range 宽度缩为 16384，地址缺失循环索引，LLVM 两个指针在循环外不变。按 64 核推演，仅覆盖 147456 / 37748736 个元素。去掉分支并使用精确网格 9 或 2304，生成地址均覆盖全部元素。",
+      "related": [
+        "M231"
+      ],
+      "notes": [
+        "该问题由新增离线筛选样例触发。未上机、未提交到 PR，不能归为 Qwen 现场故障。"
+      ],
+      "fix_paths": [],
+      "refs": [
+        {
+          "label": "视觉前缀的中间代码与机器码筛选",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/REPORT.md"
+        },
+        {
+          "label": "24 个特化的编译阶段、正文哈希和指令位置",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/screen.json"
+        },
+        {
+          "label": "地址覆盖及产物核对",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/verify.py"
+        },
+        {
+          "label": "整块分支复现",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/exact_tile.py"
+        },
+        {
+          "label": "Legalize 分片后的中间代码",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/address/new/guard/snapshots/00-256/pass.08-mask.repro.mlir"
+        },
+        {
+          "label": "相同地址重复 256 次的 LLVM IR",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/guard-check/new/guard/ir/00/0.llir"
+        }
       ],
       "historical_status": ""
     },
@@ -514098,7 +516474,7 @@
     },
     {
       "path": "/home/f/Documents/FlagTree/reports/issue-fixes/model-benchmark-updates-20261119.json",
-      "sha256": "bb76ab8f0c4f81ccf0cfe761b603c122540e39c4fbdf8fd965081188742ba9d8"
+      "sha256": "ad363a31ac6064eb0cd725e20a80fece2b0145bdcf07763a7c9158727b988b8b"
     },
     {
       "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/issue-handbook-lookups.json",
@@ -514226,7 +516602,7 @@
     "main": "6efe5a03e5053fa273c181ad2b961d042175936d",
     "head": "44d75266b95d1dad937b4ead744e52eb7a78ed5f",
     "tree": "fd86428309ed706601e551ce4a1c04c22b211389",
-    "issues": 399,
+    "issues": 417,
     "mapped": 64,
     "pending": []
   }

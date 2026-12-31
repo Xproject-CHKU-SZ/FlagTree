@@ -8,7 +8,7 @@ flowchart LR
     C --> E[batch4.8 XPU 后端]
 ```
 
-本分支的 [XPU 后端](../../../third_party/xpu) 采用 P800 镜像 `flagtree-p800:eager-20261208-batch4.8` 对应的源码。镜像基于上游 `4cb78fda4`，XPU 目录的 Git 树为 `38337710d8cad2ebe336192e2a18419c2eefb23b`。旧版 XPU 代码见提交 `8ce8a0371a`。本仓库提供源码，镜像、SDK 和模型需由运行环境提供。
+本分支的 [XPU 后端](../../../third_party/xpu) 采用 P800 镜像 `flagtree-p800:eager-20261208-batch4.8` 对应的源码。镜像基于上游 `4cb78fda4`，XPU 目录的 Git 树为 `47c27a2189c6a8dddabe8d95cd099761db88cc5e`。旧版 XPU 代码见提交 `8ce8a0371a`。本仓库提供源码，镜像、SDK 和模型需由运行环境提供。
 
 ## 选择入口
 
@@ -31,4 +31,5 @@ python3 scripts/kl3_f06/joint_search/check_entry_policy.py scripts/kl3_f06/batch
 接入整模前请核对以下条件。
 
 - 外置优化需要显式启用。`ft_dma_local.py` 校验实际的原生库和后端摘要。自行重编译后摘要可能不同，保留原校验。启用 LLVM 优化还需要与镜像匹配的 XTDK LLVM 19 和同目录的 `lm-opt`。本地 [构建脚本](build.sh) 记录了编译参数，其中工具链目录按本机环境设置。
-- 此版本保留原版 batch4.8 行为。它早于上游 #2087 和 #2042 的单元素扫描修正。单元素扫描的核索引可能被折叠，多核写回前需要额外验证。合入含 #2087 的主线时还要核对循环切分后的 Softmax 行号。
+- 2026-12-31 的同名镜像修复了 #2042 的单元素扫描，保留核索引和写入掩码。另含 #2010 的 MoE 和 TopK 修复，以及 #2044 的窗口测试修订。合入含 #2087 的主线时仍需核对循环切分后的 Softmax 行号。
+- 本次镜像中的 libtriton.so 摘要为 db3593530eb31cdc603df97081b47849d29048d18a473c708313657a9a3e10c6。外置融合快照的 ft_dma_local.py 和 f06_joint_cost.py 仍绑定修复前的库。旧实验需要重新验证后才能用于本镜像，保留原有校验。

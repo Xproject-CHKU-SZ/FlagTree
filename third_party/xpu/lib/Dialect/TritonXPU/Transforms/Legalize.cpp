@@ -16,6 +16,7 @@
 #include "mlir/Analysis/TopologicalSortUtils.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/IRMapping.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/raw_ostream.h"
@@ -5402,19 +5403,27 @@ struct TritonXPULegalizePass
   void runOnOperation() override {
     mlir::ModuleOp m = getOperation();
 
-    // a length-one range is a constant, not a varying axis. Folding
-    // before chain classification prevents a shared singleton index from being
-    // assigned the width of an unrelated broadcast/reduction axis. Preserve
-    // its declared shape, encoding and (possibly nonzero) start value.
+    // Fold singleton indices on the broadcast path before classifying chains.
+    // A direct user (e.g. a scan's address or mask) still needs make_range
+    // to select the owning core. Both paths can share the same range.
     m.walk([&](triton::MakeRangeOp range) {
       if (range.getEnd() - range.getStart() != 1)
         return;
       OpBuilder builder(range);
-      auto value = DenseElementsAttr::get(
-          range.getType(), builder.getI32IntegerAttr(range.getStart()));
-      auto constant = builder.create<arith::ConstantOp>(range.getLoc(), value);
-      range.replaceAllUsesWith(constant.getResult());
-      range.erase();
+      Value constant;
+      for (OpOperand &use : llvm::make_early_inc_range(range->getUses())) {
+        if (!isa<triton::ExpandDimsOp, triton::xpu::BroadcastOp>(
+                use.getOwner()))
+          continue;
+        if (!constant) {
+          auto value = DenseElementsAttr::get(
+              range.getType(), builder.getI32IntegerAttr(range.getStart()));
+          constant = builder.create<arith::ConstantOp>(range.getLoc(), value);
+        }
+        use.set(constant);
+      }
+      if (range->use_empty())
+        range.erase();
     });
 
     // Collect the SM2GM pointer/length def-chain. SM2GM (shared-memory to
@@ -5437,13 +5446,38 @@ struct TritonXPULegalizePass
     // used by atomicSim trip-count logic below.
     collectGm2lmInfo(m);
 
+    // A shared program ID is invariant under slicing. Following its users
+    // can join an independent short initialization to a wider simulated
+    // atomic update. The resulting single trip count either batches updates
+    // to the same address or runs the initialization beyond its own range.
+    llvm::SmallPtrSet<Value, 8> atomicLeaves;
+    m.walk([&](triton::FuncOp fn) {
+      llvm::SmallDenseSet<int64_t, 4> widths;
+      fn.walk([&](Operation *op) {
+        auto record = [&](auto store) {
+          auto ty = dyn_cast<RankedTensorType>(store.getValue().getType());
+          if (store.getAtomicSim() && ty && ty.getRank() == 1)
+            widths.insert(ty.getDimSize(0));
+        };
+        if (auto store = dyn_cast<triton::xpu::LM2GMOp>(op))
+          record(store);
+        else if (auto store = dyn_cast<triton::xpu::LM2GMMaskOp>(op))
+          record(store);
+      });
+      if (widths.size() > 1)
+        fn.walk([&](triton::GetProgramIdOp id) {
+          atomicLeaves.insert(id.getResult());
+        });
+    });
+
     // Build all OpTrees from dataflow sinks.
     llvm::SmallVector<OpTree, 0> opTrees;
     llvm::SetVector<Operation *> visitedSlicingOps;
     llvm::SetVector<Operation *> visitedAnalysisOps;
     for (auto endOp : endOps_) {
-      if (auto tree = OpTree::build(endOp, visitedSlicingOps,
-                                    visitedAnalysisOps, storeOps_))
+      if (auto tree =
+              OpTree::build(endOp, visitedSlicingOps, visitedAnalysisOps,
+                            storeOps_, &atomicLeaves))
         opTrees.push_back(std::move(*tree));
     }
 
