@@ -1,0 +1,222 @@
+--- a/_model_inductor.py
++++ b/_model_inductor.py
+@@ -316,7 +316,11 @@
+
+     class Values(FakeTensorProp):
+         def call_function(self, target, args, kwargs):
+-            if target == torch.ops.aten.linear.default:
++            # Dynamo emits the functional spelling before ATen decomposition.
++            # Do not infer a value for an out= or malformed call.
++            if ((target is torch.ops.aten.linear.default or target is F.linear)
++                    and len(args) <= 3 and not set(kwargs).difference(('input','weight','bias'))
++                    and not set(kwargs).intersection(('input','weight','bias')[:len(args)])):
+                 values = dict(zip(('input', 'weight', 'bias'), args), **kwargs)
+                 x, w, bias = (values.get(k) for k in ('input', 'weight', 'bias'))
+                 from torch._subclasses.fake_tensor import FakeTensor
+--- a/assess.py
++++ b/assess.py
+@@ -107,7 +107,7 @@
+  prof=ctypes.CDLL(None)
+  prof.pr32_begin.argtypes=[];prof.pr32_begin.restype=None
+  prof.pr32_end.argtypes=[ctypes.POINTER(ctypes.c_uint64),ctypes.c_char_p];prof.pr32_end.restype=None
+- from tensor_entry import Evidence, bind
++ from tensor_entry import Evidence, bind, begin_task, graph_limit
+  proof=Evidence(prof)
+  calls={}
+  def measured(entry,fn):
+@@ -172,15 +172,23 @@
+  towers={};boundaries={};bound={}
+  tol=.003 if m['dtype']=='float16' else .0003
+  phase('F06 tensor binding')
++ rec['capture_boundary']=begin_task(s)
++ write('capture-boundary.json',dict(model=m['model'],boundary=rec['capture_boundary']))
+  for entry in ('forward','encode_images','encode_texts'):
+   if callable(getattr(a,entry,None)):
+    towers[entry]=[]
+    lower=selected_task_backend(seg,ind,s,dict(selection=dict(route=policy)),dict(atol=tol,rtol=tol),towers[entry],m['key']+'-'+entry)
+    backend=proof.instrument(lower,entry,towers[entry])
+-   residual = policy == 'inductor_fp16_residual'
++   residual = policy == 'inductor_fp16_residual' or (policy == 'inductor_checked_outputs' and m['index']==4)
+    # Give the known length-sensitive adapters more graph slots. Do not change
+    # tokenization, batch order, input shapes or the per-batch launch criterion.
+-   limit = 32 if residual or m['index'] in (12,29,3) else None
++   if m['index']==3:
++    budget={'encode_texts':157,'encode_images':32,'forward':32}.get(entry)
++   elif m['index'] in (2,4,10,14,26,29,30,34):
++    budget=320
++   else:
++    budget=None
++   limit = graph_limit(entry,budget) if budget else (32 if residual or m['index']==12 else None)
+    bound[entry]=bind(a,entry,backend,seg,boundaries,static_residual=residual,limit=limit)
+    setattr(adapter,entry,measured(entry,bound[entry]))
+  rec.update(calls=calls,task_entries=list(towers),boundaries=boundaries)
+--- a/model_probe.py
++++ b/model_probe.py
+@@ -1915,6 +1915,21 @@
+             boundary['native_coo_indices_and_values_equal'] = True
+         del boundary_output,pargs,pkwargs
+     candidate_precision={};state['candidate_precision']=candidate_precision
++    # Separate errors already present after narrowing from those introduced by
++    # the compiled graph. Keep the original, independently loaded FP32 oracle.
++    from score_policy import validate_public as compare_checkpoint
++    native_rows=[]
++    tol=.0003 if a.dtype=='float32' else .003
++    evidence=dict(model=spec['model_name'],dtype=a.dtype,revision=manifest['revision'],
++                  source='candidate eager vs independent P800 eager FP32',outputs=native_rows)
++    try:
++        evidence.update(compare_checkpoint(native_public_output,eager_fp32_public_output,
++                                           native_public_output,dict(atol=tol,rtol=tol),native_rows))
++    except AssertionError as err:
++        # Preserve the evidence when the *native* FP16 residual overflows.
++        # The compiled output is always checked separately below.
++        evidence.update(contract_passed=False,numerical_passed=False,error=str(err))
++    (Path(a.out)/'native-vs-fp32.json').write_text(json.dumps(evidence,default=str))
+     from segmented_execution import raw_fp32_reference_supported, certify_p800_fp32_reference, validate_eager_fp32_outputs
+     raw_device_reference = a.dtype in ('float16','float32') and raw_fp32_reference_supported()
+     if raw_device_reference:
+--- a/segmented_execution.py
++++ b/segmented_execution.py
+@@ -471,7 +471,7 @@
+                                                 or vendor_softmax or engine_schedule):
+             raise ValueError('Selected FP16 path requires a float16 candidate')
+     precision_islands = policy == 'inductor_p800_fp32_islands'
+-    fp32_entry = not (native or precision_islands) and (entries is None or policy is not None) and state.get('dtype') == 'float32'
++    fp32_entry = not (native or precision_islands or policy == 'inductor_checked_outputs') and (entries is None or policy is not None) and state.get('dtype') == 'float32'
+     native_candidates = False
+     if fp32_entry and policy is None:
+         from triton.experimental.graph_fusion import _model_inductor
+@@ -519,6 +519,8 @@
+                 return torch.compile(fn, backend=backend, fullgraph=False, dynamic=dynamic)
+             return _compile_entries(adapter.forward, entries, compile_forward)
+         backend = None
++        if policy == 'inductor_checked_outputs':
++            backend = checked_backend(tolerance,audit,environment_key,state['dtype'])
+         if policy == 'inductor_fp16_residual':
+             assert state['dtype'] == 'float16'
+             backend = residual_backend(tolerance, audit, environment_key)
+@@ -596,6 +598,24 @@
+     return (call, name) if admitted else (None, None)
+
+
++def checked_routes(dtype):
++    # Preserve native normalization as a separate alternative. The selector
++    # compares every graph exit on the same operands before timing it.
++    if dtype == 'float16':
++        return ('inductor_f06_fp32', 'inductor_f06_fp32_attention', 'inductor_fp16_residual',
++                'inductor_sdk_norm', 'inductor_f06')
++    if dtype == 'float32':
++        return ('inductor_sdk_norm', 'inductor_f06_sdk_math', 'inductor', 'inductor_f06')
++    raise ValueError(dtype)
++
++
++def checked_backend(tolerance, audit, environment_key, dtype):
++    from triton.experimental.graph_fusion import _model_inductor as ind
++    return ind.inductor_backend(tolerance=tolerance,audit=audit,
++                                environment_key=environment_key+'/checked-exits-v1',
++                                candidate_names=checked_routes(dtype))
++
++
+ def residual_backend(tolerance, audit, environment_key):
+     from triton.experimental.graph_fusion import _model_inductor as ind
+     # v25 considers the private FP16 accumulator only when explicitly requested.
+@@ -625,6 +645,17 @@
+     if raw_fp32_reference_supported() and state.get('candidate_search_reference', {}).get('kind') != 'p800_eager_fp32':
+         raise ValueError('The public search requires the original-revision P800 eager FP32 oracle from model_probe')
+
++    if (state['model']=='openai/clip-vit-large-patch14' or
++        state['dtype']=='float16' and state['model'] in
++            ('google/embeddinggemma-300m', 'nomic-ai/nomic-embed-text-v1.5',
++             'hkunlp/instructor-large')):
++        choice = 'inductor_checked_outputs'
++        call, selected = _select_segmented_path(adapter, entries, inputs, validate, tolerance,
++                                               state, synchronize, dynamic=False, policy=choice)
++        state['segmented_execution']['public_selection'] = dict(
++            route=choice, requested_candidates=checked_routes(state['dtype']),
++            observed=state['segmented_execution']['segment_routes'])
++        return call, selected
+     if (state['dtype'] == 'float16' and state['model'] in (
+             'google/embeddinggemma-300m', 'Omartificial-Intelligence-Space/AraGemma-Embedding-300m')):
+         choice = 'inductor_fp16_residual'
+@@ -740,7 +771,11 @@
+             raise
+         shared_candidate_capture = nullcontext
+     try:
+-        with shared_candidate_capture():
++        # Graph breaks in the remote-code MoE can keep a Dynamo resume frame
++        # after this search. Compile each candidate with its own backend.
++        share = state['model'] != 'nomic-ai/nomic-embed-text-v2-moe'
++        record['shared_candidate_capture'] = share
++        with shared_candidate_capture() if share else nullcontext():
+             from inspect import signature
+             options = {'dtype':'float16'} if state['dtype'] == 'float16' else {}
+             if 'validate_named' in signature(selection.select_p800_inference_paths).parameters:
+--- a/task_paths.py
++++ b/task_paths.py
+@@ -10,6 +10,8 @@
+ def selected_task_backend(seg, ind, state, receipt, tolerance, audit, key):
+     policy=receipt.get('selection',{}).get('route')
+     capture=state.get('p800_graph_capture')
++    if policy=='inductor_checked_outputs':
++        return seg.checked_backend(tolerance,audit,key,state['dtype'])
+     if policy=='inductor_fp16_residual':
+         assert state['dtype']=='float16'
+         return seg.residual_backend(tolerance,audit,key)
+--- a/tensor_entry.py
++++ b/tensor_entry.py
+@@ -70,12 +70,46 @@
+             return inner
+     return None
+
++def begin_task(state):
++    # One model per process. The public candidate's guarded Dynamo resumes
++    # close over the candidate's ContextVar, which has now left scope.
++    # Only invalidate compiled frames, never reuse a candidate or its outputs.
++    if state.get('model') == 'nomic-ai/nomic-embed-text-v2-moe':
++        torch._dynamo.reset_code_caches()
++        return 'new frames after shared candidate selection'
++    return 'unchanged'
++
++
++def graph_limit(entry, n_batches):
++    # Bound this evaluation by its original call count, plus the public probe.
++    if n_batches is None:
++        return None
++    if entry not in ('forward','encode_images','encode_texts') or n_batches < 1:
++        raise ValueError('invalid evaluation entry')
++    return n_batches + 1
++
++
++def limit_context(limit):
++    config = torch._dynamo.config
++    return config.patch(recompile_limit=limit,
++                        accumulated_recompile_limit=max(config.accumulated_recompile_limit, limit))
++
+ def bind(adapter, entry, backend, seg, record, *, static_residual=False, limit=None):
+     fn=getattr(adapter,entry)
+     module=tensor_root(adapter) if entry=='forward' else None
+     if module is None:
+         record[entry]=dict(boundary='adapter',dynamic=False)
+-        return seg._compile_forward(fn,backend=backend,fullgraph=False,dynamic=False)
++        if limit is None:
++            return seg._compile_forward(fn,backend=backend,fullgraph=False,dynamic=False)
++        # Dynamo compiles a new shape lazily, inside the scoring call.
++        with limit_context(limit):
++            compiled=seg._compile_forward(fn,backend=backend,fullgraph=False,dynamic=False)
++        @functools.wraps(fn)
++        def invoke_adapter(*args,**kwargs):
++            with limit_context(limit):
++                record[entry]['recompile_limit']=torch._dynamo.config.recompile_limit
++                return compiled(*args,**kwargs)
++        return invoke_adapter
+     assert not module.training
+     limit = limit or torch._dynamo.config.recompile_limit
+     record[entry]=dict(boundary='tensor',module=type(module).__module__+'.'+type(module).__name__,
+@@ -90,7 +124,7 @@
+     record[entry].update(specialize_float=True,specialize_int=True)
+     @functools.wraps(fn)
+     def invoke(*args,**kwargs):
+-        with torch._dynamo.config.patch(specialize_float=True,specialize_int=True,recompile_limit=limit):
++        with limit_context(limit), torch._dynamo.config.patch(specialize_float=True,specialize_int=True):
+             return tensor_call(*args,**kwargs)
+     if not any(type(m).__module__=='transformers.models.bert.modeling_bert'
+                and type(m).__name__=='BertSdpaSelfAttention' for m in module.modules()):

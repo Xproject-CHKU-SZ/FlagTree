@@ -1,0 +1,325 @@
+--- a/graph_fusion/_model.py
++++ b/graph_fusion/_model.py
+@@ -258,20 +258,65 @@
+     return backend
+ 
+ 
++class _MaskedSequence(torch.nn.Module):
++    """Normalize variable lengths before Dynamo checks its static guards."""
++
++    def __init__(self, model, compiled, buckets):
++        super().__init__()
++        self.compiled = compiled
++        # The compiled module already owns the parameters. Keep the original
++        # call (including module hooks) for inputs outside the declared shapes.
++        self._eager = model.__call__
++        self.buckets = buckets
++
++    def forward(self, input_ids, attention_mask, token_type_ids):
++        args = (input_ids, attention_mask, token_type_ids)
++        if (isinstance(input_ids, torch.Tensor) and input_ids.ndim == 2 and input_ids.size(1) > 0
++                and all(isinstance(t, torch.Tensor) and t.shape == input_ids.shape
++                        and t.device == input_ids.device and t.dtype == torch.int64
++                        and t.layout == torch.strided for t in args)):
++            batch, width = input_ids.shape
++            for size, length in self.buckets:
++                if batch == size and width <= length:
++                    if width < length:
++                        args = tuple(torch.nn.functional.pad(t, (0, length - width)) for t in args)
++                    return self.compiled(*args)
++        return self._eager(*args)
++
++
++def _sequence_shapes(buckets):
++    shapes = tuple(tuple(shape) for shape in buckets)
++    if not shapes or any(len(shape) != 2 or any(type(n) is not int or n <= 0 for n in shape)
++                         for shape in shapes):
++        raise ValueError('Expected positive (batch, length) pairs for masked_sequence_buckets')
++    return tuple(sorted(set(shapes)))
++
++
+ def compile_model(model, *, tolerance=None, environment_key='f06-model-v1',
+-                  audit=None, fullgraph=False, dynamic=False, vendor_capture=True, frozen=False,
++                  audit=None, fullgraph=False, dynamic=False, masked_sequence_buckets=None,
++                  vendor_capture=True, frozen=False,
+                   precision_policy='fp32_reference', precision_options=None,
+                   resource_policy='auto', graph_choice=None,
+                   _cost_graph_observer=None, _capture_cost_graph=False, _execution_plans=None):
+     """Capture an inference model and select a route for each FX graph.
++
++    With dynamic=True and masked_sequence_buckets=[(batch, length), ...],
++    the caller guarantees that right-padding input_ids, attention_mask and
++    token_type_ids with zeros leaves the pooled output invariant. The three
++    arguments must be int64 matrices. Each batch size uses its smallest fitting
++    length. Unlisted sizes or longer sequences run eagerly without truncation.
++    The selected shapes share the existing Dynamo recompile budget.
+ 
+     frozen=True allows a private module structure for inference-only Python
+     GELU calls after graph breaks. Keep parameter bindings fixed for its lifetime.
+     """
+     if model.training:
+         raise ValueError('F06 whole-model compilation requires model.eval()')
+-    if dynamic is not False:
+-        raise ValueError('F06 model regions currently require static Dynamo guards')
++    if dynamic is True and masked_sequence_buckets is not None:
++        masked_sequence_buckets = _sequence_shapes(masked_sequence_buckets)
++    elif dynamic is not False or masked_sequence_buckets is not None:
++        raise ValueError('Dynamic F06 capture requires dynamic=True and masked_sequence_buckets')
++    eager_model = model
+     if frozen and not fullgraph:
+         from ._p800_fp32_gelu import frozen_gelu_candidate
+         candidate = frozen_gelu_candidate(model, model)
+@@ -290,7 +335,8 @@
+     layout = _use_pointwise_layout(capture)
+     if layout:
+         from . import _p800_model_schedule  # Register the native contiguous copy before tracing.
+-    if layout or resource_policy != 'auto' or precision_policy == 'source_fp32_mixed' or precision_options:
++    if (layout or masked_sequence_buckets or resource_policy != 'auto'
++            or precision_policy == 'source_fp32_mixed' or precision_options):
+         # Dynamo caches by Python code object. Independent resource backends
+         # applied to the same model.forward otherwise consume its shared
+         # recompile budget (CLIP has more than eight complete alternatives).
+@@ -318,7 +364,9 @@
+         precision_options=precision_options, resource_policy=resource_policy, graph_choice=graph_choice,
+         _cost_graph_observer=_cost_graph_observer, _capture_cost_graph=_capture_cost_graph,
+         _execution_plans=_execution_plans),
+-        fullgraph=fullgraph, dynamic=dynamic)
++        fullgraph=fullgraph, dynamic=False)
++    if masked_sequence_buckets:
++        compiled = _MaskedSequence(eager_model, compiled, masked_sequence_buckets).eval()
+     compiled._f06_audit = records
+     compiled._f06_capture = capture
+     return compiled
+--- a/graph_fusion/_model_inductor.py
++++ b/graph_fusion/_model_inductor.py
+@@ -2038,13 +2038,19 @@
+         original_rounding = (requested is None and graph_choice is None and precision_policy == 'fp32_reference'
+                              and any(explicit_narrowings(gm)))
+         blocked_promotion = []
++        linear = []
++        if on_p800:
++            # Match the cast before M67 inserts its rounding marker. The sums
++            # still consume that marker, preserving the FP16 conversion.
++            from ._p800_model_schedule import expose_embedding_mask_floor
++            linear += expose_embedding_mask_floor(native, dtype=torch.float16)
+         if original_rounding:
+             # A benign calibration input cannot prove a surviving round is
+             # redundant for later, same-shaped inputs. Preserve it before rewrites.
+             protect_explicit_rounding(native)
+             if any(isinstance(x, torch.Tensor) and x.dtype in (torch.float16, torch.bfloat16) for x in example_inputs):
+                 blocked_promotion = protected_promotion_sites(gm, _fp16_island_sites(gm, example_inputs))
+-        linear = expose_linear(native)
++        linear += expose_linear(native)
+         if on_p800:
+             from ._p800_model_schedule import preserve_short_softmax
+             linear += preserve_short_softmax(native, encoder_attention_only=True)
+--- a/graph_fusion/_p800_layernorm.py
++++ b/graph_fusion/_p800_layernorm.py
+@@ -60,6 +60,11 @@
+     ...
+ 
+ 
++@tle.raw.dialect('xpu3', file='_p800_layernorm.xpu')
++def kl3_bf_quarter_packed(a, bias, out, first, rows, eps):
++    ...
++
++
+ @triton.jit
+ def _row_layernorm(A, B, W, SHIFT, OUT, N: tl.constexpr, SEGMENT: tl.constexpr,
+                    EPS: tl.constexpr, AFFINE: tl.constexpr, ROWS: tl.constexpr, M: tl.constexpr = None, FINAL_ONLY: tl.constexpr = False):
+@@ -70,7 +75,9 @@
+     dtype_code = 2 if A.dtype.element_ty == tl.bfloat16 else A.dtype.element_ty == tl.float16
+     if FINAL_ONLY:
+         dtype_code = dtype_code + 2
+-    if N == 2048 and SEGMENT == 512:
++    if N == 2048 and SEGMENT == 512 and A.dtype.element_ty == tl.bfloat16 and FINAL_ONLY and not AFFINE:
++        tle.raw.call(kl3_bf_quarter_packed, (A, B, OUT, first, count, tl.full((), EPS, tl.float32)))
++    elif N == 2048 and SEGMENT == 512:
+         args = (A, B, W, SHIFT, OUT, first, count, tl.full((), EPS, tl.float32),
+                 tl.full((), AFFINE, tl.int32))
+         if A.dtype.element_ty == tl.float32:
+--- a/graph_fusion/_p800_layernorm.xpu
++++ b/graph_fusion/_p800_layernorm.xpu
+@@ -291,70 +291,46 @@
+     }
+ }
+ 
+-// Each core owns half a row. Keep x - pivot in LM, so normalizing a
+-// near-constant row never requires rounding its large mean back to FP32.
+-struct HalfStats { float pivot, delta, variance; };
+-
+-static __device__ inline HalfStats center_half(float *tile, const _shared_ptr_ float *bias) {
+-    #pragma clang fp contract(off)
+-    float pivot = tile[0] + bias[0];
+-    float32x16_t sum0 = {}, sum1 = {};
+-    #pragma clang loop unroll_count(2)
+-    for (int i = 0; i < 1024; i += 32) {
+-        Pair v = add_shared(tile + i, bias + i);
+-        v.lo = svadd_float32x16(-pivot, v.lo);
+-        v.hi = svadd_float32x16(-pivot, v.hi);
+-        write_pair(tile + i, v);
+-        sum0 += v.lo;
+-        sum1 += v.hi;
+-    }
+-    mfence_lm();
+-    float delta = fold(sum0 + sum1) / 1024;
+-    float32x16_t q0 = {}, q1 = {};
+-    #pragma clang loop unroll_count(2)
+-    for (int i = 0; i < 1024; i += 32) {
+-        Pair v = read_pair(tile + i);
+-        auto lo = svadd_float32x16(-delta, v.lo);
+-        auto hi = svadd_float32x16(-delta, v.hi);
+-        q0 = __builtin_elementwise_fma(lo, lo, q0);
+-        q1 = __builtin_elementwise_fma(hi, hi, q1);
+-    }
+-    return {pivot, delta, fold(q0 + q1) / 1024};
+-}
+-
+ template<bool Affine, class IO=float>
+ static __device__ inline void wide_float(const _global_ptr_ IO *a, const _global_ptr_ IO *bias,
+         const _global_ptr_ IO *weight, const _global_ptr_ IO *shift, _global_ptr_ IO *out,
+         int first, int rows, float eps) {
+     #pragma clang fp contract(off)
+     __shared__ __simd__ float b[2048], w[2048], s[2048];
+-    __shared__ float pivots[128], deltas[128], variances[128];
+-    __simd__ float tile[1024];
++    __shared__ float sums[128], squares[128];
++    __simd__ float tile[1280];
+     stage_vectors<Affine>(bias, weight, shift, b, w, s, 2048);
+-    const int cid = core_id(), start = (cid & 1) * 1024;
++    const int cid = core_id(), side = cid & 1;
++    const int start = side * 768, count = side ? 1280 : 768;
+     for (int group = 0; group < rows; group += core_num() / 2) {
+         // Alternate partial buffers. The next ready barrier also retires the
+         // previous buffer; only the last wave needs a separate exit barrier.
+         int slot = ((group / (core_num() / 2)) & 1) * 64 + cid;
+         int row = group + cid / 2, base = (first + row) * 2048 + start;
+         if (row < rows) {
+-            stage_row(a + base, tile, 1024);
+-            HalfStats local = center_half(tile, b + start);
+-            pivots[slot] = local.pivot;
+-            deltas[slot] = local.delta;
+-            variances[slot] = local.variance;
+-        }
++            stage_row(a + base, tile, count);
++            // Keep all 2048 rounded values across two local memories. Eager
++            // adds the last 512 to the middle 768 before adding the first 768.
++            Moments partial;
++            if (side) {
++                Moments tail = moments(tile + 768, b + 1536, 512);
++                Moments middle = moments(tile, b + 768, 768);
++                partial = {tail.sum + middle.sum, tail.squares + middle.squares};
++            } else {
++                partial = moments(tile, b, 768);
++            }
++            sums[slot] = partial.sum;
++            squares[slot] = partial.squares;
++        }
++        // All cores reach both barriers, including an incomplete final wave.
+         mfence();
+         sync_cluster();
+         if (row < rows) {
+-            // Parallel variance merge for two equally sized populations.
+-            // half_diff is the offset from this half's mean to the row mean.
+-            int peer = slot ^ 1;
+-            float half_diff = .5f * ((pivots[peer] - pivots[slot]) + (deltas[peer] - deltas[slot]));
+-            float variance = .5f * (variances[slot] + variances[peer]) + half_diff * half_diff;
++            int even = slot & ~1;
++            float mean = (sums[even + 1] + sums[even]) / 2048;
++            float variance = (squares[even + 1] + squares[even]) / 2048 - mean * mean;
+             float inv = 1.f / __builtin_sqrtf(variance + eps);
+-            normalize_output<float, Affine>(tile, out + base, w + start, s + start, 1024,
+-                                            deltas[slot] + half_diff, inv);
++            normalize_output<float, Affine>(tile, out + base, w + start, s + start, count, mean, inv);
+         }
+         if (group + core_num() / 2 >= rows) sync_cluster();
+     }
+@@ -571,6 +547,34 @@
+ 
+ // Keep one native-width input row in each core's LM. Use logical column
+ // order for FP32 moments and packed lane order for pointwise writeback.
++// Keep the 2048 BF16 operands packed in LM/SM. The four FP32
++// moment partials must be folded in the original ascending column order.
++extern "C" __device__ void kl3_bf_quarter_packed(const _global_ptr_ int16_t *a,
++        const _global_ptr_ int16_t *bias, _global_ptr_ int16_t *out,
++        int first, int rows, float eps) {
++#pragma clang fp contract(off)
++    __shared__ __simd__ int16_t b[2048];
++    __simd__ int16_t tile[2048];
++    if (core_id() == 0) GM2SM_ASYNC(bias, b, 2048 * sizeof(int16_t));
++    mfence_sm_gm();
++    sync_cluster();
++    for (int row = core_id(); row < rows; row += core_num()) {
++        int base = (first + row) * 2048;
++        GM2LM(a + base, tile, 2048 * sizeof(int16_t));
++        float sum = 0.f, squares = 0.f;
++        for (int part = 0; part < 4; ++part) {
++            Moments m = moments<PackedInput>(tile + part * 512, b + part * 512, 512);
++            sum += m.sum;
++            squares += m.squares;
++        }
++        float mean = sum / 2048;
++        float inv = 1.f / __builtin_sqrtf((squares / 2048 - mean * mean) + eps);
++        apply_packed<int16_t, false>(tile, b, b, b, 2048, mean, inv);
++        mfence_lm();
++        LM2GM(tile, out + base, 2048 * sizeof(int16_t));
++    }
++}
++
+ template<class IO, bool Affine>
+ static __device__ inline void packed_row_norm(const _global_ptr_ IO *a, const _global_ptr_ IO *bias,
+         const _global_ptr_ IO *weight, const _global_ptr_ IO *shift, _global_ptr_ IO *out,
+--- a/graph_fusion/_p800_model_schedule.py
++++ b/graph_fusion/_p800_model_schedule.py
+@@ -283,8 +283,8 @@
+     return measured
+ 
+ 
+-def expose_embedding_mask_floor(gm):
+-    """Keep the verified FP32 masked-mean denominator inside the row reduction."""
++def expose_embedding_mask_floor(gm, *, dtype=torch.float32):
++    """Keep the masked-mean sums native above the working KL3 reduction widths."""
+     import operator
+     from ._model_inductor import _value
+     from ._operator_precision import _lower_direct, _minmax_call, _native_schema
+@@ -306,14 +306,14 @@
+             continue
+         cast = summed.args[0]
+         if (not isinstance(cast, torch.fx.Node) or cast.op != 'call_method' or cast.target != 'to'
+-                or cast.args[1:] != (torch.float32,)
++                or cast.args[1:] != (dtype,)
+                 or cast.kwargs):
+             continue
+         mask = _value(cast.args[0])
+         if (not isinstance(mask, torch.Tensor) or mask.dtype != torch.int64 or mask.device.type != 'cuda'
+                 or mask.ndim != 3 or any(type(n) is not int for n in mask.shape)):
+             continue
+-        if mask.shape[1] > 64 and mask.stride(2) == 0:
++        if mask.shape[1] > (128 if dtype == torch.float16 else 64) and mask.stride(2) == 0:
+             # KL3 UnrollControl cannot narrow a hoisted non-splat in the
+             # long, strided pair. Keep the two original dim-1 sums opaque.
+             numerator = divide.args[0]
+@@ -323,7 +323,7 @@
+             product = numerator.args[0]
+             if (not isinstance(product, torch.fx.Node) or product.kwargs or cast not in product.args
+                     or (product.op, product.target) not in (('call_function', operator.mul), ('call_method', 'mul'))
+-                    or getattr(_value(product), 'dtype', None) != torch.float32):
++                    or getattr(_value(product), 'dtype', None) != dtype):
+                 continue
+             native = torch.ops.aten.sum.dim_IntList
+             opaque = _native_schema(native)
+@@ -331,9 +331,11 @@
+             for reduction in (numerator, summed):
+                 reduction.op, reduction.target = 'call_function', opaque
+                 reduction.args = (reduction.args[0], [1], False)
+-            records.append(dict(kind='fp32_masked_mean_native_sums', node=node.name))
+-            continue
+-        if division != ('call_function', operator.truediv) or tuple(mask.shape) != (10, 54, 384):
++            kind = 'fp16_masked_mean_native_sums' if dtype == torch.float16 else 'fp32_masked_mean_native_sums'
++            records.append(dict(kind=kind, node=node.name))
++            continue
++        if (dtype != torch.float32 or division != ('call_function', operator.truediv)
++                or tuple(mask.shape) != (10, 54, 384)):
+             continue
+         # A sum of 54 int64 values converted to FP32 has magnitude < 54*2**63.
+         # Even nonbinary masks are finite. The one-sided scalar floor is exactly

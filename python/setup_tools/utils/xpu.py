@@ -364,6 +364,8 @@ def _merge_xpu_packages(existing_packages):
     # top -- two sources for one package makes build_py copy whichever runs last.
     # Non-XPU builds go through default.py and keep the main-tree version.
 
+    # The graph fusion frontend and its kernels live in the shared Python tree.
+    add("triton.experimental.graph_fusion")
     for package in existing_packages:
         if (not package.startswith("triton.") or _is_backend_package(package) or _is_language_extra_package(package)
                 or package == "triton.profiler" or package.startswith("triton.profiler.")
@@ -410,6 +412,9 @@ def _patch_xpu_cmdclass(existing_cmdclass):
 
         def find_package_modules(self, package, package_dir):
             modules = super().find_package_modules(package, package_dir)
+            if package == "triton.experimental" and not any(m[1] == "fusion" for m in modules):
+                fusion = os.path.join(FLAGTREE_PYTHON_ROOT, "triton", "experimental", "fusion.py")
+                modules.append((package, "fusion", fusion))
             if package == f"{TLE_PACKAGE}.language" and not flagcx_enabled():
                 return [module for module in modules if module[1] != "flagcx_wrapper"]
             return modules
@@ -1014,6 +1019,7 @@ def get_package_data(backends):
     include_flagcx = flagcx_enabled()
     package_data = {
         "triton": ["FLAGTREE_BACKEND"], "triton.backends": ["_tables/*.json"],
+        "triton.experimental.graph_fusion": ["*.xpu", "*.c"],
         # The one shared copy of the LLVM 19 runtime.  The package is
         # reached through the symlink `python/triton/backends/_xtdk_llvm19`
         # (see `_write_shared_llvm19_package_marker`), and the staged
