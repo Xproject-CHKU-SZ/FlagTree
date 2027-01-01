@@ -55262,6 +55262,504 @@
           "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-lt217-01/external-p0-resource-m003-32-1798728101924343526/raw/lt-fixed.json"
         }
       ]
+    },
+    {
+      "id": "M10",
+      "date": "2027-01-01",
+      "notes": [
+        "本次复核 325、534 的 4.8 控制台与实际底座。两个模型都提示主干投影和 LoRA 投影未使用。CPU 双精度按各自底座和低秩矩阵复算，独立 1_Dense 中的 98,304 和 262,144 个权重与合并结果最大绝对差均小于 5.2e-9，偏置逐项相同。投影文件已含低秩增量。运行时调用、掩码与多向量评分仍待对照。"
+      ],
+      "refs": [
+        {
+          "label": "剩余问题分组及复核",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/剩余问题排查.md"
+        },
+        {
+          "label": "投影矩阵及原始张量摘要",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/projection-checks.json"
+        },
+        {
+          "label": "固定修订与底座核对",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/metadata-checks.json"
+        }
+      ]
+    },
+    {
+      "id": "M98",
+      "date": "2027-01-01",
+      "notes": [
+        "4.8 厂商默认路径的 035、040 分别两次重新初始化全部 749、625 个主干参数。逐个去掉训练权重的 model. 前缀后与日志键集相同。074 依赖 040，原始 215 个查询仅 14 个在前 20 命中。原标注理想重排上界为 0.025583，实际 0.02507，保留原预测改取 100 条上界也只有 0.116456。先恢复召回，再统一候选数和文件。旧加载修复试验分数仍超出新基准上界。"
+      ],
+      "refs": [
+        {
+          "label": "剩余问题分组及复核",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/剩余问题排查.md"
+        },
+        {
+          "label": "原版 4.8 控制台摘要与回执哈希",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/source-logs.json"
+        },
+        {
+          "label": "重新初始化的逐项键名",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/load-diagnostics.json"
+        },
+        {
+          "label": "074 实际使用的前序文件与哈希",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/stage74.json"
+        },
+        {
+          "label": "按原始标注计算重排上界",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/oracle74.json"
+        },
+        {
+          "label": "074 原始整模归档",
+          "path": "work/2026-12-27/batch4.8/p800-13/b48-models-1798362134996952931/receipts.tgz"
+        }
+      ]
+    },
+    {
+      "id": "M224",
+      "date": "2027-01-01",
+      "notes": [
+        "同一 20261217 A100 基准下，默认 targeted 的 749 项为 625 达标、49 失败、45 超差、28 不可比、2 缺权重。默认统计来自 39 项 v1 直接验收和 710 项未改入口的 4.8 原记录。再单独实测 full 多出的 36 项，36 项得分达标。替换这些成绩后合并为 661 达标、49 失败、9 超差。这次没有改镜像或默认入口，也没有在新镜像重跑全部 749 项。任务得分与逐张量精度分开，213 的 BF16 路径及 400、504 的 FP32 结果不算原 FP16 修复。"
+      ],
+      "refs": [
+        {
+          "label": "749 项按 20261217 A100 重新判定",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/README.md"
+        },
+        {
+          "label": "默认入口的 749 项与回执",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/默认入口749.csv"
+        },
+        {
+          "label": "36 项新增实卡对照",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/full实测.csv"
+        },
+        {
+          "label": "整模校验与证据摘要",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/final-verification.json"
+        },
+        {
+          "label": "36 项完整实卡回执重放",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/full-audit.json"
+        },
+        {
+          "label": "任务结果与执行路径合并表",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/full合并统计749.csv"
+        }
+      ]
+    },
+    {
+      "id": "M240",
+      "date": "2027-01-01",
+      "notes": [
+        "batch4.8-integrated-v1 的 full 新增路径中，实卡逐项回读 20 个 MaxSim 和 10 个稀疏词表点积任务。对照 20261217 A100 的得分与输出元数据逐项保留，旧分母单列。默认 targeted 不自动覆盖这 30 项。"
+      ],
+      "refs": [
+        {
+          "label": "36 项新增实卡对照",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/full实测.csv"
+        },
+        {
+          "label": "36 项完整实卡回执重放",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/full-audit.json"
+        },
+        {
+          "label": "任务结果与执行路径合并表",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/full合并统计749.csv"
+        }
+      ]
+    },
+    {
+      "id": "M273",
+      "date": "2027-01-01",
+      "status": "独立候选的 35 项默认入口与 36 项附加入口已完成分批实卡核验，保留原默认发布状态",
+      "notes": [
+        "候选 aeac134e05f0 分批验证，未见之前的编译器路径断言。同一 20261217 A100 基准下，默认 targeted 的 749 项为 625 达标、49 失败、45 超差、28 不可比、2 缺权重。默认统计来自 39 项 v1 直接验收和 710 项未改入口的 4.8 原记录。再单独实测 full 多出的 36 项，36 项得分达标。替换这些成绩后合并为 661 达标、49 失败、9 超差。这次没有改镜像或默认入口，也没有在新镜像重跑全部 749 项。任务得分与逐张量精度分开，213 的 BF16 路径及 400、504 的 FP32 结果不算原 FP16 修复。"
+      ],
+      "refs": [
+        {
+          "label": "749 项按 20261217 A100 重新判定",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/README.md"
+        },
+        {
+          "label": "默认入口的 749 项与回执",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/默认入口749.csv"
+        },
+        {
+          "label": "36 项新增实卡对照",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/full实测.csv"
+        },
+        {
+          "label": "整模校验与证据摘要",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/final-verification.json"
+        },
+        {
+          "label": "36 项完整实卡回执重放",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/full-audit.json"
+        },
+        {
+          "label": "任务结果与执行路径合并表",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/full合并统计749.csv"
+        }
+      ]
+    },
+    {
+      "id": "M231",
+      "date": "2027-01-01",
+      "notes": [
+        "Qwen 首块拼接复制在 P800 H1 物理 2 号卡完成 5 轮正反序。618a37d1b 对 0525d34bf，BF16 两段 36×2×65536×8 的首次调用配对差值中位 +382.32 毫秒，缓存后 85.61 → 123.74 毫秒。连续段展平后稳态配对差值 −0.05 毫秒。输出、保护区、离线执行包、设备前后检均通过。未更改掩码保护。",
+        "M231 的广播乘法诊断覆盖了两个相差 72 字节的指针特化。OffsetAnalysis 或 Legalize 与 LoadStoreOpToLLVM 组合可复现逐元素读和栈超限重试。强制调用 FlagGems 乘法的单组对照中，PR 直接从最终上限 256 开始，首次从 198.74 秒降至 22.57 秒，机器码和输出相同。昆仑芯插件默认禁用 mul，11 份作业日志未显示覆盖或实际执行该算子。未将此路径计入超时归因。"
+      ],
+      "refs": [
+        {
+          "label": "P800 五轮实测与 CI 分派核查",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/20270101-retest/REPORT.md"
+        },
+        {
+          "label": "正反序分轮统计与原始摘要",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/20270101-retest/measurements.json"
+        },
+        {
+          "label": "两项原始记录",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/leaseM271-942d6268-h1c2/device/kl3-2010-1798721745686879280/observed.json"
+        },
+        {
+          "label": "单项健康回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/leaseM271-942d6268-h1c2/device/kl3-2010-1798721745686879280/verified.json"
+        },
+        {
+          "label": "乘法强制重放与跳过重试对照",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/leaseM271-942d6268-h1c2/device/kl3-2010-1798791358131816317/observed.json"
+        },
+        {
+          "label": "九种组件组合和 ELF 栈",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/20270101-retest/mul-machine.json"
+        },
+        {
+          "label": "11 份作业中的分派线索",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/20270101-retest/ci-routing.json"
+        },
+        {
+          "label": "配置和版本",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/20270101-retest/config-proof.json"
+        }
+      ]
+    },
+    {
+      "id": "M274",
+      "date": "2027-01-01",
+      "notes": [
+        "Qwen 首块 LayerNorm 在 P800 H1 物理 2 号卡实测 BF16 65536×1×1152。618a37d1b 对 0525d34bf，5 轮正反序首次调用 4818.34 → 6081.85 毫秒，配对差值中位 +1292.34 毫秒，稳态 490.20 → 506.25 毫秒。20 个进程的合成输入结果、统计量、保护区、机器码及前后检通过。与 M231 两段复制同轮合计首次配对增量中位 1.684 秒，不足以解释 CI 首段多出的 81 秒。未完成同环境 TP=2 归因。"
+      ],
+      "refs": [
+        {
+          "label": "P800 五轮实测与 CI 分派核查",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/20270101-retest/REPORT.md"
+        },
+        {
+          "label": "正反序分轮统计与原始摘要",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/20270101-retest/measurements.json"
+        },
+        {
+          "label": "两项原始记录",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/leaseM271-942d6268-h1c2/device/kl3-2010-1798721745686879280/observed.json"
+        },
+        {
+          "label": "单项健康回执",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/leaseM271-942d6268-h1c2/device/kl3-2010-1798721745686879280/verified.json"
+        },
+        {
+          "label": "区分注册记录和实际编译事件的计时脚本",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/20270101-retest/phase_trace.py"
+        },
+        {
+          "label": "模拟 Worker 与真实 XPU 编译器自测",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/20270101-retest/route-test/new/ln_65536_1152/events.json"
+        }
+      ]
+    },
+    {
+      "id": "M231",
+      "date": "2027-01-01",
+      "notes": [
+        "P800 昆仑芯默认注册下的 Qwen 视觉旋转位置编码单卡复测。0525d34bf 的 BF16 合成输入触发 4 次 aten.mul.Tensor，注册前后均为 XPU 原生实现，FlagGems mul 为 0 次。sub、add、cat 均命中 FlagGems。先前强制乘法的重试开销暂不纳入 CI 归因。相同版本镜像内的 vLLM 类在 Meta 输入上选择 forward_oot。历史 runner 的完整分派仍待核实。"
+      ],
+      "refs": [
+        {
+          "label": "Qwen 两段启动延迟及 P800 乘法分派",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/REPORT.md"
+        },
+        {
+          "label": "TP0 计时范围与 9 个对照",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/segments.json"
+        },
+        {
+          "label": "P800 分派原始数据",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/leaseM271-942d6268-h1c2/device/kl3-2010-1798793309536915563/observed.json"
+        },
+        {
+          "label": "P800 分派、输出及前后检审计",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/probe-02/audit.json"
+        },
+        {
+          "label": "匹配镜像内的 vLLM 类选择",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/dry-class-1798795134378846975.json"
+        }
+      ]
+    },
+    {
+      "id": "M274",
+      "date": "2027-01-01",
+      "notes": [
+        "Qwen 首次长序列注意力到首次预热报告，0525d34bf 为 629 秒，9 个对照中位 418 秒。按 TP0 计时倒推，起点之前多约 132 秒，计时区间多约 79 秒。早先单次 LayerNorm 的配对差值不能外推到整个区间。补筛视觉线性变换、激活、加法及代表性大形状 mean，618a37d1b 对 0525d34bf 的 83 个特化机器码逐项相同。这里只筛选候选，未改原归约保护。"
+      ],
+      "refs": [
+        {
+          "label": "Qwen 两段启动延迟及 P800 乘法分派",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/REPORT.md"
+        },
+        {
+          "label": "TP0 计时范围与 9 个对照",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/segments.json"
+        },
+        {
+          "label": "83 个特化中间代码和执行包",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/comparison.json"
+        },
+        {
+          "label": "独立离线复算",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/audit_ir.py"
+        }
+      ]
+    },
+    {
+      "id": "M271",
+      "date": "2027-01-01",
+      "notes": [
+        "Qwen 两版 #2010 与 9 个对照在首次预热报告前均见 28 条 mean 警告。0525d34bf 在报告后第 758–818 秒才显示第 152 条后续 mean 警告，对照最迟 356 秒。警告只界定可见进度，不能当作调用耗时。补筛 18 个大形状位置、15 个特化，对照基线 618a37d1b 的执行包全部相同，ELF 差异仅在调试行表及重定位。暂不能确认 M271 是此次超时根因。"
+      ],
+      "refs": [
+        {
+          "label": "Qwen 两段启动延迟及 P800 乘法分派",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/REPORT.md"
+        },
+        {
+          "label": "TP0 计时范围与 9 个对照",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/segments.json"
+        },
+        {
+          "label": "预热报告前按 rank 对齐的警告窗口",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/windows.json"
+        },
+        {
+          "label": "报告后 152 条警告的区间对照",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/post-markers.json"
+        },
+        {
+          "label": "mean 二进制分节复核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/elf-sections.json"
+        }
+      ]
+    },
+    {
+      "id": "M271",
+      "date": "2027-01-01",
+      "notes": [
+        "2027-01-01，#2087 大形状复核。8192 × 5120 FP32 mean 行条件 64 × 512 与长度 1 × 512 不匹配，静态读取 1 → 512 处，5 轮冷编译中位 0.504 → 1.686 秒。仅换旧 Mask 实现为 0.524 秒，4 组设备码恢复合入前字节。只改变直接写回判断仍有 512 处读取。#2010 与主线 15 个 mean 特化设备码相同。"
+      ],
+      "refs": [
+        {
+          "label": "大形状 mean 与连续写回机制分离",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/check-2087/REPORT.md"
+        },
+        {
+          "label": "掩码追踪和各层产物摘要",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/check-2087/census.json"
+        }
+      ]
+    },
+    {
+      "id": "M277",
+      "date": "2027-01-01",
+      "notes": [
+        "整图估价覆盖增补。逐点同步后累加会重复计入可被后续提交遮蔽的等待，也遗漏了可复用存储和队列背压。外置 F06 在合法覆盖上模拟主机提交、设备单流、算存重叠、关键路径和别名生命周期，并用已有交错探针校正单样本形状。实测保留两条完整方案和独立复核，未改 batch4.8 镜像与 749 调度。",
+        "P800 batch4.8 942d6268 的 FP32 同卡各五轮对照，旧版为 M277 逐点标定，实验开关为 F06_FLOW_COST。MiniLM 冷启动 194.83 → 195.25 秒，运行 2.48775 → 2.49150 秒，加速比 1.21247 → 1.20939 倍。 BGE-M3 冷启动 418.30 → 415.85 秒，运行 10.20922 → 10.19291 秒，加速比 1.56662 → 1.56717 倍。 CLIP-L/14 冷启动 270.95 → 321.41 秒，运行 7.06881 → 7.21851 秒，加速比 1.14461 → 1.12431 倍。",
+        "15 对主备耗时差预测的平均绝对误差 51.73 → 54.64 毫秒，实选减同期厂商的误差 444.22 → 405.59 毫秒。预测改善和整模提速未在各模型同时成立。生命周期和重叠是估计值，完整竞速套数会改变冷启动。任务和独立 FP32 公开输出均已通过。"
+      ],
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/flow/ftflow_schedule.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/flow/ftflow_plan.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/flow/ftcal_runtime.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/flow/ftcal_build.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/flow/verify_flow.py"
+      ],
+      "refs": [
+        {
+          "label": "外置整图估价实测与结论",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-irflow-01/analysis/device/FINDINGS.md"
+        },
+        {
+          "label": "逐轮整模及精度对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-irflow-01/analysis/device/REPORT.md"
+        },
+        {
+          "label": "候选开销与关键路径",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-irflow-01/analysis/device/graph-options.csv"
+        },
+        {
+          "label": "同卡原始回执索引",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-irflow-01/analysis/device/runs.csv"
+        },
+        {
+          "label": "整图代价模型与复算方法",
+          "path": "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/flow/README.md"
+        },
+        {
+          "label": "整图复测终态",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-irflow-01/complete.json"
+        }
+      ]
+    },
+    {
+      "id": "M271",
+      "date": "2027-01-01",
+      "notes": [
+        "Qwen TP=2 日志按相同分母对齐。九个完成启动的对照中 #1998 恰好 418 秒，#2010 的 629 秒多出 211 秒，倒推 TP0 计时前多 132.28 秒，计时内多 78.72 秒。报告前最后一组 mean 警告时相对该对照已晚约 158–279 秒，不能按警告数折算 JIT。"
+      ],
+      "refs": [
+        {
+          "label": "Qwen 211 秒分解及两路测量方法",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/REPORT.md"
+        },
+        {
+          "label": "逐作业警告区间和计时差",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/bounds.json"
+        }
+      ]
+    },
+    {
+      "id": "M278",
+      "date": "2027-01-01",
+      "notes": [
+        "M278 计时探针对两版真实编译器的主机验证通过。按 xpubin 区分已复现的写回和读取路径，从编译内分离前两次未采用的 ELF 尝试。双卡整模贡献以两路实测记录为准，主机测试不计作整模实测。"
+      ],
+      "refs": [
+        {
+          "label": "写回及读取分类探针的主机验证",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/listener-check.json"
+        },
+        {
+          "label": "同卡两版冷启动与分段定义",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/REPORT.md"
+        }
+      ]
+    },
+    {
+      "id": "M271",
+      "date": "2027-01-01",
+      "notes": [
+        "Qwen #2010 的计时前额外 132.28 秒，按日志顺序在 TP1 首条可见 mean 前至少出现约 38 秒，在 TP0 首条或 TP1 第 5 条前至少出现约 94.94 秒。旧版 #2010 后一界限为 105.94 秒。以计时起点截断各自窗口，避免混入计时内的调用。警告的可见时间不能直接标记 JIT 起点。"
+      ],
+      "refs": [
+        {
+          "label": "计时起点前的进度窗口",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/censored.json"
+        },
+        {
+          "label": "两路预热计时前的延迟",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/vllm-preclock.md"
+        }
+      ]
+    },
+    {
+      "id": "M278",
+      "date": "2027-01-01",
+      "notes": [
+        "Qwen 视觉路径按 27 层顺序在主机重放，基线 618a37d1b 和 #2010 0525d34bf 的 76 对新编译设备码一致。每路 54 次残差加法复用缓存，后 26 层未新增编译。首层和合并层 GELU 各重试两次，每路未采用的尝试合计均约 10 秒。没有观察到 PR 独有的逐层重试。单次主机重放不代表双卡整模耗时。"
+      ],
+      "refs": [
+        {
+          "label": "视觉序列缓存与二进制核验",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/cache-verified.json"
+        },
+        {
+          "label": "每路视觉编译的分段计时",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/sequence-timing.json"
+        },
+        {
+          "label": "视觉重放与计时前的延迟",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/vllm-preclock.md"
+        }
+      ]
+    },
+    {
+      "id": "M231",
+      "date": "2027-01-01",
+      "notes": [
+        "P800 双卡实测了 #2010 0525d34bf 的 Qwen3.6-27B 视觉广播加法和文本 SiLU。相同分块下，1152 宽加法的静态读取从 2 处增至 256 处，二维 SiLU 从 1 处增至 256 处。分别替换 OffsetAnalysis 或 Legalize 的编译对象均触发读展开，结合 LoadStoreOpToLLVM 可复现 PR 设备码。与 M278 的连续写回展开共同引发额外栈超限。每路的旋转编码有 4 次 aten.mul.Tensor，FlagGems mul 为 0 次。原正确性保护未改。"
+      ],
+      "refs": [
+        {
+          "label": "双卡视觉及文本诊断",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/P800.md"
+        },
+        {
+          "label": "偏置加法的设备码和编译重试",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/broadcast-check.json"
+        },
+        {
+          "label": "SiLU 读取的对象文件隔离",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/silu-components.json"
+        }
+      ]
+    },
+    {
+      "id": "M271",
+      "date": "2027-01-01",
+      "notes": [
+        "P800 TP=2 冷启动中，两个 rank 各自的 vLLM 计时开始前没有 mean 编译。#2010 的 TP1 比 TP0 提前 84.57 秒进入计时，TP0 的末次合并偏置编译需 84.08 秒。计时内 TP0 的 mean 编译及缓存命中合计 2.28 秒，主线告警前记录 2.36 秒。前四批图预热 mean 只相差 0.26 秒。主线退出时驱动告警，本次差值只供诊断。"
+      ],
+      "refs": [
+        {
+          "label": "双卡 mean 计时与进程对齐",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/P800.md"
+        },
+        {
+          "label": "PR 双卡启动与算子时间",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/verified-job-1798806168511541616.json"
+        },
+        {
+          "label": "告警前阶段观测",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/pre-fault-observations.json"
+        }
+      ]
+    },
+    {
+      "id": "M278",
+      "date": "2027-01-01",
+      "notes": [
+        "实际双卡服务补齐了主机重放遗漏的 5 个视觉偏置形状和二维 SiLU。#2010 计时前 374.51 秒，3 个加法占 289.09 秒，未采用的尝试占 236.38 秒。主线告警前同段分别为 238.99、167.74、116.14 秒。计时内二维 SiLU 多 74.85 秒，图预热前四批再多 345.47 秒。两版均在 180 次探活后未就绪。主线退出时 H1 的 7 号卡出现 all_reduce 超时，未通过后检，配对数据仅用于定位。主机逐形状缩小初始分块可复现相同设备码，尚未部署或验证整模收益。"
+      ],
+      "refs": [
+        {
+          "label": "冷启动重试与硬件异常",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/P800.md"
+        },
+        {
+          "label": "SiLU 每次 ELF 的栈核验",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/silu-check.json"
+        },
+        {
+          "label": "双卡图预热按批次核对",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/graph-observations.json"
+        },
+        {
+          "label": "主线异常现场与日志校验",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/main-incident.json"
+        }
+      ]
     }
   ],
   "items": [
@@ -517149,6 +517647,166 @@
         {
           "label": "相同地址重复 256 次的 LLVM IR",
           "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/pre-mean/vision/ir-screen/guard-check/new/guard/ir/00/0.llir"
+        }
+      ]
+    },
+    {
+      "id": "M276",
+      "group": "全清单测试与环境兼容",
+      "date": "2027-01-01",
+      "title": "E5 优化版的打包量化权重被普通 BertModel 忽略，199 个参数重新初始化",
+      "component": "elastic/multilingual-e5-small-optimized，EmbeddingModel 与 Transformers 4.44.2",
+      "status": "已定位加载错误，待按原量化格式恢复并做同配置整模复测",
+      "baseline": "603 号 P800 eager 的 4.8 原记录，integrated-v1 两个修复范围都沿用原入口。任务分 0.08701，对照 20261217 A100 的 0.02836，超差。固定修订为 2c9ce0f24be63092c974d5ef4a0fcf592e2e8618。",
+      "solution": "保留原修订和量化格式。加载时分别核对外层 model. 前缀、打包参数、缩放、零点和偏置，阻断必需参数重新初始化。需复核原始嵌入与池化，以及 A100 侧的实际加载结果。尚未修改模型或评测入口。",
+      "evidence": "同次原始控制台中普通 BertModel 未使用 339 个键，199 个参数重新初始化。静态检查原权重文件含 QInt8 存储和 70 组打包层。59 个目标键可按前缀匹配，另 140 个对应 70 组权重和偏置。逐键核对没有剩余项。尚未证明整段分差均由加载问题造成。",
+      "notes": [
+        "与 M96 的 NVFP4 加载报错分开记录。603 号在状态不完整时仍然生成了任务得分。"
+      ],
+      "related": [
+        "M96"
+      ],
+      "fix_paths": [],
+      "refs": [
+        {
+          "label": "剩余问题分组及复核",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/剩余问题排查.md"
+        },
+        {
+          "label": "原版 4.8 控制台摘要与回执哈希",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/source-logs.json"
+        },
+        {
+          "label": "重新初始化的逐项键名",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/load-diagnostics.json"
+        },
+        {
+          "label": "原始权重文件的静态检查",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/metadata-checks.json"
+        },
+        {
+          "label": "量化键与浮点参数映射复核脚本",
+          "path": "work/2026-12-27/batch4.8/integrated/rescore1217/load_diagnostics.py"
+        },
+        {
+          "label": "603 原始整模归档",
+          "path": "work/2026-12-27/batch4.8/p800-13/b48-models-1798409548063031356/receipts.tgz"
+        }
+      ]
+    },
+    {
+      "id": "M277",
+      "title": "行融合按固定提交时间估价，实测封装与拆分的耗时差方向相反",
+      "date": "2027-01-01",
+      "group": "本地 F06 与集成",
+      "component": "外置 F06 的 Inductor IR 区域估价、FlagTree 重放与完整方案复核",
+      "status": "P800 同卡五对验证了局部估价修正，整模收益未稳定，实验开关保持独立",
+      "baseline": "旧版以固定的发射与吞吐参数、读写消除量及后端实测结构费用评估行归约。它没有按该设备与调度测量封装提交、重放和真实拆分路径的相对开销。逐调用探针移除后，这个局部估价误差仍可复现。",
+      "solution": "保留所有原有合法性与精度门槛。每轮测拷贝、加法、归约和矩阵乘，独立同卡采样直发、封装与拆分。按算子结构、宽度、调度和有效行数做有限的局部残差修正，反馈给图覆盖、单样本估价及加测次序。完整主备图均参与竞速，选定后另作正反序整模验证。",
+      "evidence": "20261119 原始输入，batch4.8 942d6268，外置 F06，FP32，30 次正式验收和 3 次独立标定。局部差值的平均绝对误差 100.48 → 2.27 微秒，正确方向 0/45 → 45/45。竞速前对完整主备方案差的平均绝对误差 62.77 → 59.47 毫秒，实选相对厂商差的误差 444.74 → 437.58 毫秒。",
+      "notes": [
+        "MiniLM 运行 2.4901 → 2.4882 秒，冷启动 187.37 → 194.26 秒，加速比 1.21157 → 1.21081 倍。 BGE-M3 运行 10.2037 → 10.2272 秒，冷启动 417.64 → 417.06 秒，加速比 1.56712 → 1.56483 倍。 CLIP-L/14 运行 7.0695 → 6.7657 秒，冷启动 267.32 → 266.91 秒，加速比 1.14353 → 1.15349 倍。",
+        "精度按 A100 OFF 及同输入 P800 eager FP32 分别核对。冷启动为已备有独立结构样本的空缓存首轮，首次采样任务另列。独立公开 forward 走 eager。局部同步核差值相加不能表示异步整图收益，标定过的结构未覆盖所有形状和设备。"
+      ],
+      "related": [
+        "M217",
+        "M256",
+        "M261"
+      ],
+      "fix_paths": [
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/calibrate/ftcal_build.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/calibrate/ftcal_model.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/calibrate/ftcal_measure.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/calibrate/ftcal_runtime.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/calibrate/review/audit.py",
+        "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/calibrate/review/selection.py"
+      ],
+      "refs": [
+        {
+          "label": "外置自动标定五轮实测",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/analysis/device/REPORT.md"
+        },
+        {
+          "label": "代价模型与接入边界",
+          "path": "work/2026-12-27/batch4.8/promote/f06-ir/p0/joint/resources/balanced/repaired/m217/calibrate/review/README.md"
+        },
+        {
+          "label": "清单签名",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/seal.json"
+        },
+        {
+          "label": "实测封存",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/complete.json"
+        },
+        {
+          "label": "独立复核",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/analysis/device/summary.json"
+        },
+        {
+          "label": "两臂正式轮次与原始路径",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/analysis/device/runs.csv"
+        },
+        {
+          "label": "区域对照",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/analysis/device/kernel.csv"
+        },
+        {
+          "label": "图方案与代价",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/analysis/device/graphs.csv"
+        },
+        {
+          "label": "整套估价复核",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/analysis/device/prediction.csv"
+        },
+        {
+          "label": "布局与实际命中",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/analysis/device/active-bindings.csv"
+        },
+        {
+          "label": "同路与改道拆账",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/analysis/device/deltas.csv"
+        },
+        {
+          "label": "CPU 接口复核",
+          "path": "review-local/f06-all-models-20261119/results/pr32-f06-749-20261228-batch48/external-autocal-01/analysis/cpu/portable.json"
+        }
+      ]
+    },
+    {
+      "id": "M278",
+      "title": "XPU 连续点运算保留逐元素写掩码，栈超限引发重复冷编译",
+      "group": "全清单测试与环境兼容",
+      "date": "2027-01-01",
+      "component": "XPU Mask.cpp 写回谓词和 ELF 栈检查",
+      "status": "已定位主线写回退化。较小起始分块已离线验证，待整模核实实际收益",
+      "baseline": "主线 #2087 的 Mask.cpp 第 1272 行让直接比较控制的 LM2GM 保留 i1 掩码。65,536 × 1,152 连续 BF16 加法首次生成 1,024 处 LLVM 写回。栈为 16,440、8,256、4,160 B，前两次超过默认 8,000 B 上限。",
+      "solution": "保留原有读取与写回保护，已对本次大块加减法、GELU 从 512 开始、LayerNorm 从 256 开始做主机编译验证。通用路径仍需分辨列掩码和非连续写回。隔离试验中的旧代码只作离线归因，未提交修复。",
+      "evidence": "4cb78fda4 和 618a37d1b 分别对应合入前后 XPU 目录。对 618a37d1b 和 #2010 的 0525d34bf 各 28 条记录，调整起始上限后各由 43 次 ELF 生成降至 28 次，56 对 xpubin 逐字节一致。#2010 代表性加法五轮冷编译中位 5.662 秒降至 0.890 秒。",
+      "notes": [
+        "2027-01-01，固定其他对象，只改变 Mask.cpp 的直接写回判断，两版大块加减法与 GELU 都不再触发两次重试。原生栈检查复核 142 个 ELF。该开销由两版共有，不能单独解释 #2010 相对同期作业额外的 211 秒。"
+      ],
+      "related": [
+        "M271",
+        "M231",
+        "M274"
+      ],
+      "fix_paths": [],
+      "refs": [
+        {
+          "label": "Qwen 与 #2087 写回及读取分离对照",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/check-2087/REPORT.md"
+        },
+        {
+          "label": "逐个特化和各次栈开销",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/check-2087/census.json"
+        },
+        {
+          "label": "56 对产物与原生栈复核",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/check-2087/verified.json"
+        },
+        {
+          "label": "独立冷缓存五轮计时",
+          "path": "work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/check-2087/times.json"
         }
       ]
     }
