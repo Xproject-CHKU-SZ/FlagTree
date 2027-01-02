@@ -1,15 +1,15 @@
 {
-  "updated": "2027-01-01",
-  "scope": "保留原始 101 项编号，补充 11 项 FlagGems 诊断、8 项整模型接入与 289 项全清单测试记录和 11 项 P800 SDK 接口记录，共 420 条查询记录。部分问题尚未修复，不同条目也可能涉及相同的根因。",
-  "count": 420,
+  "updated": "2027-01-02",
+  "scope": "保留原始 101 项编号，补充 11 项 FlagGems 诊断、8 项整模型接入与 294 项全清单测试记录和 11 项 P800 SDK 接口记录，共 425 条查询记录。部分问题尚未修复，不同条目也可能涉及相同的根因。",
+  "count": 425,
   "group_counts": {
     "本地 F06 与集成": 115,
-    "FlagTree 源码": 45,
+    "FlagTree 源码": 48,
     "历史线索与未解决项": 24,
     "XPU 工具包与预编译链路": 18,
     "本次 FlagGems 诊断": 11,
     "后续整模型集成": 10,
-    "全清单测试与环境兼容": 166,
+    "全清单测试与环境兼容": 168,
     "整模型测试环境与协调": 31
   },
   "historical_baseline_counts": {
@@ -510513,14 +510513,14 @@
     },
     {
       "id": "M231",
-      "date": "2027-01-01",
+      "date": "2027-01-02",
       "title": "XPU 前缀掩码转为长度后丢失连续读取信息，块读展开为逐元素读取",
       "component": "FlagTree XPU 掩码分析和全局内存读取",
       "group": "FlagTree 源码",
       "historical_status": "",
       "baseline": "统一分支 67f09772359a，build8 库 b45dc126e49b。追加 M212 后的提交 278cfae093a8，build9 编译树 4de8f86bf1db，库 50d9ec2b1546。对比 build7 612ec1b2f8c2 和 MiniLM 历史库 41b3428667a0。",
       "solution": "在掩码折叠时识别同一索引对应的有效前缀与周期取余。连续和同址读取沿用地址证明，跨周期按每核宽度与周期的最大公约数分段，从实际地址开始并按剩余长度截断。保留未知步幅、填充与逐元素谓词处理。",
-      "status": "带行偏移的连续段读取已合入统一分支，build13 在 P800 通过 124/124，整模写回回退另见 M217",
+      "status": "已在 #2010 提交前缀掩码布局修复，保留 build13 的 124/124 结果，整模写回见 M217（c2c73dff4a）",
       "evidence": "池化、归一化、两组嵌入相加的静态指令字依次从 4244、695、6398、6401 恢复至 301、507、301、303。4 份实卡 JIT 镜像与历史版本逐字节相同，LLVM 正文相同。原核 12/12，FP32、FP16、BF16 前缀读取 588/588。build9 实卡共 830/830，常规 JIT 单测 78/78 另计。未复测整模速度和得分。",
       "notes": [
         "旧版 312 个稳态批次未记录该核名。缓存中存在镜像不能证明正式计时中选中了它。未将镜像大小换算为加速比，未更改 #2010 正确性结论。",
@@ -510552,7 +510552,11 @@
         "Qwen 首块拼接复制在 P800 H1 物理 2 号卡完成 5 轮正反序。618a37d1b 对 0525d34bf，BF16 两段 36×2×65536×8 的首次调用配对差值中位 +382.32 毫秒，缓存后 85.61 → 123.74 毫秒。连续段展平后稳态配对差值 −0.05 毫秒。输出、保护区、离线执行包、设备前后检均通过。未更改掩码保护。",
         "M231 的广播乘法诊断覆盖了两个相差 72 字节的指针特化。OffsetAnalysis 或 Legalize 与 LoadStoreOpToLLVM 组合可复现逐元素读和栈超限重试。强制调用 FlagGems 乘法的单组对照中，PR 直接从最终上限 256 开始，首次从 198.74 秒降至 22.57 秒，机器码和输出相同。昆仑芯插件默认禁用 mul，11 份作业日志未显示覆盖或实际执行该算子。未将此路径计入超时归因。",
         "P800 昆仑芯默认注册下的 Qwen 视觉旋转位置编码单卡复测。0525d34bf 的 BF16 合成输入触发 4 次 aten.mul.Tensor，注册前后均为 XPU 原生实现，FlagGems mul 为 0 次。sub、add、cat 均命中 FlagGems。先前强制乘法的重试开销暂不纳入 CI 归因。相同版本镜像内的 vLLM 类在 Meta 输入上选择 forward_oot。历史 runner 的完整分派仍待核实。",
-        "P800 双卡实测了 #2010 0525d34bf 的 Qwen3.6-27B 视觉广播加法和文本 SiLU。相同分块下，1152 宽加法的静态读取从 2 处增至 256 处，二维 SiLU 从 1 处增至 256 处。分别替换 OffsetAnalysis 或 Legalize 的编译对象均触发读展开，结合 LoadStoreOpToLLVM 可复现 PR 设备码。与 M278 的连续写回展开共同引发额外栈超限。每路的旋转编码有 4 次 aten.mul.Tensor，FlagGems mul 为 0 次。原正确性保护未改。"
+        "P800 双卡实测了 #2010 0525d34bf 的 Qwen3.6-27B 视觉广播加法和文本 SiLU。相同分块下，1152 宽加法的静态读取从 2 处增至 256 处，二维 SiLU 从 1 处增至 256 处。分别替换 OffsetAnalysis 或 Legalize 的编译对象均触发读展开，结合 LoadStoreOpToLLVM 可复现 PR 设备码。与 M278 的连续写回展开共同引发额外栈超限。每路的旋转编码有 4 次 aten.mul.Tensor，FlagGems mul 为 0 次。原正确性保护未改。",
+        "2027-01-02，FlagTree PR #2010 本地源码 0525d34bf，原库 a2a14fe314b3，修复库 c535209f31bc。P800 batch4.8，编译器独立加载，未修改镜像。谓词变为整数长度后，部分 GM2LM 仍保留 Unknown 和无固定步幅。重新核验读者、布局与同源线性索引，连续读取恢复单位步幅。跨行按有效长度和逻辑列号分段，广播以行距 0 处理，空段不发射。无法证明时保留谓词及原保护。",
+        "SiLU 与偏置静态读位置从 256、256 变为 2、3。固定原版最终上限也有同样变化，仅离线。设备实发版本保留更大的合法分块，读写修复收益合并计量。H1 物理 2，BF16，同卡同输入正反交替 5 轮，各自中位数。SiLU 空缓存首调 113.49 → 2.31 秒、稳态单次同步调用 1.8694 → 0.0592 毫秒，广播偏置加法 空缓存首调 165.36 → 34.06 秒、稳态单次同步调用 434.1350 → 1.2835 毫秒。两核各轮实发机器码匹配，各版本全部输出逐位等于同输入 P800 eager FP32 舍入 BF16，前后自检通过，未检出干扰或新增驱动告警。只测两个独立算子，采用原调用配置和确定性数据。未验证完整模型、TP 通信或 GitHub CI 用时，未更换工作镜像。",
+        "早期两组嵌入相加源码在 0525d34bf 上仅离线重编，两者均从 130 读 128 写降至 4 读 1 写，各 3 次 ELF 降为 1 次。原版倒序谓词读错另见 M279。",
+        "审核通过后四项修复随同一提交推送到 flagos-ai/FlagTree #2010。基线 0525d34bf4，提交 c2c73dff4adb6e77872d3108a02bbb8e1cb3dc6d，6 个文件与审核补丁一致。GitHub 格式检查通过。P800 上验证的是合并候选的服务就绪，未进行整模精度与吞吐评测。"
       ],
       "refs": [
         {
@@ -510924,6 +510928,58 @@
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/silu-components.json"
         },
         {
+          "label": "同卡五轮、原始输出与精度",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/REPORT.md"
+        },
+        {
+          "label": "修复前后机器码与同分块对照",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/machine.csv"
+        },
+        {
+          "label": "每轮时延、重试与实际栈",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/p800/rounds.csv"
+        },
+        {
+          "label": "逐项租约和自检原始回执哈希",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/p800/results.json"
+        },
+        {
+          "label": "五轮实卡封存清单",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/same-card-20270102/v2/sealed-c535209f-retry/series-1798824734208201010/completed.json"
+        },
+        {
+          "label": "离线地址与形状回归",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/OFFLINE.md"
+        },
+        {
+          "label": "编译器补丁和回归测试",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/M278-M231.patch"
+        },
+        {
+          "label": "修复库构建回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/candidate2/receipt.json"
+        },
+        {
+          "label": "历史编译和固定上限回放",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/offline.json"
+        },
+        {
+          "label": "地址、尾块、跨行与空包覆盖",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/proof2.json"
+        },
+        {
+          "label": "PR #2010 提交与验证",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/PR-2010.md"
+        },
+        {
+          "label": "推送和远端分支核对",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/published.json"
+        },
+        {
+          "label": "本地测试原始审核报告",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/REPORT.md"
+        },
+        {
           "label": "本地源码 work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
           "path": "/home/f/Documents/FlagTree/work/2026-12-19/pr32-f06-749/unified/FlagTree/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp"
         },
@@ -510942,6 +510998,14 @@
         {
           "label": "本地源码 third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
           "path": "/home/f/Documents/FlagTree/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp"
         }
       ],
       "fix_paths": [
@@ -510950,7 +511014,9 @@
         "work/2026-12-18/pr32-f06-749/compiler19/build11-r1/m231-rows.patch",
         "third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
         "third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp",
-        "third_party/xpu/python/test/unit/language/test_prefix_read_dma.py"
+        "third_party/xpu/python/test/unit/language/test_prefix_read_dma.py",
+        "work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp:recoverPrefixRead / provePacket",
+        "work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Conversion/TritonXPUToLLVM/LoadStoreOpToLLVM.cpp:XPUGM2LMOpConversion"
       ],
       "related": [
         "M128",
@@ -510960,7 +511026,10 @@
         "M159",
         "M129",
         "M204",
-        "M58"
+        "M58",
+        "M278",
+        "M279",
+        "M280"
       ]
     },
     {
@@ -516321,24 +516390,33 @@
       "id": "M278",
       "title": "XPU 连续点运算保留逐元素写掩码，栈超限引发重复冷编译",
       "group": "全清单测试与环境兼容",
-      "date": "2027-01-01",
+      "date": "2027-01-02",
       "component": "XPU Mask.cpp 写回谓词和 ELF 栈检查",
-      "status": "已定位主线写回退化。较小起始分块已离线验证，待整模核实实际收益",
+      "status": "已在 #2010 提交连续读写和地址栈预估修复，P800 五轮验证通过（c2c73dff4a）",
       "baseline": "主线 #2087 的 Mask.cpp 第 1272 行让直接比较控制的 LM2GM 保留 i1 掩码。65,536 × 1,152 连续 BF16 加法首次生成 1,024 处 LLVM 写回。栈为 16,440、8,256、4,160 B，前两次超过默认 8,000 B 上限。",
-      "solution": "保留原有读取与写回保护，已对本次大块加减法、GELU 从 512 开始、LayerNorm 从 256 开始做主机编译验证。通用路径仍需分辨列掩码和非连续写回。隔离试验中的旧代码只作离线归因，未提交修复。",
-      "evidence": "4cb78fda4 和 618a37d1b 分别对应合入前后 XPU 目录。对 618a37d1b 和 #2010 的 0525d34bf 各 28 条记录，调整起始上限后各由 43 次 ELF 生成降至 28 次，56 对 xpubin 逐字节一致。#2010 代表性加法五轮冷编译中位 5.662 秒降至 0.890 秒。",
+      "solution": "保留原有读取与写回保护，已对本次大块加减法、GELU 从 512 开始、LayerNorm 从 256 开始做主机编译验证。通用路径仍需分辨列掩码和非连续写回。隔离试验中的旧代码只作离线归因，未提交修复。 2027-01-02 补充通用修复。证明有效前缀和写地址连续后裁剪写长度，不改周边保护。TTXIR 后按搬运的独立地址峰值估计额外栈压力，超限提前缩块，保留 ELF 实际栈硬检查。",
+      "evidence": "4cb78fda4 和 618a37d1b 分别对应合入前后 XPU 目录。对 618a37d1b 和 #2010 的 0525d34bf 各 28 条记录，调整起始上限后各由 43 次 ELF 生成降至 28 次，56 对 xpubin 逐字节一致。#2010 代表性加法五轮冷编译中位 5.662 秒降至 0.890 秒。 本次沿用原始起始上限。H1 物理 2，BF16，同卡同输入正反交替 5 轮，各自中位数。SiLU 空缓存首调 113.49 → 2.31 秒、稳态单次同步调用 1.8694 → 0.0592 毫秒，广播偏置加法 空缓存首调 165.36 → 34.06 秒、稳态单次同步调用 434.1350 → 1.2835 毫秒。两核各轮实发机器码匹配，各版本全部输出逐位等于同输入 P800 eager FP32 舍入 BF16，前后自检通过，未检出干扰或新增驱动告警。",
       "notes": [
         "2027-01-01，固定其他对象，只改变 Mask.cpp 的直接写回判断，两版大块加减法与 GELU 都不再触发两次重试。原生栈检查复核 142 个 ELF。该开销由两版共有，不能单独解释 #2010 相对同期作业额外的 211 秒。",
         "M278 计时探针对两版真实编译器的主机验证通过。按 xpubin 区分已复现的写回和读取路径，从编译内分离前两次未采用的 ELF 尝试。双卡整模贡献以两路实测记录为准，主机测试不计作整模实测。",
         "Qwen 视觉路径按 27 层顺序在主机重放，基线 618a37d1b 和 #2010 0525d34bf 的 76 对新编译设备码一致。每路 54 次残差加法复用缓存，后 26 层未新增编译。首层和合并层 GELU 各重试两次，每路未采用的尝试合计均约 10 秒。没有观察到 PR 独有的逐层重试。单次主机重放不代表双卡整模耗时。",
-        "实际双卡服务补齐了主机重放遗漏的 5 个视觉偏置形状和二维 SiLU。#2010 计时前 374.51 秒，3 个加法占 289.09 秒，未采用的尝试占 236.38 秒。主线告警前同段分别为 238.99、167.74、116.14 秒。计时内二维 SiLU 多 74.85 秒，图预热前四批再多 345.47 秒。两版均在 180 次探活后未就绪。主线退出时 H1 的 7 号卡出现 all_reduce 超时，未通过后检，配对数据仅用于定位。主机逐形状缩小初始分块可复现相同设备码，尚未部署或验证整模收益。"
+        "实际双卡服务补齐了主机重放遗漏的 5 个视觉偏置形状和二维 SiLU。#2010 计时前 374.51 秒，3 个加法占 289.09 秒，未采用的尝试占 236.38 秒。主线告警前同段分别为 238.99、167.74、116.14 秒。计时内二维 SiLU 多 74.85 秒，图预热前四批再多 345.47 秒。两版均在 180 次探活后未就绪。主线退出时 H1 的 7 号卡出现 all_reduce 超时，未通过后检，配对数据仅用于定位。主机逐形状缩小初始分块可复现相同设备码，尚未部署或验证整模收益。",
+        "2027-01-02，FlagTree PR #2010 本地源码 0525d34bf，原库 a2a14fe314b3，修复库 c535209f31bc。P800 batch4.8，编译器独立加载，未修改镜像。SiLU 与偏置静态写位置分别为 256 → 1、128 → 1。ELF 各 4 次 → 1 次，重试 3 次 → 0 次，最终栈 7816 → 4200 B、4184 → 4216 B，均小于 8000 B。只测两个独立算子，采用原调用配置和确定性数据。未验证完整模型、TP 通信或 GitHub CI 用时，未更换工作镜像。",
+        "本次设备两核的附加地址预估均为 16 B，未触发预筛。另有仅离线带孔掩码估得 8192 B，避开一次实际栈 22616 B 的 ELF。下一档实际 11344 B 仍由原硬检查拦截，最终栈 5704 B，机器码不变。29 组离线编译的 ELF 总数由 53 降至 29。",
+        "审核通过后四项修复随同一提交推送到 flagos-ai/FlagTree #2010。基线 0525d34bf4，提交 c2c73dff4adb6e77872d3108a02bbb8e1cb3dc6d，6 个文件与审核补丁一致。GitHub 格式检查通过。P800 上验证的是合并候选的服务就绪，未进行整模精度与吞吐评测。"
       ],
       "related": [
         "M271",
         "M231",
-        "M274"
+        "M274",
+        "M279",
+        "M280"
       ],
-      "fix_paths": [],
+      "fix_paths": [
+        "work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp:foldPrefixWrite / estimateTransferStack",
+        "work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/python/triton/compiler/compiler.py:_xpu_stack_limit / compile",
+        "work/2027-01-02/kl3-m278-m231/tests/test_prefix_dma.py"
+      ],
       "refs": [
         {
           "label": "Qwen 与 #2087 写回及读取分离对照",
@@ -516391,7 +516469,812 @@
         {
           "label": "主线异常现场与日志校验",
           "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/main-incident.json"
+        },
+        {
+          "label": "同卡五轮、原始输出与精度",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/REPORT.md"
+        },
+        {
+          "label": "修复前后机器码与同分块对照",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/machine.csv"
+        },
+        {
+          "label": "每轮时延、重试与实际栈",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/p800/rounds.csv"
+        },
+        {
+          "label": "逐项租约和自检原始回执哈希",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/p800/results.json"
+        },
+        {
+          "label": "五轮实卡封存清单",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/same-card-20270102/v2/sealed-c535209f-retry/series-1798824734208201010/completed.json"
+        },
+        {
+          "label": "离线地址与形状回归",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/OFFLINE.md"
+        },
+        {
+          "label": "编译器补丁和回归测试",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/M278-M231.patch"
+        },
+        {
+          "label": "修复库构建回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/candidate2/receipt.json"
+        },
+        {
+          "label": "带孔掩码栈预估与原生检查",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/validation/scalar/candidate2/holes/result.json"
+        },
+        {
+          "label": "29 组离线对照",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/replayed2.csv"
+        },
+        {
+          "label": "PR #2010 提交与验证",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/PR-2010.md"
+        },
+        {
+          "label": "推送和远端分支核对",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/published.json"
+        },
+        {
+          "label": "本地测试原始审核报告",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/REPORT.md"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/python/triton/compiler/compiler.py",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/python/triton/compiler/compiler.py"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/tests/test_prefix_dma.py",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/tests/test_prefix_dma.py"
         }
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M279",
+      "title": "XPU 将倒序比较当作连续前缀，部分有效位置得到掩码填充值",
+      "group": "FlagTree 源码",
+      "date": "2027-01-02",
+      "component": "FlagTree XPU Mask.cpp，长度折叠与首位置守卫",
+      "status": "#2010 已推送原子修复。XPU 单测通过，FlagGems 新增回归清零，MoE 原越界用例通过（fd5a2ee3ce）",
+      "baseline": "2027-01-02，FlagTree PR #2010 本地源码 0525d34bf，原库 a2a14fe314b3，修复库 c535209f31bc。P800 batch4.8，编译器独立加载，未修改镜像。H1 物理 2，BF16，3072 个位置，每核 4 个元素。",
+      "solution": "原先排除非仿射运算后便允许按右减左生成搬运长度，倒序、缩放和随位置变化的上界均可能使长度失真。getLaneStep 对比较两侧分别检查正单位步长与不变上界，已有对齐周期特例单独判定。无法证明时保留逐元素读写谓词。",
+      "evidence": "原版 14/15。条件 (3071 − i) < 513 在 2559、2562、2563 应读取 49、52、53，实得 −31，后续加一写回得到 −30。候选 18/18，包括额外的步长 2、变化上界和移位周期。候选两个输出的全部哈希均与独立标量参考一致，前后原生自检通过，未检出新增驱动告警和其他计算干扰。",
+      "notes": [
+        "倒序错误涉及有效位置的判定。M231 记录已经合法折叠后丢失地址布局的性能影响，M278 记录连续写回与编译重试。未据此判定整模精度。",
+        "审核通过后四项修复随同一提交推送到 flagos-ai/FlagTree #2010。基线 0525d34bf4，提交 c2c73dff4adb6e77872d3108a02bbb8e1cb3dc6d，6 个文件与审核补丁一致。GitHub 格式检查通过。P800 上验证的是合并候选的服务就绪，未进行整模精度与吞吐评测。",
+        "测试 test_atomic_counts[8] 和 [16] 的计数显著大于期望。Mask.cpp:654 把末维为 1 的加法直接归为 Uniform，未生成 scf.if，atoNaiveMask 无法插入 core_id == 0。仅在诊断构建去掉该提前返回，两项的 LLVM 转换前 IR、汇编、机器码均逐字节恢复至 0525d34bf。M280 未改变这两份机器码。MoE 第一和第四阶段的离线回放也丢失单核限制，单变量诊断已复原两阶段机器码。FlagGems 的 9 项新失败及 MoE 越界仍需上卡单独验证。诊断仅在主机离线执行，未上卡或推送。后续需同时验证单核限制和 M279 倒序保护。",
+        "FlagTree #2010 c2c73dff4a，候选库 ba4be3e632e4，未提交。P800 H1 两张卡，独立测试环境。 物理切片宽度为 1 时，逻辑索引仍可随通道正向递增。原先提前返回 Uniform，导致尾部条件被省去，原子模拟也随之失去单核所有权。Mask.cpp 沿定义链分析步长，朴素模拟读改写使用现有单核保护，避免依附于可选尾部条件。保留倒序、非单位步长和动态上界限制，保留优化路径。",
+        "原子计数 8 和 16、稀疏与连续掩码、旧值、归约及向量比较在内共 22 项通过。FlagGems 9 个 CI 用例逐一通过，包含两项 index_put、六项 scatter 和一项 unfold_backward。MoE 的 512 专家、块宽 64 原始用例通过，第一和第四阶段均恢复核号限制。未覆盖两个其他历史用例。",
+        "原子与归约用例 13 项通过。对比第 11 步的 FlagGems 新增回归从 9 项降至 0 项。第 18 步明确标记 512 专家、块宽 64 的 MoE 用例由失败转为通过。该步骤因另外两项由跳过变为失败而未通过。topk_softmax 的 vLLM 参考接口未注册，weight_norm_interface 的第二输出类型断言失败。两项堆栈与 c2c73dff4a 和 0525d34bf 一致，主线在 MoE 非法访存后跳过后续用例。"
+      ],
+      "related": [
+        "M231",
+        "M278",
+        "M281"
+      ],
+      "fix_paths": [
+        "work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp:getLaneStep / lengthFoldIsSound",
+        "work/2027-01-02/kl3-m278-m231/tests/test_prefix_dma.py",
+        "work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
+        "work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/python/test/unit/language/test_xpu_atomic_and_reduce.py"
+      ],
+      "refs": [
+        {
+          "label": "倒序掩码位置和两次试验",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/MASK.md"
+        },
+        {
+          "label": "实卡原版与修复版逐项输出",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/qwen/post-vision-20270101/tp2/m271-m278/same-card-20270102/v2/sealed-c535209f-retry/series-1798824734208201010/reservation-1-2-1798824737567013750/kl3-2010-1798824761831835958/observed.json"
+        },
+        {
+          "label": "自检、活动、租约和原始文件摘要",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/partial-series-1798824734208201010-0/results.json"
+        },
+        {
+          "label": "倒序前后的实际 LLVM 指令核对",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/negative.json"
+        },
+        {
+          "label": "独立标量参考",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/fp64.json"
+        },
+        {
+          "label": "编译器补丁和回归测试",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/M278-M231.patch"
+        },
+        {
+          "label": "修复库构建回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/candidate2/receipt.json"
+        },
+        {
+          "label": "PR #2010 提交与验证",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/PR-2010.md"
+        },
+        {
+          "label": "推送和远端分支核对",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/published.json"
+        },
+        {
+          "label": "本地测试原始审核报告",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/REPORT.md"
+        },
+        {
+          "label": "原子累加故障和单变量诊断",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic.md"
+        },
+        {
+          "label": "中间代码和机器码对照",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-compare.json"
+        },
+        {
+          "label": "FlagGems 前后日志",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/gems-ci.json"
+        },
+        {
+          "label": "MoE 四阶段对照",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/moe-compare.json"
+        },
+        {
+          "label": "本地审核报告",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/REVIEW.md"
+        },
+        {
+          "label": "逐项审计",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/regressions.json"
+        },
+        {
+          "label": "补丁与源码哈希",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/patches.json"
+        },
+        {
+          "label": "单核执行和掩码补丁",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/M279-atomic.patch"
+        },
+        {
+          "label": "atomic 上机回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/series-1798851434413073488/job-1798851543227419922/reviewed.json"
+        },
+        {
+          "label": "gems 上机回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/series-1798851434413073488/job-1798851662349969507/reviewed.json"
+        },
+        {
+          "label": "gemv 上机回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/series-1798851434413073488/job-1798851839930335359/reviewed.json"
+        },
+        {
+          "label": "masks 上机回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/series-1798851434413073488/job-1798851965871300461/reviewed.json"
+        },
+        {
+          "label": "发布与 CI 复查记录",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/REPORT.md"
+        },
+        {
+          "label": "提交和远端校验",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/published.json"
+        },
+        {
+          "label": "PR 更新说明",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/body.md"
+        },
+        {
+          "label": "提交后的工作流与步骤",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/ci-release.json"
+        },
+        {
+          "label": "GitHub 作业 164986748476",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/job-164986748476.json"
+        },
+        {
+          "label": "GitHub 作业 164986748242",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/job-164986748242.json"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/src2/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/tests/test_prefix_dma.py",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/tests/test_prefix_dma.py"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/lib/Dialect/TritonXPU/Transforms/Mask.cpp"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/python/test/unit/language/test_xpu_atomic_and_reduce.py",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/python/test/unit/language/test_xpu_atomic_and_reduce.py"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M280",
+      "title": "XPU 大逻辑分块的 TritonXPUOffsetAnalysis 逐项枚举，偏置加法无重试时仍耗时数十秒",
+      "date": "2027-01-02",
+      "group": "FlagTree 源码",
+      "component": "TritonXPU OffsetAnalysis.cpp 与 make_ttxir",
+      "status": "#2010 的 Qwen CI 启动步骤 585 秒，功能和吞吐测试通过，输出 26.29 tok/s（fd5a2ee3ce）",
+      "baseline": "2027-01-02，FlagTree #2010 本地 0525d34bf。对照 c535209f31bc 已含 M278、M231 和 M279。候选 e168893f93a1 仅更换 OffsetAnalysis.cpp 对象。",
+      "solution": "原分析为各模拟程序编号逐项构造大分块的完整偏移向量。现在先证明一维连续索引、同源整除与取余、重复或有行距读取的布局，直接推导连续性和行参数。保留有符号余数与跨行约束。不能证明索引来源、整数边界或行布局时沿用原分析。",
+      "evidence": "H1 物理 2，同卡 BF16 同输入交替 5 轮，空缓存首调中位数为广播偏置 34.85011 → 1.54660 秒、SiLU 2.30083 → 2.23330 秒。稳态同步调用分别为 1.28460 → 1.28306 和 0.05959 → 0.05991 毫秒。两版机器码一致，各一次 ELF、零重试，栈 4216 和 4200 字节。同形状主机单次逐遍分析耗时 31.5131 → 0.0004 秒，实卡计时到 TTXIR 阶段。",
+      "notes": [
+        "两版都包含这一步，没有证据把它归为 #2087 新增回退。M278 减少重复编译，本条单列仍然存在的一轮编译耗时。",
+        "同形状固定输入逐项等于 P800 eager FP32 舍入 BF16 的值，两版各通过 18 个掩码用例。65 组历史和 39 组边界离线编译机器码与栈一致。实卡计时含调用与同步，未独立测设备执行周期。",
+        "Qwen3.6-27B TP=2 空缓存 780.05 秒服务就绪，未超时。使用相同权重和镜像验证合并候选启动，双卡 343 次采样无干扰或新增驱动告警。SSH 回传丢失，取回日志和采样经双端摘要核对。两卡在相同启动周期用新租约补检均通过，缺原租约内后检，不作为完整同租约性能验收。历史 #2010 在另一对设备超时，不能单独归因于 M280，也不作同卡整模加速比。",
+        "审核通过后四项修复随同一提交推送到 flagos-ai/FlagTree #2010。基线 0525d34bf4，提交 c2c73dff4adb6e77872d3108a02bbb8e1cb3dc6d，6 个文件与审核补丁一致。GitHub 格式检查通过。P800 上验证的是合并候选的服务就绪，未进行整模精度与吞吐评测。",
+        "Xpu3.6-Qwen-Benchmark 53215545645 全部通过，上一版在启动步骤运行 1807 秒后失败。本轮未设置清缓存标签。输入与输出长度各 128、并发 4 时输出为 23.53 tok/s，双卡历史参考为 31.72 tok/s。无同卡配对，不能定性为本提交引起的性能回退。",
+        "FlagTree #2010 c2c73dff4a，候选库 ba4be3e632e4，未提交。P800 H1 两张卡，独立测试环境。 Qwen3.6-27B BF16，P800 H1:2、3。候选和 #2010 对照的服务就绪分别为 770.06、780.05 秒。并发 4，输入输出各 128，预热 4 轮后各取 6 轮。输出吞吐中位数分别为 26.245、26.370 tok/s，均值 23.79、19.90 tok/s。首 token 延迟中位数 +9.17%，每个后续 token 耗时中位数 +0.53%。两版都有长等待轮次，全部保留。未观察到一致的吞吐下降，均值差不代表固定提速。存档主线未在 1800 秒内就绪，关停期间出现驱动异常，不计入吞吐。各组共用向量比较修复，独立空缓存启动一次，按版本顺序执行。",
+        "SiLU 和广播加法各一次 ELF，栈分别为 4200、4216 字节。十个掩码及两个性能核的机器码和栈均与前版相同，另有 65 个历史样例机器码一致。",
+        "输入输出各 128、并发 4，10 轮中前 4 轮预热，后 6 轮平均输出 26.29 tok/s。上一提交 23.53 tok/s，跨 CI 运行的差异不能代替前次同卡测试。",
+        "M280 单卡逐遍计时，2027-01-02。已含 M278、M231 和倒序保护的 c535209f31bc 与仅替换 OffsetAnalysis.cpp.o 的 e168893f93a1，在 P800 batch4.8 H1 物理 2 重新同卡配对各五轮。符号推导在创建枚举向量前识别连续索引、行内广播与带行距的读取，无法证明布局或整数范围时保留旧分析。编译进程直接测得广播偏置与 SiLU 的原地址分析中位数分别为 32.5604 秒和 48.2 毫秒，修复后两项五轮均低于 0.1 毫秒显示精度。首次同步调用分别为 34.1678 → 1.5780 秒和 2.3320 → 2.2550 秒。稳态同步调用分别为 1.282132 → 1.286171 毫秒和 0.064859 → 0.065959 毫秒。两项设备码不变，均一次 ELF、零重试。两版各通过 18 项掩码回归，正式 BF16 输出逐位等于同输入 P800 eager FP32 舍入值。新增 8 项编译器边界测试，含已有回归共 23 项离线通过。保留每项原生自检和设备回执，本次只评价算子编译与执行。"
+      ],
+      "related": [
+        "M278",
+        "M231",
+        "M279",
+        "M281"
+      ],
+      "fix_paths": [
+        "work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp · classifyTile 和 getOffsetState"
+      ],
+      "refs": [
+        {
+          "label": "逐遍耗时和范围规模诊断",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/OFFSET.md"
+        },
+        {
+          "label": "逐遍计时和日志原始摘要",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/offset-passes.csv"
+        },
+        {
+          "label": "P800 各轮编译分段",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/p800/evidence.csv"
+        },
+        {
+          "label": "偏移分析实现",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/sync-8/fix-2010/src/third_party/xpu/lib/Dialect/TritonXPU/Transforms/OffsetAnalysis.cpp"
+        },
+        {
+          "label": "TTXIR 输入",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/host/pass3/candidate2/bias-65536-2152-2048/ir.make_ttxir.repro.mlir"
+        },
+        {
+          "label": "只编译的复现入口",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/probe.py"
+        },
+        {
+          "label": "M280 合并修复审核",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/REPORT.md"
+        },
+        {
+          "label": "M280 新增修复及边界回归",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/M280-with-tests.patch"
+        },
+        {
+          "label": "源码和格式、历史回放验收",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/offline-check.json"
+        },
+        {
+          "label": "五轮 P800 实测",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/card/sealed-e168893f-transition/series-1798830731678302894/pairs.csv"
+        },
+        {
+          "label": "同卡精度与原始回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/card/sealed-e168893f-transition/series-1798830731678302894/verified-pairs.json"
+        },
+        {
+          "label": "Qwen TP=2 分段与双卡自检",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/card/sealed-e168893f-transition/series-1798830731678302894/timing.json"
+        },
+        {
+          "label": "服务原始采样与新租约补检回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/card/sealed-e168893f-transition/series-1798830731678302894/recovery-verified.json"
+        },
+        {
+          "label": "历史超时基线",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/historical.json"
+        },
+        {
+          "label": "PR #2010 提交与验证",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/PR-2010.md"
+        },
+        {
+          "label": "推送和远端分支核对",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/published.json"
+        },
+        {
+          "label": "本地测试原始审核报告",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/REPORT.md"
+        },
+        {
+          "label": "Qwen CI 步骤和原始选段",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/qwen-ci.json"
+        },
+        {
+          "label": "前后版本启动计时",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/step-timing-1798847521.json"
+        },
+        {
+          "label": "本地审核报告",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/REVIEW.md"
+        },
+        {
+          "label": "逐项审计",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/regressions.json"
+        },
+        {
+          "label": "补丁与源码哈希",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/patches.json"
+        },
+        {
+          "label": "同卡原始计时与分组结果",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/comparison.json"
+        },
+        {
+          "label": "吞吐比较与限制",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/performance.json"
+        },
+        {
+          "label": "主线超时与设备回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/main-fault.json"
+        },
+        {
+          "label": "主线驱动事件",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/series-1798851434413073488/job-1798855672375891861/driver-events.json"
+        },
+        {
+          "label": "历史样例机器码核对",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/history.json"
+        },
+        {
+          "label": "核心算子复测",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/series-1798851434413073488/job-1798852073540041836/reviewed.json"
+        },
+        {
+          "label": "发布与 CI 复查记录",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/REPORT.md"
+        },
+        {
+          "label": "提交和远端校验",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/published.json"
+        },
+        {
+          "label": "PR 更新说明",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/body.md"
+        },
+        {
+          "label": "提交后的工作流与步骤",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/ci-release.json"
+        },
+        {
+          "label": "GitHub 作业 164986747684",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/job-164986747684.json"
+        },
+        {
+          "label": "M280 逐遍计时五轮对照",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pass5/REPORT.md"
+        },
+        {
+          "label": "M280 增量与读写边界测试",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pass5/M280-symbolic.patch"
+        },
+        {
+          "label": "地址分析与冷启动逐轮明细",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pass5/measured/rounds.csv"
+        },
+        {
+          "label": "设备码和栈逐项核对",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pass5/measured/binary.json"
+        },
+        {
+          "label": "原生检查、执行与租约",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pass5/measured/checks.csv"
+        },
+        {
+          "label": "实卡原始回执摘要",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pass5/measured/hashes.json"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "id": "M281",
+      "title": "XPU 打包向量浮点比较在生成设备调用时引用失效的参数数组，Qwen 并发推理编译失败",
+      "date": "2027-01-02",
+      "group": "FlagTree 源码",
+      "component": "VectorizedOpToLLVM.cpp / VCmpFOpConversion",
+      "status": "#2010 已推送向量比较参数生命周期修复，XPU 四项比较测试和 Qwen CI 通过（fd5a2ee3ce）",
+      "baseline": "在本地 TP=2 Qwen3.6-27B 的并发请求中，logits_sort < top_k_mask 触发 lt_func_kernel_rank_2 的打包 FP32 比较。相同 IR 在未补此修复的主线快照、#2010 和仅修原子版均复现。CI 的标准构建未报告此错误。",
+      "solution": "ValueRange 不拥有初始化列表的元素。临时数组在声明结束即失效，创建设备调用取参数类型时可崩溃。改为 SmallVector<Value, 2> 在两条浮点分支显式持有参数直至调用完成。",
+      "evidence": "FlagTree #2010 c2c73dff4a，候选库 ba4be3e632e4，未提交。P800 H1 两张卡，独立测试环境。 修正前最小 FP32 代码生成失败。修正后三种构建重放成功，FP16 和 FP32 最小用例均通过编译和上机比对，4093 个有效位及 3 个尾部哨兵正确。Qwen3.6-27B BF16，P800 H1:2、3。候选和 #2010 对照的服务就绪分别为 770.06、780.05 秒。并发 4，输入输出各 128，预热 4 轮后各取 6 轮。输出吞吐中位数分别为 26.245、26.370 tok/s，均值 23.79、19.90 tok/s。首 token 延迟中位数 +9.17%，每个后续 token 耗时中位数 +0.53%。两版都有长等待轮次，全部保留。未观察到一致的吞吐下降，均值差不代表固定提速。存档主线未在 1800 秒内就绪，关停期间出现驱动异常，不计入吞吐。各组共用向量比较修复，独立空缓存启动一次，按版本顺序执行。",
+      "notes": [
+        "三组测速共同保留向量比较补丁，无法单独量化该补丁的吞吐影响。首次失败保留且未计入稳定吞吐。",
+        "VectorizedOpToLLVM.cpp 使用有所有权的参数容器。test_xpu_vector_compare.py 四项均通过，主测试集 3317 项通过。CI 与本地独立 IR 重放分别记录。"
+      ],
+      "related": [
+        "M279",
+        "M280"
+      ],
+      "fix_paths": [
+        "work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp",
+        "work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/python/test/unit/language/test_xpu_vector_compare.py"
+      ],
+      "refs": [
+        {
+          "label": "本地审核报告",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/REVIEW.md"
+        },
+        {
+          "label": "逐项审计",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/regressions.json"
+        },
+        {
+          "label": "补丁与源码哈希",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/patches.json"
+        },
+        {
+          "label": "同卡原始计时与分组结果",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/comparison.json"
+        },
+        {
+          "label": "吞吐比较与限制",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/performance.json"
+        },
+        {
+          "label": "主线超时与设备回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/main-fault.json"
+        },
+        {
+          "label": "主线驱动事件",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/series-1798851434413073488/job-1798855672375891861/driver-events.json"
+        },
+        {
+          "label": "向量比较修复及回归用例",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/vector-compare.patch"
+        },
+        {
+          "label": "首轮失败回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/series-1798849098086290703/job-1798849863788923543/result.json"
+        },
+        {
+          "label": "失败中间代码",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/lt-failure.mlir"
+        },
+        {
+          "label": "独立转换重放",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/lt-replay.py"
+        },
+        {
+          "label": "主机调试栈",
+          "path": "/home/f/Documents/FlagTree/work/2026-12-21/exp2-code-format/ci-watch/2027-01-02-fix2010-2699-gdb.log.zst"
+        },
+        {
+          "label": "未修复最小复现",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/cmp-unfixed-lite.log.zst"
+        },
+        {
+          "label": "修复后最小重编",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/cmp-fixed-lite.log.zst"
+        },
+        {
+          "label": "发布与 CI 复查记录",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/REPORT.md"
+        },
+        {
+          "label": "提交和远端校验",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/published.json"
+        },
+        {
+          "label": "PR 更新说明",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/body.md"
+        },
+        {
+          "label": "提交后的工作流与步骤",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/ci-release.json"
+        },
+        {
+          "label": "GitHub 作业 164986748476",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/job-164986748476.json"
+        },
+        {
+          "label": "GitHub 作业 164986747684",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/v2/publication/job-164986747684.json"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/lib/Conversion/TritonXPUToLLVM/VectorizedOpToLLVM.cpp"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/python/test/unit/language/test_xpu_vector_compare.py",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/review-src/third_party/xpu/python/test/unit/language/test_xpu_vector_compare.py"
+        }
+      ],
+      "historical_status": ""
+    },
+    {
+      "date": "2027-01-02",
+      "group": "全清单测试与环境兼容",
+      "refs": [
+        {
+          "label": "纯净版消融报告",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/REPORT.md"
+        },
+        {
+          "label": "P800 原始输出和调用栈汇总",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/results.json"
+        },
+        {
+          "label": "主线版本和纯净构建指纹",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/clean.json"
+        },
+        {
+          "label": "同输入数值核对",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/numeric.json"
+        },
+        {
+          "label": "上游 CI 和测试来源",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/upstream.json"
+        },
+        {
+          "label": "官方对比器回放",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/classifier.json"
+        },
+        {
+          "label": "排除的尝试和干扰回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/inconclusive.json"
+        },
+        {
+          "label": "运行脚本",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/replay/regression.py"
+        },
+        {
+          "label": "核验脚本",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/verify.py"
+        },
+        {
+          "label": "FlagGems-vLLM 修复与复测审核",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/REVIEW.md"
+        },
+        {
+          "label": "FlagGems-vLLM 主线补丁",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/main.patch"
+        },
+        {
+          "label": "v0.2.1.dev2 验证补丁",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/dev2.patch"
+        },
+        {
+          "label": "#1837 前后配置及官方运行摘录",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/coverage.json"
+        },
+        {
+          "label": "首次提交父版本的官方 CI 记录",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/historical-baselines.json"
+        },
+        {
+          "label": "P800 逐项输出与执行路径",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/results.json"
+        },
+        {
+          "label": "原包格式检查",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/format.json"
+        },
+        {
+          "label": "P800 回执核验脚本",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/verify.py"
+        },
+        {
+          "label": "未计入统计的申请与释放",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/admission.json"
+        },
+        {
+          "label": "test1 原始测试输出",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/test1/series-1798889191831831667/job-1798889245644175445/output.log.zst"
+        },
+        {
+          "label": "test1 健康与执行检查",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/test1/series-1798889191831831667/job-1798889245644175445/verified.json"
+        },
+        {
+          "label": "test1 作业完成回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/test1/series-1798889191831831667/job-1798889245644175445/release.json"
+        },
+        {
+          "label": "FP64 对照与负例",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/cpu.json"
+        },
+        {
+          "label": "FlagGems-vllm #2241 提交与 CI 记录",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/publication/REPORT.md"
+        },
+        {
+          "label": "上游 PR 提交核验",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/publication/gem-verified.json"
+        },
+        {
+          "label": "两文件内容核验",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/publication/gem-files.json"
+        },
+        {
+          "label": "工作流首次状态",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/publication/follow-runs.json"
+        },
+        {
+          "label": "贡献者协议状态",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/publication/follow-cla.json"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/FlagGems-vllm/tests/test_topk_softmax.py",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/FlagGems-vllm/tests/test_topk_softmax.py"
+        }
+      ],
+      "fix_paths": [
+        "work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/FlagGems-vllm/tests/test_topk_softmax.py"
+      ],
+      "id": "M282",
+      "title": "FlagGems-vLLM 的 topk_softmax 参考函数可导入但 _moe_C 算子没有注册",
+      "component": "vllm/_custom_ops.py 与 tests/test_topk_softmax.py",
+      "status": "已独立提交 FlagGems-vllm #2241，待上游 CI 和审核",
+      "baseline": "FlagGems-vLLM v0.2.1.dev2。#2087 前后的主线基线均在 MoE 非法访存后跳过这两项。#2010 恢复后续执行，对比器将跳过变失败记作回归。",
+      "solution": "vLLM Python 包装函数可导入时仍需确认 _moe_C.topk_softmax 已注册。保留已注册的参考，缺失时用独立 CPU FP32 softmax 和稳定排序计算权重及两个索引，执行异常继续上抛。",
+      "evidence": "实测 vLLM 0.24.0+empty 的包清单没有 _moe_C，导入后仍无算子。三次均在第 81 行、包装函数第 2318 行中断，没有执行 Gems 被测函数。普通 FlagGems 在 12 月 9 日已有同类报错，首次环境变化未确定。",
+      "notes": [
+        "实卡消融使用官方空补丁构建 4cb78fda4、618a37d1b，核对 #2087 父提交和合入提交的 XPU 与编译器源码，排除无关 Python 差异。同卡对照 #2010 fd5a2ee3ce。对照中未执行污染上下文的 MoE。",
+        "12 月 2 日 FlagTree #1837 切换到 dev2，XPU 配置不再显式跳过这两个算子及相关 MoE 测试。合入前后官方基线分别筛选 23 和 35 个算子。两版的两个目标测试文件内容一致。12 月 16 日，首次 PR 的父提交 310295e328 的基线流程成功，MoE 报错后 16 项跳过，两项目标没有执行。12 月 17 日首次 PR 的 Gems 流程待批准，12 月 30 日两个错误均已出现。",
+        "2027-01-02 使用 #2010 fd5a2ee3ce 的编译器，P800 上复测 FlagGems-vLLM v0.2.1.dev2（0ec8bb1300）与 main（f8dd4ed1e6）。两版原 CI 各两项通过。主线另有 8 项补充抽样，原有断言、精度、类型要求不变，前后自检通过，无外部计算干扰。额外的 171 项整批测试未获合格空卡，未启动。未推送或更改 CI。",
+        "两版原始用例的最大权重误差为 5.96×10⁻⁸，两个索引逐项一致。CPU 对照 18 组，三种篡改均触发断言。实机为 vLLM 0.24.0+empty，真实原生扩展分支未测。",
+        "2027-01-02 用户审核通过，按两个测试文件的原补丁独立提交 flagos-ai/FlagGems-vllm #2241（02121d3847，父提交 f8dd4ed1e6）。复核 P800 原有 12 项通过回执及远端文件。首次三个工作流尚待审批，实际作业为 0，CLA 待本人签署。已加入每日巡检。FlagTree #2010 保持 fd5a2ee3ce，仍引用旧版。"
+      ],
+      "related": [
+        "M279",
+        "M283"
+      ],
+      "historical_status": ""
+    },
+    {
+      "date": "2027-01-02",
+      "group": "全清单测试与环境兼容",
+      "refs": [
+        {
+          "label": "纯净版消融报告",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/REPORT.md"
+        },
+        {
+          "label": "P800 原始输出和调用栈汇总",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/results.json"
+        },
+        {
+          "label": "主线版本和纯净构建指纹",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/clean.json"
+        },
+        {
+          "label": "同输入数值核对",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/numeric.json"
+        },
+        {
+          "label": "上游 CI 和测试来源",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/upstream.json"
+        },
+        {
+          "label": "官方对比器回放",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/classifier.json"
+        },
+        {
+          "label": "排除的尝试和干扰回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/inconclusive.json"
+        },
+        {
+          "label": "运行脚本",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/replay/regression.py"
+        },
+        {
+          "label": "核验脚本",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/verify.py"
+        },
+        {
+          "label": "FlagGems-vLLM 修复与复测审核",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/REVIEW.md"
+        },
+        {
+          "label": "FlagGems-vLLM 主线补丁",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/main.patch"
+        },
+        {
+          "label": "v0.2.1.dev2 验证补丁",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/dev2.patch"
+        },
+        {
+          "label": "#1837 前后配置及官方运行摘录",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/coverage.json"
+        },
+        {
+          "label": "首次提交父版本的官方 CI 记录",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/historical-baselines.json"
+        },
+        {
+          "label": "P800 逐项输出与执行路径",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/results.json"
+        },
+        {
+          "label": "原包格式检查",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/format.json"
+        },
+        {
+          "label": "P800 回执核验脚本",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/verify.py"
+        },
+        {
+          "label": "未计入统计的申请与释放",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/admission.json"
+        },
+        {
+          "label": "test1 原始测试输出",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/test1/series-1798889191831831667/job-1798889245644175445/output.log.zst"
+        },
+        {
+          "label": "test1 健康与执行检查",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/test1/series-1798889191831831667/job-1798889245644175445/verified.json"
+        },
+        {
+          "label": "test1 作业完成回执",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/test1/series-1798889191831831667/job-1798889245644175445/release.json"
+        },
+        {
+          "label": "FlagGems-vllm #2241 提交与 CI 记录",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/publication/REPORT.md"
+        },
+        {
+          "label": "上游 PR 提交核验",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/publication/gem-verified.json"
+        },
+        {
+          "label": "两文件内容核验",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/publication/gem-files.json"
+        },
+        {
+          "label": "工作流首次状态",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/publication/follow-runs.json"
+        },
+        {
+          "label": "贡献者协议状态",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/publication/follow-cla.json"
+        },
+        {
+          "label": "本地源码 work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/FlagGems-vllm/tests/test_weight_norm_interface.py",
+          "path": "/home/f/Documents/FlagTree/work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/FlagGems-vllm/tests/test_weight_norm_interface.py"
+        }
+      ],
+      "fix_paths": [
+        "work/2027-01-02/kl3-m278-m231/m280/pr2010/atomic-review/ablate2087/gemv-fix/FlagGems-vllm/tests/test_weight_norm_interface.py"
+      ],
+      "id": "M283",
+      "title": "FlagGems-vLLM 的 weight_norm_interface 用原生范数走 BF16 断言",
+      "component": "FlagGems-vLLM tests/test_weight_norm_interface.py 与 testing/__init__.py",
+      "status": "已独立提交 FlagGems-vllm #2241，待上游 CI 和审核",
+      "baseline": "FlagGems-vLLM v0.2.1.dev2。#2087 前后的主线基线均在 MoE 非法访存后跳过这两项。#2010 恢复后续执行，对比器将跳过变失败记作回归。",
+      "solution": "FlagGems-vLLM #1217 移除 use_gems 后，测试路径仍调用 PyTorch 内建函数，P800 的 BF16 输入返回 FP32 范数。保留 PyTorch 高精度参考，显式调用 flaggems_vllm.weight_norm_interface，保留两个输出的原有 dtype 与数值断言。",
+      "evidence": "相同 BF16 输入 (1, 2)，原生结果为 BF16 权重和 FP32 范数，后者不满足 BF16 断言。无 Triton 和 FlagGems-vLLM 的进程复现。两项数值与 FP32、CPU FP64 参考一致。 #2010 上改为独立直接调用 Gems 时两个 BF16 输出都通过原校验。",
+      "notes": [
+        "实卡消融使用官方空补丁构建 4cb78fda4、618a37d1b，核对 #2087 父提交和合入提交的 XPU 与编译器源码，排除无关 Python 差异。同卡对照 #2010 fd5a2ee3ce。对照中未执行污染上下文的 MoE。",
+        "12 月 2 日 FlagTree #1837 切换到 dev2，XPU 配置不再显式跳过这两个算子及相关 MoE 测试。合入前后官方基线分别筛选 23 和 35 个算子。两版的两个目标测试文件内容一致。12 月 16 日，首次 PR 的父提交 310295e328 的基线流程成功，MoE 报错后 16 项跳过，两项目标没有执行。12 月 17 日首次 PR 的 Gems 流程待批准，12 月 30 日两个错误均已出现。",
+        "2027-01-02 使用 #2010 fd5a2ee3ce 的编译器，P800 上复测 FlagGems-vLLM v0.2.1.dev2（0ec8bb1300）与 main（f8dd4ed1e6）。两版原 CI 各两项通过。主线另有 8 项补充抽样，原有断言、精度、类型要求不变，前后自检通过，无外部计算干扰。额外的 171 项整批测试未获合格空卡，未启动。未推送或更改 CI。",
+        "原 BF16 (1,2) 用例的两个输出均为 BF16，最大误差均为 0。未变更反向测试。",
+        "2027-01-02 用户审核通过，按两个测试文件的原补丁独立提交 flagos-ai/FlagGems-vllm #2241（02121d3847，父提交 f8dd4ed1e6）。复核 P800 原有 12 项通过回执及远端文件。首次三个工作流尚待审批，实际作业为 0，CLA 待本人签署。已加入每日巡检。FlagTree #2010 保持 fd5a2ee3ce，仍引用旧版。"
+      ],
+      "related": [
+        "M279",
+        "M282"
       ],
       "historical_status": ""
     },
@@ -517024,7 +517907,7 @@
     },
     {
       "path": "/home/f/Documents/FlagTree/reports/issue-fixes/model-benchmark-updates-20261119.json",
-      "sha256": "4632c6118db939d9ad361478fec5d4398ae6d3b784dfaaa4ff2718693c975e80"
+      "sha256": "4ae8f92b9af5de496a9ee42511d37c678b5cf0c2f634d684032d4ea8999cbfb5"
     },
     {
       "path": "/home/f/Documents/FlagTree/review-local/f06-all-models-20261119/issue-handbook-lookups.json",
@@ -517152,7 +518035,7 @@
     "main": "6efe5a03e5053fa273c181ad2b961d042175936d",
     "head": "44d75266b95d1dad937b4ead744e52eb7a78ed5f",
     "tree": "fd86428309ed706601e551ce4a1c04c22b211389",
-    "issues": 420,
+    "issues": 425,
     "mapped": 64,
     "pending": []
   }
